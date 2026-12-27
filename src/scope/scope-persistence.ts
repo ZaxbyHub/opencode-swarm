@@ -51,7 +51,6 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import lockfile from 'proper-lockfile';
 import { type Plan, PlanSchema } from '../config/plan-schema';
 import {
 	type CoordinationState,
@@ -78,6 +77,7 @@ import {
 	legacyCanonicalExistingFilesystemPath,
 } from '../utils/filesystem-identity.js';
 import { assertProjectRoot } from '../utils/project-boundary';
+import { lockfile } from '../utils/safe-lockfile.js';
 import {
 	canonicalWorkspaceIdentity,
 	clearExactScopeBinding,

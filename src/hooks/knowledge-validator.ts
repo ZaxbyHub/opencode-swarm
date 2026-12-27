@@ -2,7 +2,6 @@
 
 import { appendFile, mkdir } from 'node:fs/promises';
 import * as path from 'node:path';
-import lockfile from 'proper-lockfile';
 import { atomicWriteFile } from '../evidence/task-file.js';
 import {
 	authorizeCuration,
@@ -10,6 +9,7 @@ import {
 	type CurationContext,
 } from '../knowledge/curation-policy.js';
 import { warn } from '../utils/logger.js';
+import { assertLockHeld, lockfile } from '../utils/safe-lockfile.js';
 import { resolveKnowledgeStoreDir } from './knowledge-link.js';
 import {
 	findNearDuplicate,
@@ -994,6 +994,7 @@ export async function quarantineEntry(
 			remaining.length > 0
 				? `${remaining.map((e) => JSON.stringify(e)).join('\n')}\n`
 				: '';
+		assertLockHeld(release);
 		await atomicWriteFile(knowledgePath, jsonlContent);
 
 		// Append to quarantine file INSIDE lock
@@ -1002,20 +1003,6 @@ export async function quarantineEntry(
 			`${JSON.stringify(quarantined)}\n`,
 			'utf-8',
 		);
-
-		// FIFO max-100 cap on quarantine file INSIDE lock
-		const quarantinedEntries =
-			await readKnowledge<QuarantinedEntry>(quarantinePath);
-		if (quarantinedEntries.length > 100) {
-			// Keep last 100 (FIFO - drop oldest)
-			const trimmed = quarantinedEntries.slice(-100);
-			// Fix empty file case: write '' not '\n' (crash-atomic)
-			const capContent =
-				trimmed.length > 0
-					? `${trimmed.map((e) => JSON.stringify(e)).join('\n')}\n`
-					: '';
-			await atomicWriteFile(quarantinePath, capContent);
-		}
 
 		// 6. Append fingerprint to rejected file INSIDE lock
 		const rejectedRecord: RejectedLesson = {
@@ -1030,6 +1017,22 @@ export async function quarantineEntry(
 			`${JSON.stringify(rejectedRecord)}\n`,
 			'utf-8',
 		);
+
+		// FIFO max-100 cap on quarantine file INSIDE lock. Last, so that a
+		// lost lock only skips the trim.
+		const quarantinedEntries =
+			await readKnowledge<QuarantinedEntry>(quarantinePath);
+		if (quarantinedEntries.length > 100) {
+			// Keep last 100 (FIFO - drop oldest)
+			const trimmed = quarantinedEntries.slice(-100);
+			// Fix empty file case: write '' not '\n' (crash-atomic)
+			const capContent =
+				trimmed.length > 0
+					? `${trimmed.map((e) => JSON.stringify(e)).join('\n')}\n`
+					: '';
+			assertLockHeld(release);
+			await atomicWriteFile(quarantinePath, capContent);
+		}
 		return { status: 'quarantined' };
 	} finally {
 		if (release) {
@@ -1145,18 +1148,8 @@ export async function restoreEntry(
 			return; // Skip restore — entry remains in quarantine
 		}
 
-		// Write remaining quarantined entries back INSIDE lock (crash-atomic)
-		// Fix empty file case: write '' not '\n'
-		const jsonlContent =
-			remaining.length > 0
-				? `${remaining.map((e) => JSON.stringify(e)).join('\n')}\n`
-				: '';
-		await atomicWriteFile(quarantinePath, jsonlContent);
-
-		// Append original entry back to knowledge.jsonl INSIDE lock
-		await appendFile(knowledgePath, `${JSON.stringify(original)}\n`, 'utf-8');
-
-		// Remove from rejected file INSIDE lock (crash-atomic)
+		// Remove from rejected file INSIDE lock (crash-atomic). First, so
+		// that a restore that stops here can run again.
 		const rejectedEntries = await readKnowledge<RejectedLesson>(rejectedPath);
 		const filtered = rejectedEntries.filter((e) => e.id !== entryId);
 		// Fix empty file case: write '' not '\n'
@@ -1164,7 +1157,20 @@ export async function restoreEntry(
 			filtered.length > 0
 				? `${filtered.map((e) => JSON.stringify(e)).join('\n')}\n`
 				: '';
+		assertLockHeld(release);
 		await atomicWriteFile(rejectedPath, rejectedContent);
+
+		// Write remaining quarantined entries back INSIDE lock (crash-atomic)
+		// Fix empty file case: write '' not '\n'
+		const jsonlContent =
+			remaining.length > 0
+				? `${remaining.map((e) => JSON.stringify(e)).join('\n')}\n`
+				: '';
+		assertLockHeld(release);
+		await atomicWriteFile(quarantinePath, jsonlContent);
+
+		// Append original entry back to knowledge.jsonl INSIDE lock
+		await appendFile(knowledgePath, `${JSON.stringify(original)}\n`, 'utf-8');
 	} finally {
 		if (release) {
 			await release();
@@ -1314,6 +1320,7 @@ export async function unarchiveEntry(
 			next.length > 0
 				? `${next.map((e) => JSON.stringify(e)).join('\n')}\n`
 				: '';
+		assertLockHeld(release);
 		await atomicWriteFile(knowledgePath, jsonlContent);
 
 		return { restored: true, restored_to: finalStatus };

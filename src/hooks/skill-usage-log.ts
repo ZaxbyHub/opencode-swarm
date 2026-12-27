@@ -1303,7 +1303,7 @@ function migrateLegacyLog(
 	// destroyed the acknowledgments anyway and the next pass re-enqueued every
 	// already-applied verdict (issue #2038 final critic, C1: proven — ten acked
 	// entries came back as ten `pending` records, and `applyConfidenceDeltas`
-	// (`knowledge-store.ts:1644-1646`) is purely additive for this path, so the
+	// (`knowledge-store.ts`) is purely additive for this path, so the
 	// replay bumps confidence a second time).
 	//
 	// Staging rather than a narrow `catch { doc.migrated = false; }` is
@@ -2033,7 +2033,7 @@ function commitFeedbackOutcomes(
 
 		if (commit.attempted && commit.deltaBearingIds.length > 0) {
 			if (commit.failed) {
-				// Transient (lock contention / I/O): retain and retry, bounded.
+				// Transient (lock lost, or the batch threw): retain and retry, bounded.
 				const { retried, unrecoverable } = retainWithRetry(
 					doc,
 					commit.deltaBearingIds,

@@ -25,6 +25,7 @@ import {
 	resolveLinkDir,
 } from '../hooks/knowledge-link.js';
 import { migrateKnowledgeFamily } from '../knowledge/family-migration.js';
+import { migrationFailureText } from '../knowledge/family-migration-shared.js';
 
 export async function handleUnlinkCommand(
 	directory: string,
@@ -79,9 +80,7 @@ export async function handleUnlinkCommand(
 				})
 				.join('\n');
 		} catch (error) {
-			return `❌ Failed to copy shared knowledge family back to local: ${
-				error instanceof Error ? error.message : String(error)
-			}`;
+			return `❌ Failed to copy shared knowledge family back to local: ${migrationFailureText(error)}`;
 		}
 	}
 
