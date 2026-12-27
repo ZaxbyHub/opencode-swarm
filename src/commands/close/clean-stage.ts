@@ -302,10 +302,10 @@ export async function runCleanStage(
 								// best-effort — the unlink below will surface any real failure
 							}
 							await unlinkArtifact();
-							// #2483: immediately after the swarm.db unlink, drop its
-							// -wal/-shm sidecar paths (reversing #1692 — see
-							// removeSqliteSidecarsAfterClose).
-							removeSqliteSidecarsAfterClose(ctx.swarmDir);
+							// #2483 (reversing #1692): -wal/-shm go only with swarm.db. A kept db's WAL can hold a peer's committed rows.
+							if (!projectDbExists(ctx.directory)) {
+								removeSqliteSidecarsAfterClose(ctx.swarmDir);
+							}
 						},
 					);
 				} catch (error) {

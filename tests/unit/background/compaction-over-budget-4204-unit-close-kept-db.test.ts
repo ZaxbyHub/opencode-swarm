@@ -437,8 +437,15 @@ describe('#4204 swarm.db left in place for another reason', () => {
 				}
 				await closeSeams.unlinkActiveStateFileWithRetry(file);
 			};
+			// The peer's rows can be in the WAL only. Close must leave the
+			// sidecars of a database that it could not remove.
+			const sidecars: string[] = [];
+			closeInternals.unlinkSidecarSync = (file) => {
+				sidecars.push(path.basename(file));
+			};
 			const output = await close();
 			Object.assign(closeInternals, closeSeams);
+			expect(sidecars).toEqual([]);
 			expect(output).not.toContain('The kept swarm.db');
 			restart();
 			expect((await loadPlan(store.dir))?.title).toBe('Plan of a peer');
