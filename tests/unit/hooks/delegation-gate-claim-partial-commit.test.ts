@@ -14,7 +14,10 @@ import {
 	_internals,
 	createDelegationGateHook,
 } from '../../../src/hooks/delegation-gate';
-import { flushScopeBindingMaintenance } from '../../../src/scope/scope-persistence';
+import {
+	_scopePersistenceInternals,
+	flushScopeBindingMaintenance,
+} from '../../../src/scope/scope-persistence';
 import {
 	getAgentSession,
 	resetSwarmState,
@@ -29,6 +32,7 @@ import {
 	safeRmRecursive,
 	_internals as safeTestDirInternals,
 } from '../../helpers/safe-test-dir';
+import { COMMITTED, commitInGap } from '../../helpers/scope-torn-read';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 function git(directory: string, args: string[]): void {
@@ -279,6 +283,38 @@ describe('#3403 claim partial-commit atomicity', () => {
 			expect(resolveDispatchParent('child-loser')).toBeUndefined();
 		});
 	}, 90_000); // five fixture git children, 15 s each
+
+	test('a claimant overtaken by the winner of another process rolls its lineage back', async () => {
+		const fixture = await setup('claim-race');
+		const originalHook = _scopePersistenceInternals.beforeDenyLedgerRead;
+		await runThenCleanup(fixture.cleanup, async () => {
+			try {
+				await publish(fixture, 'call-1', '1.1');
+				// The winner commits after the loser's scan, before its ledger read.
+				const other = commitInGap({
+					1: {
+						fn: 'claimScopeBindingForChildDurably',
+						args: [
+							{
+								directory: fixture.directory,
+								parentSessionId: 'parent',
+								childSessionId: 'child-winner',
+								dispatchCallId: 'call-1',
+							},
+						],
+					},
+				});
+
+				await expect(
+					claimChild(fixture, 'call-1', 'child-loser'),
+				).rejects.toThrow('SCOPE_BINDING_ALREADY_CLAIMED');
+				expect(other.results).toMatchObject(COMMITTED);
+				expect(resolveDispatchParent('child-loser')).toBeUndefined();
+			} finally {
+				_scopePersistenceInternals.beforeDenyLedgerRead = originalHook;
+			}
+		});
+	}, 110_000); // five fixture git children, 15 s each, plus one 20 s claim worker
 
 	test('an AMBIGUOUS claim (multiple live generations) rolls its lineage write back', async () => {
 		const fixture = await setup('ambiguous');
