@@ -321,7 +321,7 @@ describe('no orphaned tools maps; permission parity with the allow-lists', () =>
 		[{ turbo: { strategy: 'standard' as const } }, 'turbo on'],
 		[{ skills: { enabled: true } }, 'skills on'],
 		[{ external_skills: { curation_enabled: true } }, 'external skills on'],
-	])('feature flags (%s): still no tools map, denies track the gated allow-list', (raw) => {
+	])('feature flags (%j: %s): still no tools map, denies track the gated allow-list', (raw) => {
 		const agents = configsFor(raw as Record<string, unknown>);
 		for (const cfg of Object.values(agents)) {
 			expect('tools' in cfg).toBe(false);

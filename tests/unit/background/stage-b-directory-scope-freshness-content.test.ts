@@ -33,13 +33,11 @@ afterEach(() => {
 	_internals.readScopedDirtyFileSync = originalScopedDirtyRead.readSync;
 	_internals.readScopedDirtyFileAsync = originalScopedDirtyRead.readAsync;
 });
-
 function git(dir: string, ...args: string[]): void {
 	execFileSync('git', ['-C', dir, ...args], { stdio: 'ignore' });
 }
-
-function makeProject(): string {
-	const dir = canonicalMkdtemp('swarm-directory-freshness-');
+function makeProject(prefix = 'swarm-directory-freshness-'): string {
+	const dir = canonicalMkdtemp(prefix);
 	git(dir, 'init', '-q');
 	git(dir, 'config', 'user.email', 'reg@example.com');
 	git(dir, 'config', 'user.name', 'Reg');
@@ -48,7 +46,6 @@ function makeProject(): string {
 	git(dir, 'commit', '-qm', 'base');
 	return dir;
 }
-
 function record(scope: string): BackgroundDelegationRecord {
 	return {
 		normalizedAgent: 'reviewer',
@@ -62,7 +59,6 @@ function record(scope: string): BackgroundDelegationRecord {
 		},
 	} as unknown as BackgroundDelegationRecord;
 }
-
 function current(
 	overrides: Partial<BackgroundWorkspaceSnapshot>,
 ): BackgroundWorkspaceSnapshot {
@@ -76,7 +72,6 @@ function current(
 		...overrides,
 	} as BackgroundWorkspaceSnapshot;
 }
-
 function capture(dir: string, scope = 'context'): BackgroundWorkspaceSnapshot {
 	return captureWorkspaceSnapshot(dir, {
 		scope,
@@ -94,7 +89,6 @@ describe('stage-b directory scope freshness — content and path identity', () =
 		expect(check.stale).toBe(true);
 		expect(check.reason).toContain('in-scope dirty set changed');
 	});
-
 	test('a trailing-slash directory scope still matches descendants', () => {
 		const check = compareStageBWorkspace(
 			record('context/'),
@@ -103,7 +97,6 @@ describe('stage-b directory scope freshness — content and path identity', () =
 		);
 		expect(check.stale).toBe(true);
 	});
-
 	test('backslash-normalized scope captures and compares the same content identities', () => {
 		const dir = makeProject();
 		try {
@@ -125,7 +118,6 @@ describe('stage-b directory scope freshness — content and path identity', () =
 			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
 		}
 	});
-
 	test('a missing individual content identity fails closed', () => {
 		const expected = record('context');
 		const actual = current({ changedFiles: ['context/entry.md'] });
@@ -138,7 +130,6 @@ describe('stage-b directory scope freshness — content and path identity', () =
 		expect(check.stale).toBe(true);
 		expect(check.reason).toContain('identities unavailable');
 	});
-
 	test.each([
 		'tracked',
 		'untracked',
@@ -167,7 +158,6 @@ describe('stage-b directory scope freshness — content and path identity', () =
 			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
 		}
 	});
-
 	for (const name of ['note ', 'back\\slash.md', 'tab\tname.md']) {
 		test.skipIf(process.platform === 'win32')(
 			`a Git-observed name is not aliased before hashing: ${JSON.stringify(name)}`,
@@ -193,7 +183,6 @@ describe('stage-b directory scope freshness — content and path identity', () =
 			},
 		);
 	}
-
 	test.skipIf(process.platform === 'win32')(
 		'a mode-only change to an already-dirty executable invalidates the verdict',
 		() => {
@@ -217,7 +206,6 @@ describe('stage-b directory scope freshness — content and path identity', () =
 			}
 		},
 	);
-
 	test('out-of-scope dirt does not invalidate an unchanged dirty in-scope file', () => {
 		const dir = makeProject();
 		try {
@@ -269,24 +257,36 @@ describe('stage-b directory scope freshness — content and path identity', () =
 		expect(check.reason).toContain('content identities unavailable');
 	});
 
-	test.skipIf(process.platform === 'win32')(
-		'aggregate scoped reads fail closed at the 64 MiB budget',
-		() => {
-			const dir = makeProject();
-			try {
-				const content = Buffer.alloc(8 * 1024 * 1024, 1);
-				for (let index = 0; index < 9; index++) {
-					const file = path.join(dir, 'context', `${index}.bin`);
-					fs.mkdirSync(path.dirname(file), { recursive: true });
-					fs.writeFileSync(file, content);
-				}
-				const workspace = capture(dir);
-				expect(workspace.changedFileHashes).toBeNull();
-			} finally {
-				fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+	test('aggregate scoped reads fail closed at the 64 MiB budget', () => {
+		const dir = makeProject('b-');
+		try {
+			const content = Buffer.alloc(8 * 1024 * 1024, 1);
+			const files = Array.from({ length: 9 }, (_, i) => `context/${i}.bin`);
+			fs.mkdirSync(path.join(dir, 'context'));
+			for (const file of files.slice(0, 8)) {
+				fs.writeFileSync(path.join(dir, file), content);
 			}
-		},
-	);
+			const atLimit = capture(dir);
+			expect(atLimit.gitHead).toBeTruthy();
+			expect(Object.keys(atLimit.changedFileHashes ?? {}).sort()).toEqual(
+				files.slice(0, 8),
+			);
+
+			fs.writeFileSync(path.join(dir, files[8]), content);
+			const workspace = capture(dir);
+			expect(workspace.gitHead).toBe(atLimit.gitHead);
+			expect(workspace.changedFiles?.slice().sort()).toEqual(files);
+			expect(workspace.changedFileHashes).toBeNull();
+
+			// Keep the ninth file to rule out a failure specific to that path.
+			fs.unlinkSync(path.join(dir, files[0]));
+			expect(Object.keys(capture(dir).changedFileHashes ?? {}).sort()).toEqual(
+				files.slice(1),
+			);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+		}
+	});
 
 	test('an oversized dirty file fails closed at the actual read bound', () => {
 		const dir = makeProject();

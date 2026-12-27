@@ -117,7 +117,7 @@ describe('#3736 AC1: five inherited JWT-family shapes eliminated at BOTH redacti
 });
 
 describe('#3736 AC3 control: dot-adjacent JWS stays eliminated at both sites (GREEN at base — must not regress)', () => {
-	test('prefix.hdr.payload.sig.suffix redacts to exactly prefix.[REDACTED:jwt].suffix at BOTH sites', () => {
+	test('both sites replace only the JWS between prefix and suffix with the exact JWT marker', () => {
 		const input = `prefix.eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3In0.c2lnbmF0dXJlLWJ5dGVzLTEyMzQ1Njc4OTA.suffix`;
 		expect(sanitizeFailureEvidenceDisplay(input)).toBe(
 			'prefix.[REDACTED:jwt].suffix',

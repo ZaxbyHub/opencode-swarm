@@ -48,7 +48,7 @@ describe('writeSwarmConfigExampleIfNew', () => {
 
 	// 11b. The example carries the $schema reference (issue #1663) so users
 	//      copying it get editor validation for free.
-	test('11b. written file includes the $schema reference', () => {
+	test('11b. example $schema equals CONFIG_SCHEMA_REF (duplicate check)', () => {
 		writeSwarmConfigExampleIfNew(dir);
 		const raw = fs.readFileSync(examplePath(dir), 'utf-8');
 		const parsed = JSON.parse(raw) as Record<string, unknown>;

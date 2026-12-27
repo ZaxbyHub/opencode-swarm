@@ -35,7 +35,7 @@ describe('ADVERSARIAL: Architect whitelist check_gate_status', () => {
 
 		it.each(
 			nonArchitectRoles,
-		)('should NOT expose check_gate_status to $role role', (role) => {
+		)('should NOT expose check_gate_status to %s role', (role) => {
 			const roleTools = AGENT_TOOL_MAP[role as keyof typeof AGENT_TOOL_MAP];
 			expect(roleTools).not.toContain('check_gate_status');
 		});

@@ -10,14 +10,7 @@ $tools = Join-Path $Context 'tools'
 $downloads = Join-Path $env:RUNNER_TEMP 'swarm-tools-download'
 New-Item -ItemType Directory -ErrorAction Stop -Path $tools, $downloads | Out-Null
 
-function Get-PinnedFile([string]$Uri, [string]$Name, [string]$Sha256) {
-    $file = Join-Path $downloads $Name
-    Invoke-WebRequest -Uri $Uri -OutFile $file
-    $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actual -cne $Sha256) { throw "Unexpected SHA256 for $Name (observed $actual)" }
-    Write-Host "$Name sha256=$actual"
-    return $file
-}
+. (Join-Path $PSScriptRoot '../Get-PinnedFile.ps1')
 
 $bun = Get-PinnedFile 'https://registry.npmjs.org/@oven/bun-windows-x64-baseline/-/bun-windows-x64-baseline-1.3.13.tgz' 'bun.tgz' 'c0697bc227cc36fda73fa9d24095152e4dfe7c241b06b8e9fa445d8aa89d6755'
 $node = Get-PinnedFile 'https://nodejs.org/dist/v22.24.0/node-v22.24.0-win-x64.zip' 'node.zip' '4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366'
@@ -30,6 +23,7 @@ $pester = Get-PinnedFile 'https://cdn.powershellgallery.com/packages/pester.5.7.
 $php = Get-PinnedFile 'https://windows.php.net/downloads/releases/archives/php-8.2.36-nts-Win32-vs16-x64.zip' 'php.zip' '0b541b7e9db3c55b9324f3f1f30f084a340657d1b57ca4f7a3acaca6b2e8a799'
 $composer = Get-PinnedFile 'https://getcomposer.org/download/2.11.4/composer.phar' 'composer.phar' '564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de'
 $vcRedist = Get-PinnedFile 'https://download.visualstudio.microsoft.com/download/pr/3d45ef10-4d79-4d96-ba6f-3b0615ee9602/CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B/VC_redist.x64.exe' 'vc-redist.exe' 'cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b'
+& (Join-Path $PSScriptRoot '../install-ripgrep.ps1') -Destination (Join-Path $tools 'rg')
 $bunDir = Join-Path $tools 'bun'
 New-Item -ItemType Directory -Path $bunDir | Out-Null
 & (Join-Path $env:SystemRoot 'System32/tar.exe') -xzf $bun -C $bunDir --strip-components 2 package/bin/bun.exe
