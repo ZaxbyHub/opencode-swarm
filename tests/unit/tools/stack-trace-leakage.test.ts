@@ -644,36 +644,58 @@ describe('commands error sanitization', () => {
 		}
 	});
 
-	test('promote command returns only error.message in catch blocks', async () => {
+	test('promote command returns a validator rejection without a stack', async () => {
 		const { handlePromoteCommand } = await import(
 			'../../../src/commands/promote'
 		);
 
-		// Call with invalid text that fails validation
-		const result = await handlePromoteCommand(FAKE_DIR, [
-			'[invalid placeholder]',
+		const result = await handlePromoteCommand(FAKE_DIR, ['x']);
+
+		expect(result).toBe(
+			'Lesson rejected by validator: lesson too short (min 15 chars)',
+		);
+	});
+
+	test('promote command returns only error.message from its catch blocks', async () => {
+		const { handlePromoteCommand } = await import(
+			'../../../src/commands/promote'
+		);
+		const { resolveHiveKnowledgePath } = await import(
+			'../../../src/knowledge/hive-paths'
+		);
+
+		const fromSwarm = await handlePromoteCommand(FAKE_DIR, [
+			'--from-swarm',
+			'no-such-id',
+		]);
+		// A folder where the hive store file belongs makes the direct path throw.
+		fs.mkdirSync(resolveHiveKnowledgePath(), { recursive: true });
+		const direct = await handlePromoteCommand(FAKE_DIR, [
+			'a lesson that is long enough to pass the validator',
 		]);
 
-		// If it returns an error message, it should be sanitized
-		if (result.includes('rejected') || result.includes('Failed')) {
-			expect(result).not.toContain('at ');
-			expect(result).not.toContain('src/commands/promote');
-		}
+		expect(fromSwarm).toBe(
+			'Lesson no-such-id not found in .swarm/knowledge.jsonl',
+		);
+		expect(direct).toContain('EISDIR');
+		expect(direct).not.toMatch(/\n\s+at /);
 	});
 
 	test('curate command returns only error.message in catch block', async () => {
-		const { handleCurateCommand } = await import(
+		const { handleCurateCommand, _internals } = await import(
 			'../../../src/commands/curate'
 		);
+		const original = _internals.checkHivePromotions;
+		_internals.checkHivePromotions = async () => {
+			throw new Error('hive store unavailable');
+		};
 
-		// Call with directory that causes an error
-		const result = await handleCurateCommand(`${FAKE_DIR}/does/not/exist`, []);
+		try {
+			const result = await handleCurateCommand(FAKE_DIR, []);
 
-		// If it returns an error, it should be sanitized
-		if (result.includes('failed') || result.includes('Failed')) {
-			expect(result).not.toContain('at ');
-			expect(result).not.toContain('src/commands/curate');
-			expect(result).not.toContain('stack');
+			expect(result).toBe('❌ Curation failed: hive store unavailable');
+		} finally {
+			_internals.checkHivePromotions = original;
 		}
 	});
 

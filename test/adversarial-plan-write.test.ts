@@ -116,20 +116,15 @@ describe('Path Traversal Attacks', () => {
 			expect(existsSync(path.resolve(maliciousDir))).toBe(false);
 		});
 
-		it('should reject absolute path escaping workspace', async () => {
-			// Try to write to a system directory (simulated)
-			const systemDir = 'C:\\Windows\\Temp\\swarm-test';
+		it('rejects an absolute target that does not exist', async () => {
+			// Never a fixed system path: savePlan writes into any existing folder.
+			const target = path.join(SANDBOX.root, 'outside', 'swarm-test');
 			const plan = createMinimalPlan('System Path Attack', VALID_SWARM_ID);
 
-			try {
-				await savePlan(systemDir, plan);
-				// Verify no file was written to system directory
-				const sysSwarmExists = existsSync(path.join(systemDir, '.swarm'));
-				expect(sysSwarmExists).toBe(false);
-			} catch (error) {
-				// Permission error is expected and acceptable
-				expect(error).toBeDefined();
-			}
+			await expect(savePlan(target, plan)).rejects.toThrow(
+				'Cannot verify project root for',
+			);
+			expect(existsSync(target)).toBe(false);
 		});
 
 		it('should handle encoded path traversal attempts', async () => {
