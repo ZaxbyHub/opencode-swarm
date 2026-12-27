@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.208.7",
+  "tagCommit": "48764045b07aae1d84f6dc55e2077b188eb5ebba",
+  "targetCommitish": "48764045b07aae1d84f6dc55e2077b188eb5ebba",
+  "releaseBodySha256": "4a4889fd84aea49744478ea0ca8efa33ff60a88f167f1ff17b20169babf64ebf",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/curator-archive-records.md",
+      "sha256": "890ba489069bdcc4b8dea03385e42e18bc538fa733c1a3e963552260c522188d"
+    },
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/pr-feedback-scope-shadow-race.md",
+      "sha256": "4f070aaf59925c43310110b8c0febf4a28d16297edb8b88d61c97a6dc71e0eb2"
+    }
+  ]
+}
