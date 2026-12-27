@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 
@@ -21,6 +21,7 @@ function runScript(
 		stubs = '',
 		after = '',
 		timeoutSeconds = 30,
+		spawnTimeoutMs = 50_000,
 		events = `[pscustomobject]@{ TimeCreated = Get-Date; Id = 7; Level = 4; ProviderName = 'docker'; Message = 'docker stub event' }`,
 		service = `[pscustomobject]@{ Status = $env:STUB_STATUS; StartType = 'Automatic' }`,
 	} = {},
@@ -79,7 +80,7 @@ try {
 			stdin: 'ignore',
 			stdout: 'pipe',
 			stderr: 'pipe',
-			timeout: 50_000,
+			timeout: spawnTimeoutMs,
 		},
 	);
 	const out = child.stdout.toString().replaceAll('\r\n', '\n');
@@ -248,8 +249,17 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 				events: `Set-Content -LiteralPath '${pidFile}' -Value $PID; [Threading.Thread]::Sleep(120000)`,
 				stubs: '',
 				timeoutSeconds: 10,
+				// A job that hangs before it reports its ID takes about 60 s more to
+				// remove, so allow 2 x (10 s + 60 s) and the shell starts.
+				spawnTimeoutMs: 170_000,
 				after: `Write-Host "JOBS=$(@(Get-Job).Count)"; $p = Get-Process -Id (Get-Content -LiteralPath '${pidFile}') -ErrorAction SilentlyContinue; Write-Host "GONE=$(!$p -or $p.WaitForExit(5000))"`,
 			});
+			// The output so far names the stalled phase.
+			if (result.exitCode === null) {
+				throw new Error(
+					`script did not exit; pid file written: ${existsSync(resolve(directory, 'pid'))}\n${result.out}`,
+				);
+			}
 			expect(result.exitCode).toBe(1);
 			expect(result.error).toContain('engine exploded');
 			expect(result.out).toContain('Docker diagnostics timed out: events');
@@ -261,7 +271,7 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 		} finally {
 			removeTreeWithRetry(directory);
 		}
-	}, 60_000);
+	}, 180_000);
 
 	test('a service that stays stopped is started only once', () => {
 		const result = runScript('Assert-DockerReady', {
