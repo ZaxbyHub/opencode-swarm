@@ -54,7 +54,7 @@ import {
 import { renameSyncWithRetry } from '../utils/atomic-write.js';
 import { criticalWarn, warn } from '../utils/logger.js';
 import {
-	assertLockHeld,
+	assertLockOwned,
 	lockfile as lockfileImport,
 } from '../utils/safe-lockfile.js';
 import { MEMORY_FAMILY } from './memory-family-manifest.js';
@@ -1061,11 +1061,12 @@ export async function migrateMemoryFamily(
 	}> = [];
 	const auditEntries: MemoryFamilyMemberAudit[] = [];
 
+	const assertOwned = (): void => assertLockOwned(destRelease);
 	try {
 		// 2-7. For each member: read source, merge into destination, validate, commit.
 		for (const member of MEMORY_FAMILY) {
 			if (member.mergeStrategy === 'skip') continue;
-			assertLockHeld(destRelease);
+			assertOwned();
 			const srcPath = path.join(sourceStoragePath, member.filename);
 			const destPath = path.join(destStoragePath, member.filename);
 
@@ -1132,7 +1133,7 @@ export async function migrateMemoryFamily(
 							`memory-family-migration: validation failed for ${member.filename}; aborting before commit`,
 						);
 					}
-					await atomicWriteFile(destPath, serialized);
+					await atomicWriteFile(destPath, serialized, undefined, assertOwned);
 					perMember.push({
 						filename: member.filename,
 						merged: added,
@@ -1157,7 +1158,7 @@ export async function migrateMemoryFamily(
 						`memory-family-migration: validation failed for ${member.filename}; aborting before commit`,
 					);
 				}
-				await atomicWriteFile(destPath, serialized);
+				await atomicWriteFile(destPath, serialized, undefined, assertOwned);
 				perMember.push({
 					filename: member.filename,
 					merged: added,

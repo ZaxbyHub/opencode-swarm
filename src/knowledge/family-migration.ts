@@ -36,7 +36,7 @@ import type { CounterRollup } from '../hooks/knowledge-events.js';
 import { _internals as eventsInternals } from '../hooks/knowledge-events.js';
 import { findNearDuplicate } from '../hooks/knowledge-store.js';
 import type { KnowledgeEntryBase } from '../hooks/knowledge-types.js';
-import { assertLockHeld, lockfile } from '../utils/safe-lockfile.js';
+import { assertLockOwned, lockfile } from '../utils/safe-lockfile.js';
 import { mergeEntryFields } from './entry-merge.js';
 import {
 	KNOWLEDGE_FAMILY,
@@ -709,13 +709,14 @@ export async function migrateKnowledgeFamily(
 				COMMIT_RANK[a.member.mergeStrategy] -
 				COMMIT_RANK[b.member.mergeStrategy],
 		);
+		const assertOwned = (): void => assertLockOwned(destRelease);
 		for (const { member, serialized } of staged) {
 			const destPath = path.join(destinationDir, member.filename);
 			if (member.mergeStrategy === 'sum-counters') {
-				// No check here: a stop after the store would make the retry add up
-				// its near-duplicates a second time. Merge into the current counts
-				// instead, to keep what a new owner of the lock saved before this
-				// read. A write of that owner after the read is still lost.
+				// No lock check here, on purpose: a stop after the store would make
+				// the retry add up its near-duplicates a second time. Merge into the
+				// current counts instead, to keep what a new owner of the lock saved
+				// before this read. A write of that owner after the read is still lost.
 				const current = readJson(destPath);
 				if (current === null && existsSync(destPath)) {
 					// Unreadable now: use the counts from the first read instead of none.
@@ -730,8 +731,9 @@ export async function migrateKnowledgeFamily(
 				await atomicWriteFile(destPath, serialize(member, merged));
 				continue;
 			}
-			assertLockHeld(destRelease);
-			await atomicWriteFile(destPath, serialized);
+			// After the event loop turn of the writer, and again directly before the
+			// rename: the destination was read before the merge.
+			await atomicWriteFile(destPath, serialized, assertOwned, assertOwned);
 		}
 	} finally {
 		if (destRelease) {
