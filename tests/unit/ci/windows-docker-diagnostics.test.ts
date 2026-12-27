@@ -254,10 +254,11 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 				spawnTimeoutMs: 170_000,
 				after: `Write-Host "JOBS=$(@(Get-Job).Count)"; $p = Get-Process -Id (Get-Content -LiteralPath '${pidFile}') -ErrorAction SilentlyContinue; Write-Host "GONE=$(!$p -or $p.WaitForExit(5000))"`,
 			});
-			// The output so far names the stalled phase.
-			if (result.exitCode === null) {
+			// On a stall the output so far names the phase.
+			const pidWritten = existsSync(resolve(directory, 'pid'));
+			if (result.exitCode === null || !pidWritten) {
 				throw new Error(
-					`script did not exit; pid file written: ${existsSync(resolve(directory, 'pid'))}\n${result.out}`,
+					`stalled: exit code ${result.exitCode}, pid file written: ${pidWritten}\n${result.out}`,
 				);
 			}
 			expect(result.exitCode).toBe(1);
