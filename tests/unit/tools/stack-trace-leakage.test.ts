@@ -9,10 +9,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ToolContext } from '@opencode-ai/plugin';
 import { closeProjectDb } from '../../../src/db/project-db';
-import { unwritablePath } from '../../helpers/file-temp-root';
+import { fileTempRoot, unwritablePath } from '../../helpers/file-temp-root';
 import { createIsolatedTestEnv } from '../../helpers/isolated-test-env';
 
 const BLOCKED = unwritablePath('stack-trace-blocked-');
+const FAKE_DIR = fileTempRoot('stack-trace-dir-');
 // Some tools write to the app-data folder.
 let isolated: ReturnType<typeof createIsolatedTestEnv>;
 beforeEach(() => {
@@ -59,10 +60,7 @@ describe('createSwarmTool error sanitization', () => {
 			},
 		});
 
-		const result = await throwingTool.execute(
-			{},
-			createToolContext('/fake/dir'),
-		);
+		const result = await throwingTool.execute({}, createToolContext(FAKE_DIR));
 
 		const parsed = JSON.parse(result);
 
@@ -99,10 +97,7 @@ describe('createSwarmTool error sanitization', () => {
 			},
 		});
 
-		const result = await throwingTool.execute(
-			{},
-			createToolContext('/fake/dir'),
-		);
+		const result = await throwingTool.execute({}, createToolContext(FAKE_DIR));
 		const parsed = JSON.parse(result);
 
 		expect(parsed.errors[0]).toBe('Database connection failed');
@@ -123,10 +118,7 @@ describe('createSwarmTool error sanitization', () => {
 			},
 		});
 
-		const result = await unhandledTool.execute(
-			{},
-			createToolContext('/fake/dir'),
-		);
+		const result = await unhandledTool.execute({}, createToolContext(FAKE_DIR));
 		const parsed = JSON.parse(result);
 
 		expect(parsed.success).toBe(false);
@@ -151,7 +143,7 @@ describe('createSwarmTool error sanitization', () => {
 
 		const result = await stringThrowTool.execute(
 			{},
-			createToolContext('/fake/dir'),
+			createToolContext(FAKE_DIR),
 		);
 		const parsed = JSON.parse(result);
 
@@ -171,10 +163,7 @@ describe('createSwarmTool error sanitization', () => {
 			},
 		});
 
-		const result = await emptyMsgTool.execute(
-			{},
-			createToolContext('/fake/dir'),
-		);
+		const result = await emptyMsgTool.execute({}, createToolContext(FAKE_DIR));
 		const parsed = JSON.parse(result);
 
 		expect(parsed.success).toBe(false);
@@ -197,7 +186,7 @@ describe('createSwarmTool error sanitization', () => {
 
 		const result = await undefinedMsgTool.execute(
 			{},
-			createToolContext('/fake/dir'),
+			createToolContext(FAKE_DIR),
 		);
 		const parsed = JSON.parse(result);
 
@@ -517,7 +506,7 @@ describe('curator_analyze error sanitization', () => {
 
 		const result = await curator_analyze.execute(
 			{ phase: -1 },
-			createToolContext('/fake/dir'),
+			createToolContext(FAKE_DIR),
 		);
 		const parsed = JSON.parse(result);
 
@@ -556,7 +545,7 @@ describe('phase_complete safeWarn sanitization (indirect)', () => {
 		// Call with valid phase but no sessionID - triggers error path
 		const result = await phase_complete.execute(
 			{ phase: 1, sessionID: undefined },
-			createToolContext('/fake/dir'),
+			createToolContext(FAKE_DIR),
 		);
 
 		let parsed;
@@ -661,7 +650,7 @@ describe('commands error sanitization', () => {
 		);
 
 		// Call with invalid text that fails validation
-		const result = await handlePromoteCommand('/fake/dir', [
+		const result = await handlePromoteCommand(FAKE_DIR, [
 			'[invalid placeholder]',
 		]);
 
@@ -678,10 +667,7 @@ describe('commands error sanitization', () => {
 		);
 
 		// Call with directory that causes an error
-		const result = await handleCurateCommand(
-			'/nonexistent/path/that/does/not/exist',
-			[],
-		);
+		const result = await handleCurateCommand(`${FAKE_DIR}/does/not/exist`, []);
 
 		// If it returns an error, it should be sanitized
 		if (result.includes('failed') || result.includes('Failed')) {
@@ -785,7 +771,7 @@ describe('adversarial error handling', () => {
 
 		const result = await largeErrorTool.execute(
 			{},
-			createToolContext('/fake/dir'),
+			createToolContext(FAKE_DIR),
 		);
 		const parsed = JSON.parse(result);
 
@@ -808,10 +794,7 @@ describe('adversarial error handling', () => {
 			},
 		});
 
-		const result = await circularTool.execute(
-			{},
-			createToolContext('/fake/dir'),
-		);
+		const result = await circularTool.execute({}, createToolContext(FAKE_DIR));
 		const parsed = JSON.parse(result);
 
 		expect(parsed.success).toBe(false);
@@ -829,10 +812,7 @@ describe('adversarial error handling', () => {
 			},
 		});
 
-		const result = await nullThrowTool.execute(
-			{},
-			createToolContext('/fake/dir'),
-		);
+		const result = await nullThrowTool.execute({}, createToolContext(FAKE_DIR));
 		const parsed = JSON.parse(result);
 
 		expect(parsed.success).toBe(false);
@@ -852,7 +832,7 @@ describe('adversarial error handling', () => {
 
 		const result = await undefinedThrowTool.execute(
 			{},
-			createToolContext('/fake/dir'),
+			createToolContext(FAKE_DIR),
 		);
 		const parsed = JSON.parse(result);
 
@@ -873,7 +853,7 @@ describe('adversarial error handling', () => {
 
 		const result = await numberThrowTool.execute(
 			{},
-			createToolContext('/fake/dir'),
+			createToolContext(FAKE_DIR),
 		);
 		const parsed = JSON.parse(result);
 
@@ -894,7 +874,7 @@ describe('adversarial error handling', () => {
 
 		const result = await objectThrowTool.execute(
 			{},
-			createToolContext('/fake/dir'),
+			createToolContext(FAKE_DIR),
 		);
 		const parsed = JSON.parse(result);
 
