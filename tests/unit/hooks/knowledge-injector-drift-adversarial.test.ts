@@ -80,7 +80,6 @@ mock.module('../../../src/hooks/knowledge-store.js', () => ({
 	enforceKnowledgeCap: async () => {},
 	sweepAgedEntries: async () => {},
 	sweepStaleTodos: async () => {},
-	bumpKnowledgeConfidenceBatch: async () => {},
 	appendRejectedLesson: async () => {},
 	normalize: (t: string) => t,
 	wordBigrams: (t: string) => new Set<string>(),

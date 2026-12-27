@@ -9,7 +9,7 @@ import {
 	SQLiteMemoryProvider,
 } from '../../../src/memory';
 import { _internals } from '../../../src/memory/memory-family-migration';
-import { canonicalMkdtemp } from '../../helpers/tmpdir';
+import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 
 let tmpDir: string;
 const providers: SQLiteMemoryProvider[] = [];
@@ -18,9 +18,9 @@ beforeEach(async () => {
 	tmpDir = canonicalMkdtemp('swarm-family-outcomes-');
 });
 
-afterEach(async () => {
+afterEach(() => {
 	for (const provider of providers.splice(0)) provider.close();
-	await fs.rm(tmpDir, { recursive: true, force: true });
+	removeTreeWithRetry(tmpDir);
 });
 
 function track(provider: SQLiteMemoryProvider): SQLiteMemoryProvider {
@@ -84,6 +84,37 @@ describe('memory family outcome collision semantics', () => {
 
 		const result = _internals.appendUnionOutcomeEvents([destination], [source]);
 		expect(result).toEqual({ merged: [destination], added: 0, skipped: 1 });
+	});
+
+	test('a merge that failed on a database without tables works after the provider has opened it', async () => {
+		const sourceRoot = path.join(tmpDir, 'source');
+		const destinationRoot = path.join(tmpDir, 'destination');
+		const destinationDir = storageDir(destinationRoot);
+		const open = (root: string): SQLiteMemoryProvider =>
+			track(
+				new SQLiteMemoryProvider(root, { enabled: true, provider: 'sqlite' }),
+			);
+		const record = memory();
+		const source = open(sourceRoot);
+		await source.upsert(record);
+		source.close();
+		await fs.mkdir(destinationDir, { recursive: true });
+		await fs.writeFile(path.join(destinationDir, 'memory.db'), '');
+		const merge = () =>
+			_internals.mergeStagedSqlite(
+				destinationDir,
+				_internals.stageSqliteDb(storageDir(sourceRoot), destinationDir)!
+					.stagedPath,
+			);
+
+		await expect(merge()).rejects.toThrow('no memory_items table');
+		const opened = open(destinationRoot);
+		expect(await opened.get(record.id)).toBeNull();
+		opened.close();
+		await merge();
+		expect((await open(destinationRoot).get(record.id))?.text).toBe(
+			record.text,
+		);
 	});
 
 	for (const scenario of ['changed payload', 'timestamp-only retry'] as const) {

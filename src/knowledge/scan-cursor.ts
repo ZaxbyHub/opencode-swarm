@@ -177,7 +177,9 @@ export async function claimNextScanBatch(
 	// cursor claims against all knowledge I/O. This prevents two concurrent
 	// cohort postmortems from both reading the same cursor position and claiming
 	// the same batch. The read+select+advance happens in ONE locked section.
-	const lockfile = (await import('proper-lockfile')).default;
+	const { assertLockHeld, lockfile } = await import(
+		'../utils/safe-lockfile.js'
+	);
 	const storeDir = _internals.resolveKnowledgeStoreDir(directory);
 	let batch: KnowledgeEntryBase[] = [];
 	let generation = 1;
@@ -238,6 +240,7 @@ export async function claimNextScanBatch(
 		sweepCompleted = sweepDone;
 
 		// Write cursor INSIDE lock (atomic claim).
+		assertLockHeld(release);
 		await writeCursor(directory, nextCursor);
 	} finally {
 		if (release) {

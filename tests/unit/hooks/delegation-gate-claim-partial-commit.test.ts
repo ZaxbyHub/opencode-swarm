@@ -14,6 +14,7 @@ import {
 	_internals,
 	createDelegationGateHook,
 } from '../../../src/hooks/delegation-gate';
+import { _scopePersistenceInternals } from '../../../src/scope/scope-persistence';
 import {
 	getAgentSession,
 	resetSwarmState,
@@ -23,6 +24,7 @@ import {
 } from '../../../src/state';
 import { executeDeclareScope } from '../../../src/tools/declare-scope';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
+import { COMMITTED, commitInGap } from '../../helpers/scope-torn-read';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 function git(directory: string, args: string[]): void {
@@ -193,6 +195,37 @@ describe('#3403 claim partial-commit atomicity', () => {
 			fixture.cleanup();
 		}
 	}, 30_000);
+
+	test('a claimant overtaken by the winner of another process rolls its lineage back', async () => {
+		const fixture = await setup('claim-race');
+		const originalHook = _scopePersistenceInternals.beforeDenyLedgerRead;
+		try {
+			await publish(fixture, 'call-1', '1.1');
+			// The winner commits after the loser's scan, before its ledger read.
+			const other = commitInGap({
+				1: {
+					fn: 'claimScopeBindingForChildDurably',
+					args: [
+						{
+							directory: fixture.directory,
+							parentSessionId: 'parent',
+							childSessionId: 'child-winner',
+							dispatchCallId: 'call-1',
+						},
+					],
+				},
+			});
+
+			await expect(
+				claimChild(fixture, 'call-1', 'child-loser'),
+			).rejects.toThrow('SCOPE_BINDING_ALREADY_CLAIMED');
+			expect(other.results).toMatchObject(COMMITTED);
+			expect(resolveDispatchParent('child-loser')).toBeUndefined();
+		} finally {
+			_scopePersistenceInternals.beforeDenyLedgerRead = originalHook;
+			fixture.cleanup();
+		}
+	}, 60_000);
 
 	test('an AMBIGUOUS claim (multiple live generations) rolls its lineage write back', async () => {
 		const fixture = await setup('ambiguous');

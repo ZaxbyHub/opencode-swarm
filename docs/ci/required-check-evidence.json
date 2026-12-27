@@ -114,7 +114,7 @@
 		}
 	},
 	"localWorkflowHashes": {
-		".github/workflows/ci.yml": "6bed4f77f569fc4c5b219e9226d32bc57276408beb1eb1488f4fbc83d21027d7",
+		".github/workflows/ci.yml": "ef8fb3d2ee55297695362f02a71f9a1173189a0c8842356c6b913a298da62739",
 		".github/workflows/pr-standards.yml": "4080730fb352c183c7c3ed9b622313ca8f617a7c7bb4591520f11d40efb2417f",
 		".github/workflows/drift-check.yml": "607880e477f83a3646ecd7516faa6a85c18550074881fc6196a9657b56b09a1b"
 	},
