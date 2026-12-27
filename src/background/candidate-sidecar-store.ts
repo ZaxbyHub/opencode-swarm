@@ -1,13 +1,9 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import * as path from 'node:path';
-// proper-lockfile is a CommonJS module without published TypeScript types.
-// Import the default (the `lock` async function) and cast to `any` to access
-// the synchronous lockSync/unlockSync helpers without type errors.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-import lockfile from 'proper-lockfile';
 import { z } from 'zod';
 import { validateSwarmPath } from '../hooks/utils';
+import { lockfile } from '../utils/safe-lockfile.js';
 import {
 	CANDIDATE_CONFIDENCES,
 	CANDIDATE_SEVERITIES,
@@ -406,17 +402,7 @@ function validateRecord(
  */
 function withLockfile<T>(lockDir: string, write: () => T): T {
 	const lockPath = path.join(lockDir, '.lock');
-	// proper-lockfile has no published TypeScript declarations.
-	interface Lockfile {
-		lockSync(
-			path: string,
-			options: {
-				realpath: boolean;
-			},
-		): () => void;
-	}
-	const lf = lockfile as unknown as Lockfile;
-	const release = lf.lockSync(lockPath, {
+	const release = lockfile.lockSync(lockPath, {
 		realpath: false, // sentinel file doesn't exist; rely on directory lock
 	});
 	try {

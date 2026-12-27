@@ -13,13 +13,17 @@
  *    merge), `append-union` (id-keyed union for append-only logs),
  *    `sum-counters` (per-counter SUM for the baseline JSON, reusing
  *    `mergeRollupInto`).
- *  - All-or-nothing commit: stage the entire merged family into a sibling
- *    staging directory, validate every file, then commit atomically. The
- *    pointer is flipped last by the caller.
+ *  - Validate all, then commit: the whole family is merged and validated in
+ *    memory before the first write. The commit replaces one file after the
+ *    other, each atomically, so a stop can leave some of them merged; a retry
+ *    completes it (see `COMMIT_RANK`). The pointer is flipped last by the
+ *    caller.
  *  - Lock discipline: acquire the destination store's directory lock first,
  *    read source files under a *brief* source-store lock (released before the
- *    long merge/validate work), so a long migration cannot have its lock
- *    stolen by `stale` expiry and cannot deadlock against the hot path.
+ *    long merge/validate work), so a long migration cannot deadlock against
+ *    the hot path. A long merge can still lose the destination lock to an
+ *    ordinary writer (see `MIGRATION_LOCK_STALE_MS`); `assertLockOwned` then
+ *    stops the commit before the next rename, except for the counter file.
  *
  * No writes happen here on the plugin-init path (invariant 1). Locks are
  * `proper-lockfile` directory locks with a bumped `stale` for the migration
@@ -29,12 +33,12 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import * as path from 'node:path';
-import lockfile from 'proper-lockfile';
 import { atomicWriteFile } from '../evidence/task-file.js';
 import type { CounterRollup } from '../hooks/knowledge-events.js';
 import { _internals as eventsInternals } from '../hooks/knowledge-events.js';
 import { findNearDuplicate } from '../hooks/knowledge-store.js';
 import type { KnowledgeEntryBase } from '../hooks/knowledge-types.js';
+import { assertLockOwned, lockfile } from '../utils/safe-lockfile.js';
 import { mergeEntryFields } from './entry-merge.js';
 import {
 	KNOWLEDGE_FAMILY,
@@ -43,6 +47,7 @@ import {
 import {
 	MIGRATION_LOCK_RETRIES,
 	MIGRATION_LOCK_STALE_MS,
+	MIGRATION_LOCK_UPDATE_MS,
 } from './family-migration-shared.js';
 
 const DEDUP_THRESHOLD = 0.6;
@@ -579,6 +584,7 @@ async function snapshotSourceFamily(
 		release = await lockfile.lock(storeDir, {
 			...MIGRATION_LOCK_RETRIES,
 			stale: MIGRATION_LOCK_STALE_MS,
+			update: MIGRATION_LOCK_UPDATE_MS,
 		});
 	} catch {
 		/* If the lock cannot be acquired (e.g. dir doesn't exist yet), read
@@ -588,8 +594,8 @@ async function snapshotSourceFamily(
 		   appending to: a concurrent append could be absent from this snapshot,
 		   but (1) atomicWriteFile means reads never see torn files, (2) the
 		   shared cohort is never deleted, so the append survives for still-
-		   linked peers, and (3) the migration is id-keyed and idempotent, so a
-		   retry recovers. No data is lost to the cohort. */
+		   linked peers, and (3) the logs are deduplicated by key, so a later
+		   link or unlink picks it up. No data is lost to the cohort. */
 	}
 	for (const member of KNOWLEDGE_FAMILY) {
 		snapshot[member.filename] = readSourceMember(member, storeDir);
@@ -605,9 +611,23 @@ async function snapshotSourceFamily(
 }
 
 /**
+ * Commit order. A retry after a partial commit merges the source again, and two
+ * strategies add numbers up again when it does: `sum-counters` always, and
+ * `dedup-id-merge` for a near-duplicate (its id is only in `merged_from`).
+ * They are written last, so that a stop before them leaves nothing to repeat.
+ */
+const COMMIT_RANK: Record<KnowledgeFamilyMember['mergeStrategy'], number> = {
+	'append-union': 0,
+	'append-concat': 0,
+	'dedup-id-merge': 1,
+	'sum-counters': 2,
+};
+
+/**
  * Migrate the complete knowledge family from `sourceDir` into `destinationDir`,
- * merging each member according to its manifest strategy. All-or-nothing:
- * stage → validate → commit. The pointer is NOT touched here (caller flips it).
+ * merging each member according to its manifest strategy: merge and validate
+ * all in memory, then save one file after the other. The pointer is NOT touched
+ * here (caller flips it).
  *
  * Returns per-member merge counts. Throws on validation failure (caller
  * surfaces the error; the destination is left untouched).
@@ -628,6 +648,7 @@ export async function migrateKnowledgeFamily(
 		destRelease = await lockfile.lock(destinationDir, {
 			...MIGRATION_LOCK_RETRIES,
 			stale: MIGRATION_LOCK_STALE_MS,
+			update: MIGRATION_LOCK_UPDATE_MS,
 		});
 	} catch (err) {
 		throw new Error(
@@ -683,12 +704,39 @@ export async function migrateKnowledgeFamily(
 		// 5. Commit: write each merged member atomically (temp + rename). Because
 		//    validation passed for all members, a mid-commit failure leaves the
 		//    destination with a partial migration — but the pointer is NOT flipped
-		//    by this function, so the worktree stays in its prior link state and a
-		//    retry is idempotent (every strategy is id-keyed: re-merging already-
-		//    present ids/entries is a no-op). See critic C5.
+		//    by this function, so the worktree stays in its prior link state. A
+		//    retry is a no-op for the key-deduped logs; COMMIT_RANK puts the
+		//    other members last. See critic C5.
+		staged.sort(
+			(a, b) =>
+				COMMIT_RANK[a.member.mergeStrategy] -
+				COMMIT_RANK[b.member.mergeStrategy],
+		);
+		const assertOwned = (): void => assertLockOwned(destRelease);
 		for (const { member, serialized } of staged) {
 			const destPath = path.join(destinationDir, member.filename);
-			await atomicWriteFile(destPath, serialized);
+			if (member.mergeStrategy === 'sum-counters') {
+				// No lock check here, on purpose: a stop after the store would make
+				// the retry add up its near-duplicates a second time. Merge into the
+				// current counts instead, to keep what a new owner of the lock saved
+				// before this read. A write of that owner after the read is still lost.
+				const current = readJson(destPath);
+				if (current === null && existsSync(destPath)) {
+					// Unreadable now: use the counts from the first read instead of none.
+					await atomicWriteFile(destPath, serialized);
+					continue;
+				}
+				const { merged } = mergeMember(
+					member,
+					current ?? {},
+					sourceSnapshot[member.filename] ?? {},
+				);
+				await atomicWriteFile(destPath, serialize(member, merged));
+				continue;
+			}
+			// After the event loop turn of the writer, and again directly before the
+			// rename: the destination was read before the merge.
+			await atomicWriteFile(destPath, serialized, assertOwned, assertOwned);
 		}
 	} finally {
 		if (destRelease) {

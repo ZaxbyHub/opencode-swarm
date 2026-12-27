@@ -302,7 +302,8 @@ jobs:
           # worktree convergence bug was Windows-only under Bun and slipped
           # through ubuntu-only PR CI to fail in the merge queue on PR #1851),
           # src/tools (tool filesystem behavior, including Windows junction
-          # containment), the CLI/path-security automount paths (#3970),
+          # containment), the CLI/path-security automount paths (#3970), the lock
+          # wrapper (stat and mtime of a lock folder),
           # CI scripts, and the workflow files
           # themselves. A diff or a search that fails is not "no match": it
           # selects the full matrix. The list goes to a file first so that each
@@ -315,7 +316,7 @@ jobs:
             echo "touches-platform-paths=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          grep -E '^(src/worktree/|src/turbo/|src/sandbox/|src/plan/|src/parallel/|src/knowledge/|src/lang/|src/memory/|src/evaluation/|src/tools/|src/cli/index\.ts|src/utils/(path-security|realpath-without-automount-hang)\.ts|tests/helpers/autofs-mount-root\.ts|tests/unit/(cli/cleanup-guard-autofs-mount-root-bounds|utils/path-security-autofs-mount-root-bounds)\.test\.ts|scripts/|tests/fixtures/memory-recall-heldout/|runners/|\.github/workflows/)' "$paths_file" >/dev/null || match_status=$?
+          grep -E '^(src/worktree/|src/turbo/|src/sandbox/|src/plan/|src/parallel/|src/knowledge/|src/lang/|src/memory/|src/evaluation/|src/tools/|src/cli/index\.ts|src/utils/(path-security|realpath-without-automount-hang|safe-lockfile)\.ts|tests/helpers/autofs-mount-root\.ts|tests/unit/(cli/cleanup-guard-autofs-mount-root-bounds|utils/path-security-autofs-mount-root-bounds)\.test\.ts|scripts/|tests/fixtures/memory-recall-heldout/|runners/|\.github/workflows/)' "$paths_file" >/dev/null || match_status=$?
           if [ "$match_status" -eq 0 ]; then
             echo "touches-platform-paths=true" >> "$GITHUB_OUTPUT"
           elif [ "$match_status" -eq 1 ]; then

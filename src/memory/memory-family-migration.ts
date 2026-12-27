@@ -13,10 +13,11 @@
  *    into an empty destination, or (b) for a non-empty destination, ATTACH the
  *    staged DB and `INSERT OR IGNORE` keyed by id (critic CONCERN-6).
  *
- * All-or-nothing commit (issue #1850 acceptance #7): stage → validate →
- * commit. The memory-link pointer is flipped LAST by the caller
- * (`handleMemoryLinkCommand`), so a mid-migration failure leaves the worktree
- * in its prior link state and a retry is idempotent.
+ * Commit (issue #1850 acceptance #7): each member is staged, validated and
+ * saved before the next one is read. A stop between two members leaves the
+ * earlier ones merged. The memory-link pointer is flipped LAST by the caller
+ * (`handleMemoryLinkCommand`), so the worktree then stays in its prior link
+ * state, and a retry is idempotent.
  *
  * Lock discipline: `proper-lockfile` on the destination storage dir (cohort
  * OR local — both directions) with a bumped `stale` (30s) for the migration
@@ -25,6 +26,10 @@
  * the literal path so it is the SAME lock the local JSONL provider takes on
  * this directory (PRR-U1): symlinked roots (e.g. macOS /var → /private/var)
  * must not split the exclusion into two identities.
+ * An ordinary writer can still take the lock over during long synchronous work
+ * (see `MIGRATION_LOCK_STALE_MS`). `assertLockOwned` stops the migration before
+ * a member and before each JSONL rename; the merge of `memory.db` itself has no
+ * check.
  * Admission is fail-closed (#2577): if the destination lock cannot be
  * acquired (a legitimate concurrent writer holds it, or acquisition fails for
  * a storage reason), the migration throws a typed
@@ -34,16 +39,29 @@
  * from the `/swarm memory link` / `/swarm memory unlink` command handlers.
  */
 
-import { copyFileSync, existsSync, readFileSync, unlinkSync } from 'node:fs';
-import { mkdir, rename } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import {
+	copyFileSync,
+	existsSync,
+	readdirSync,
+	readFileSync,
+	unlinkSync,
+} from 'node:fs';
+import { mkdir } from 'node:fs/promises';
 import * as path from 'node:path';
-import lockfileImport from 'proper-lockfile';
+import { sanitizeString } from '../background/candidate-sidecar-store.js';
 import { atomicWriteFile } from '../evidence/task-file.js';
 import {
 	MIGRATION_LOCK_RETRIES,
 	MIGRATION_LOCK_STALE_MS,
+	MIGRATION_LOCK_UPDATE_MS,
 } from '../knowledge/family-migration-shared.js';
-import { warn } from '../utils/logger.js';
+import { renameSyncWithRetry } from '../utils/atomic-write.js';
+import { criticalWarn, warn } from '../utils/logger.js';
+import {
+	assertLockOwned,
+	lockfile as lockfileImport,
+} from '../utils/safe-lockfile.js';
 import { MEMORY_FAMILY } from './memory-family-manifest.js';
 import {
 	assertEventIdentityCompatible,
@@ -58,10 +76,8 @@ import { isCohortRoot, rootStoragePath } from './storage-root.js';
  * exposed through {@link _internals} so tests can classify acquisition
  * failures deterministically (same DI pattern as `src/full-auto/state.ts`).
  */
-type MigrationLockFile = {
-	lock: typeof import('proper-lockfile')['lock'];
-};
-const lockfile = lockfileImport as unknown as MigrationLockFile;
+type MigrationLockFile = Pick<typeof lockfileImport, 'lock'>;
+const lockfile: MigrationLockFile = lockfileImport;
 
 /** Failure category for destination-lock admission (#2577, #2575 contract). */
 export type MemoryMigrationLockErrorCategory = 'contention' | 'storage';
@@ -151,6 +167,28 @@ export interface MemoryFamilyMemberAudit {
 	readonly supersededCount: number;
 	/** Collisions with no usable recency signal (destination kept, reported). */
 	readonly unresolvedCollisions: readonly string[];
+}
+
+/** What `sanitizeString` keeps: C0 and C1 controls and implicit bidi marks. */
+const UNSAFE_IN_DISPLAY =
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: strips them
+	/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f]/g;
+
+/**
+ * Bounded form of audit ids for display: at most 5, each cut to 40 characters,
+ * without ANSI sequences, control characters (also line breaks) and bidi
+ * controls. Other text of an id is shown as it is. `more` counts the rest, or
+ * is empty. The ids come from the store and may contain anything.
+ */
+export function displayAuditIds(ids: readonly string[]): {
+	shown: string[];
+	more: string;
+} {
+	const shown = ids.slice(0, 5).map((raw) => {
+		const id = sanitizeString(raw).replace(UNSAFE_IN_DISPLAY, '');
+		return id.length > 40 ? `${id.slice(0, 39)}…` : id;
+	});
+	return { shown, more: ids.length > 5 ? `+${ids.length - 5} more` : '' };
 }
 
 /**
@@ -426,11 +464,16 @@ function validateSerializedJsonl(serialized: string): boolean {
 	return true;
 }
 
+const STAGED_DB_PREFIX = '.memory.db.stage';
+
 /**
  * Copy the SQLite DB file (+ non-empty WAL/SHM sidecars) from source to a
  * staging path under the destination directory. The caller MUST have drained
  * and closed the source provider first (the command handler does this via
  * `evictAndCloseForRoot`).
+ *
+ * The name is unique, so that a migration never merges the copy of another one.
+ * Copies that a crash left behind are removed first.
  *
  * Returns the staging path, or null if the source DB does not exist.
  */
@@ -440,7 +483,15 @@ function stageSqliteDb(
 ): { stagedPath: string } | null {
 	const sourceDbPath = path.join(sourceStoragePath, 'memory.db');
 	if (!existsSync(sourceDbPath)) return null;
-	const stagedPath = path.join(destDir, '.memory.db.stage');
+	for (const name of readdirSync(destDir)) {
+		if (!name.startsWith(STAGED_DB_PREFIX)) continue;
+		try {
+			unlinkSync(path.join(destDir, name));
+		} catch {
+			/* best-effort — still open in another process */
+		}
+	}
+	const stagedPath = path.join(destDir, `${STAGED_DB_PREFIX}.${randomUUID()}`);
 	copyFileSync(sourceDbPath, stagedPath);
 	// Copy WAL/SHM sidecars if present and non-empty (post-checkpoint they
 	// should be empty/absent, but copy-as-is is still correct — SQLite
@@ -458,12 +509,56 @@ function stageSqliteDb(
 	return { stagedPath };
 }
 
+/** After a lost lock, a second migration can remove the copy of this one. */
+function assertStagedCopyExists(stagedPath: string): void {
+	if (!existsSync(stagedPath)) {
+		throw new Error(
+			'the staged copy of the source database is gone; run the command again',
+		);
+	}
+}
+
+/**
+ * Rename the staged database into a destination that has none. Synchronous, so
+ * that no other work runs between the first test and the last file. Returns
+ * false if the destination has a database. Throws if another process creates it
+ * while a failed rename waits for its next attempt: that process may still be
+ * creating the tables, so a merge could drop the source rows.
+ */
+function moveIntoEmptyDestination(
+	stagedPath: string,
+	destDbPath: string,
+): boolean {
+	if (existsSync(destDbPath)) return false;
+	assertStagedCopyExists(stagedPath);
+	renameSyncWithRetry(stagedPath, destDbPath, undefined, () => {
+		if (existsSync(destDbPath)) {
+			throw new Error(
+				'another process has just created memory.db in the destination; run the command again',
+			);
+		}
+	});
+	// Move sidecars too.
+	for (const suffix of ['-wal', '-shm']) {
+		const stagedSidecar = `${stagedPath}${suffix}`;
+		if (existsSync(stagedSidecar)) {
+			try {
+				renameSyncWithRetry(stagedSidecar, `${destDbPath}${suffix}`);
+			} catch {
+				/* best-effort */
+			}
+		}
+	}
+	return true;
+}
+
 /**
  * Merge a staged SQLite DB into the destination. If the destination has no
  * existing DB, atomically rename the staged file into place. If the
  * destination has an existing DB, ATTACH the staged DB and INSERT OR IGNORE
  * rows keyed by id (critic CONCERN-6 — two worktrees linking concurrently
- * must not overwrite each other's data).
+ * must not overwrite each other's data). A destination DB without a
+ * `memory_items` table fails the merge and stays unchanged.
  *
  * NOTE: this function does NOT open the DB via the provider (that would
  * re-enter the pool). It uses a minimal direct-open to copy rows. The
@@ -478,20 +573,7 @@ async function mergeStagedSqlite(
 	audit: MemoryFamilyMemberAudit;
 }> {
 	const destDbPath = path.join(destStoragePath, 'memory.db');
-	if (!existsSync(destDbPath)) {
-		// Empty destination — atomic rename.
-		await rename(stagedPath, destDbPath);
-		// Move sidecars too.
-		for (const suffix of ['-wal', '-shm']) {
-			const stagedSidecar = `${stagedPath}${suffix}`;
-			if (existsSync(stagedSidecar)) {
-				try {
-					await rename(stagedSidecar, `${destDbPath}${suffix}`);
-				} catch {
-					/* best-effort */
-				}
-			}
-		}
+	if (moveIntoEmptyDestination(stagedPath, destDbPath)) {
 		// Count rows in the renamed DB for the report (best-effort).
 		return {
 			merged: await countRowsSafe(destDbPath),
@@ -609,7 +691,7 @@ async function mergeStagedSqlite(
 			if (!shapesMatch || !shared.includes('updated_at')) {
 				// No matching recency shape — plain id-keyed union (see above).
 				const result = db.run(
-					'INSERT OR IGNORE INTO memory_items SELECT * FROM staged.memory_items;',
+					'INSERT OR IGNORE INTO main.memory_items SELECT * FROM staged.memory_items;',
 				);
 				return {
 					merged: result.changes ?? 0,
@@ -632,7 +714,7 @@ async function mergeStagedSqlite(
 				        source.deleted AS src_deleted,
 				        destination.updated_at AS dest_at,
 				        source.updated_at AS src_at
-				 FROM memory_items AS destination
+				 FROM main.memory_items AS destination
 				 JOIN staged.memory_items AS source ON source.id = destination.id`,
 				)
 				.all();
@@ -669,7 +751,7 @@ async function mergeStagedSqlite(
 				? ',\nsupersedes_reason = COALESCE(excluded.supersedes_reason, memory_items.supersedes_reason)'
 				: '';
 			const result = db.run(
-				`INSERT INTO memory_items (${colList})
+				`INSERT INTO main.memory_items (${colList})
 			SELECT ${colList} FROM staged.memory_items WHERE true
 			ON CONFLICT(id) DO UPDATE SET
 				${setList}${validFromClause}${supersedesClause}
@@ -715,11 +797,25 @@ async function mergeStagedSqlite(
 			// ATTACH is connection state rather than transaction state. Attach first,
 			// then make schema preparation, collision validation, and every table
 			// insert one atomic destination transaction.
+			// ATTACH would create a missing file and merge nothing.
+			assertStagedCopyExists(stagedPath);
 			const safePath = stagedPath.replace(/'/g, "''");
 			db.run(`ATTACH DATABASE '${safePath}' AS staged;`);
 			attached = true;
 			db.run('BEGIN IMMEDIATE');
 			transactionActive = true;
+			// Fail here: the table loop below only counts a failed table and commits.
+			// The table is not created here, because the provider migrations would
+			// then fail to add columns that exist already.
+			if (
+				tableColumns('staged', 'memory_items').length > 0 &&
+				tableColumns('main', 'memory_items').length === 0
+			) {
+				throw new Error(
+					'the destination database has no memory_items table. Another process may still be creating it: run the command again. ' +
+						'If this error stays, close all sessions that use this store, move memory.db and its -wal and -shm files out of the folder, and run the command again',
+				);
+			}
 			// A destination last opened by a pre-#1989 build does not yet have the
 			// canonical outcome table. Create the additive shape transactionally so a
 			// non-empty cohort merge cannot silently skip outcome history. The normal
@@ -780,7 +876,7 @@ async function mergeStagedSqlite(
 						const collided = db
 							.query<{ id: string }, []>(
 								`SELECT destination.id AS id
-								 FROM memory_proposals AS destination
+								 FROM main.memory_proposals AS destination
 								 JOIN staged.memory_proposals AS source ON source.id = destination.id`,
 							)
 							.all();
@@ -799,7 +895,7 @@ async function mergeStagedSqlite(
 								`SELECT destination.id,
 								        destination.event_json AS destination_json,
 								        source.event_json AS source_json
-								 FROM memory_outcomes AS destination
+								 FROM main.memory_outcomes AS destination
 								 JOIN staged.memory_outcomes AS source ON source.id = destination.id
 								 ORDER BY destination.id`,
 							)
@@ -824,7 +920,7 @@ async function mergeStagedSqlite(
 					}
 					// No version-recency signal applies — id-keyed union.
 					const result = db.run(
-						`INSERT OR IGNORE INTO ${table} SELECT * FROM staged.${table};`,
+						`INSERT OR IGNORE INTO main.${table} SELECT * FROM staged.${table};`,
 					);
 					merged += result.changes ?? 0;
 				} catch (err) {
@@ -925,9 +1021,9 @@ async function countRowsSafe(dbPath: string): Promise<number> {
 
 /**
  * Migrate the complete memory family from `sourceRoot` into `destRoot`,
- * merging each member according to its manifest strategy. All-or-nothing:
- * stage → validate → commit. The memory-link pointer is NOT touched here
- * (caller flips it).
+ * merging each member according to its manifest strategy. Each member is
+ * staged, validated and saved on its own; a stop keeps the members that are
+ * saved. The memory-link pointer is NOT touched here (caller flips it).
  *
  * @param destRoot the cohort root that absorbs the merge (link → cohort;
  *   unlink → local).
@@ -953,6 +1049,7 @@ export async function migrateMemoryFamily(
 		destRelease = await _internals.lockfile.lock(destStoragePath, {
 			...MIGRATION_LOCK_RETRIES,
 			stale: MIGRATION_LOCK_STALE_MS,
+			update: MIGRATION_LOCK_UPDATE_MS,
 			// Same identity as the JSONL provider's lock on this directory
 			// (which passes realpath:false) so the exclusion holds even when
 			// the storage path contains symlink components (PRR-U1).
@@ -975,10 +1072,12 @@ export async function migrateMemoryFamily(
 	}> = [];
 	const auditEntries: MemoryFamilyMemberAudit[] = [];
 
+	const assertOwned = (): void => assertLockOwned(destRelease);
 	try {
 		// 2-7. For each member: read source, merge into destination, validate, commit.
 		for (const member of MEMORY_FAMILY) {
 			if (member.mergeStrategy === 'skip') continue;
+			assertOwned();
 			const srcPath = path.join(sourceStoragePath, member.filename);
 			const destPath = path.join(destStoragePath, member.filename);
 
@@ -1045,7 +1144,7 @@ export async function migrateMemoryFamily(
 							`memory-family-migration: validation failed for ${member.filename}; aborting before commit`,
 						);
 					}
-					await atomicWriteFile(destPath, serialized);
+					await atomicWriteFile(destPath, serialized, undefined, assertOwned);
 					perMember.push({
 						filename: member.filename,
 						merged: added,
@@ -1070,7 +1169,7 @@ export async function migrateMemoryFamily(
 						`memory-family-migration: validation failed for ${member.filename}; aborting before commit`,
 					);
 				}
-				await atomicWriteFile(destPath, serialized);
+				await atomicWriteFile(destPath, serialized, undefined, assertOwned);
 				perMember.push({
 					filename: member.filename,
 					merged: added,
@@ -1096,6 +1195,9 @@ export async function migrateMemoryFamily(
 		// Written under the cohort dir's backups/ subdir with a timestamp.
 		// #1850 (H-008 fix): cap at MAX_BACKUPS to prevent unbounded accumulation;
 		// oldest backups are pruned after each write.
+		// No lock check here, on purpose: all members are saved, so a stop would
+		// report a complete migration as failed. The copy reads the source and has
+		// a name of its own, and the prune removes only the oldest backups.
 		if (isCohortRoot(sourceRoot)) {
 			const backupDir = path.join(destStoragePath, 'backups');
 			await mkdir(backupDir, { recursive: true });
@@ -1127,6 +1229,24 @@ export async function migrateMemoryFamily(
 				}
 			}
 		}
+	} catch (error) {
+		// These members are saved, so the next run does not report the collisions
+		// that are resolved now.
+		if (auditEntries.length > 0) {
+			const bounded = (ids: readonly string[]): string[] => {
+				const { shown, more } = displayAuditIds(ids);
+				return more ? [...shown, more] : shown;
+			};
+			criticalWarn(
+				'[memory-family-migration] stopped after some files were merged; collisions found in them:',
+				auditEntries.map((entry) => ({
+					...entry,
+					resurrectedIds: bounded(entry.resurrectedIds),
+					unresolvedCollisions: bounded(entry.unresolvedCollisions),
+				})),
+			);
+		}
+		throw error;
 	} finally {
 		if (destRelease) {
 			try {
