@@ -56,22 +56,40 @@ async function until(condition: () => boolean): Promise<void> {
 	}
 }
 
-type Done = (error: Error | null) => void;
+type Stat = (
+	folder: string,
+	done: (error: Error | null, stats: fs.Stats) => void,
+) => void;
+type Utimes = (
+	folder: string,
+	atime: Date,
+	mtime: Date,
+	done: (error: Error | null) => void,
+) => void;
+
+/**
+ * Replace a call of the refresh, only for the lock of this test: a lost lock of
+ * an earlier test has a refresh timer too.
+ */
+function onRefresh(own: { stat?: Stat; utimes?: Utimes }): void {
+	const folder = `${target}.lock`;
+	const { stat = real.stat, utimes = real.utimes } = own;
+	_internals.fs.stat = ((...args: Parameters<Stat>) =>
+		(args[0] === folder ? stat : real.stat)(...args)) as typeof fs.stat;
+	_internals.fs.utimes = ((...args: Parameters<Utimes>) =>
+		(args[0] === folder ? utimes : real.utimes)(...args)) as typeof fs.utimes;
+}
 
 /** Returns when the library has the answer of the next refresh `utimes`. */
-async function nextRefresh(utimes = real.utimes): Promise<void> {
+async function nextRefresh(utimes: Utimes = real.utimes): Promise<void> {
 	let answered = false;
-	_internals.fs.utimes = ((
-		folder: string,
-		atime: Date,
-		mtime: Date,
-		done: Done,
-	) => {
-		utimes(folder, atime, mtime, (error) => {
-			done(error);
-			answered = true;
-		});
-	}) as typeof fs.utimes;
+	onRefresh({
+		utimes: (folder, atime, mtime, done) =>
+			utimes(folder, atime, mtime, (error) => {
+				done(error);
+				answered = true;
+			}),
+	});
 	await until(() => answered);
 }
 
@@ -81,13 +99,38 @@ async function nextRefresh(utimes = real.utimes): Promise<void> {
  */
 async function holdRefresh(): Promise<() => void> {
 	const held: Array<() => void> = [];
-	_internals.fs.stat = ((folder: string, done: () => void) => {
-		real.stat(folder, (...result) => {
-			held.push(() => (done as (...args: unknown[]) => void)(...result));
-		});
-	}) as typeof fs.stat;
+	onRefresh({
+		stat: (folder, done) =>
+			real.stat(folder, (error, stats) => {
+				held.push(() => done(error, stats));
+			}),
+	});
 	await until(() => held.length > 0);
 	return held[0];
+}
+
+/** Runs `script` in a process of its own. Returns what it printed. */
+function runChild(script: string): string {
+	const child = Bun.spawnSync(
+		[
+			process.execPath,
+			'-e',
+			`const fs = await import('node:fs');
+			const { assertLockOwned, lockfile } = await import(${JSON.stringify(MODULE)});
+			const target = ${JSON.stringify(target)};
+			const folder = target + '.lock';
+			${script}`,
+		],
+		{
+			cwd: target,
+			stdin: 'ignore',
+			stdout: 'pipe',
+			stderr: 'pipe',
+			timeout: 30_000,
+		},
+	);
+	expect(child.exitCode).toBe(0);
+	return `${child.stdout}${child.stderr}`;
 }
 
 describe('a lock that another holder took over', () => {
@@ -115,12 +158,13 @@ describe('a lock that another holder took over', () => {
 		takeOverLock(target);
 		expect(() => assertLockOwned(release)).toThrow();
 		expect(() => assertLockOwned(release)).toThrow();
-		_internals.fs.stat = ((folder: string, done: () => void) => {
-			real.stat(folder, (...result) => {
-				(done as (...args: unknown[]) => void)(...result);
-				refreshes++;
-			});
-		}) as typeof fs.stat;
+		onRefresh({
+			stat: (folder, done) =>
+				real.stat(folder, (error, stats) => {
+					done(error, stats);
+					refreshes++;
+				}),
+		});
 
 		await until(() => refreshes > 0);
 
@@ -153,17 +197,21 @@ describe('a lock that another holder took over', () => {
 			const stamp = (): number => fs.statSync(`${target}.lock`).mtime.getTime();
 			const peerStamp = stamp();
 			if (found) expect(() => assertLockOwned(release)).toThrow();
-			_internals.fs.utimes = ((
-				folder: string,
-				atime: Date,
-				mtime: Date,
-				done: Done,
-			) => {
-				fs.utimesSync(folder, atime, mtime);
-				done(null);
-			}) as typeof fs.utimes;
+			onRefresh({
+				utimes: (folder, atime, mtime, done) => {
+					fs.utimesSync(folder, atime, mtime);
+					done(null);
+				},
+			});
 
-			goOn();
+			const timer = spyOn(globalThis, 'setTimeout');
+			try {
+				goOn();
+				// The library gives the lock up: it plans no other refresh.
+				expect(timer).not.toHaveBeenCalled();
+			} finally {
+				timer.mockRestore();
+			}
 
 			expect(stamp()).toBe(peerStamp);
 			expect(() => assertLockOwned(release)).toThrow();
@@ -182,30 +230,17 @@ describe('a lock that another holder took over', () => {
 	])(
 		'at the exit of the process, when %s',
 		async (_, takenOver, stays) => {
-			const script = `
-			const fs = await import('node:fs');
-			const { assertLockOwned, lockfile } = await import(${JSON.stringify(MODULE)});
-			const folder = ${JSON.stringify(`${target}.lock`)};
-			const release = await lockfile.lock(${JSON.stringify(target)}, { stale: 60000 });
-			if (${takenOver}) {
-				fs.rmdirSync(folder);
-				fs.mkdirSync(folder);
-				fs.utimesSync(folder, 1, 1);
-				try { assertLockOwned(release); } catch (error) { console.log(error.code); }
-			}
-			process.exit(0);
-		`;
-			const child = Bun.spawnSync([process.execPath, '-e', script], {
-				cwd: target,
-				stdin: 'ignore',
-				stdout: 'pipe',
-				stderr: 'pipe',
-				timeout: 30_000,
-			});
-			expect(child.exitCode).toBe(0);
-			expect(child.stdout.toString().trim()).toBe(
-				takenOver ? 'ECOMPROMISED' : '',
-			);
+			const output = runChild(`
+				const release = await lockfile.lock(target, { stale: 60000 });
+				if (${takenOver}) {
+					fs.rmdirSync(folder);
+					fs.mkdirSync(folder);
+					fs.utimesSync(folder, 1, 1);
+					try { assertLockOwned(release); } catch (error) { console.log(error.code); }
+				}
+				process.exit(0);`);
+			if (takenOver) expect(output).toStartWith('ECOMPROMISED\n');
+			else expect(output).toBe('');
 			expect(fs.existsSync(`${target}.lock`)).toBe(stays);
 		},
 		40_000,
@@ -216,21 +251,18 @@ describe('a holder that still has its lock is not stopped', () => {
 	test('across refreshes, and while the stamp of a refresh is written', async () => {
 		let written = 0;
 		const release = await lockfile.lock(target, REFRESHED);
-		_internals.fs.utimes = ((
-			folder: string,
-			atime: Date,
-			mtime: Date,
-			done: () => void,
-		) => {
-			assertLockOwned(release);
-			real.utimes(folder, atime, mtime, () => {
-				// The folder has the new stamp, but the library does not know it yet.
+		onRefresh({
+			utimes: (folder, atime, mtime, done) => {
 				assertLockOwned(release);
-				done();
-				assertLockOwned(release);
-				written++;
-			});
-		}) as typeof fs.utimes;
+				real.utimes(folder, atime, mtime, (error) => {
+					// The folder has the new stamp, but the library does not know it yet.
+					assertLockOwned(release);
+					done(error);
+					assertLockOwned(release);
+					written++;
+				});
+			},
+		});
 		assertLockOwned(release);
 
 		await until(() => {
@@ -246,19 +278,27 @@ describe('a holder that still has its lock is not stopped', () => {
 
 	test('when a refresh cannot stamp the folder', async () => {
 		const release = await lockfile.lock(target, REFRESHED);
-		await nextRefresh(((
-			_folder: string,
-			_atime: Date,
-			_mtime: Date,
-			done: Done,
-		) => {
+		await nextRefresh((_folder, _atime, _mtime, done) => {
 			done(Object.assign(new Error('EPERM'), { code: 'EPERM' }));
-		}) as typeof fs.utimes);
+		});
 		// The folder still has the stamp from before this refresh.
 		assertLockOwned(release);
 		await release();
 		expect(warnings).toEqual([]);
 	}, 20_000);
+
+	// The acquire has read the stamp of the old holder, and the first lock of a
+	// process stamps its folder itself: that is not a loss.
+	test('when it is the first lock of a process and replaced a stale one', () => {
+		fs.mkdirSync(`${target}.lock`);
+		fs.utimesSync(`${target}.lock`, 1, 1);
+		const output = runChild(`
+			const release = await lockfile.lock(target, { stale: 60000 });
+			assertLockOwned(release);
+			await release();
+			console.log(fs.existsSync(folder));`);
+		expect(output).toBe('false\n');
+	}, 40_000);
 
 	test('when the folder cannot be read', async () => {
 		const release = await lockfile.lock(target, HELD);
