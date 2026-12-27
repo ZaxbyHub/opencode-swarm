@@ -4,7 +4,7 @@ description: Run a graph-guided, tool-augmented PR review using context packing,
 disable-model-invocation: true
 metadata:
   audience: swarm-plugin
-  swarm-contract-digest: "e1b0dd5714c2"
+  swarm-contract-digest: "5cb15d20723e"
 ---
 
 # /swarm-pr-review
