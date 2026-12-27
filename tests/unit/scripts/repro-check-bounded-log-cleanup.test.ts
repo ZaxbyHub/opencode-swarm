@@ -378,10 +378,10 @@ test.skipIf(process.platform !== 'win32')(
 		await withAnswers(
 			(probe) => {
 				if (probe > 1) return 'gone';
-				Bun.sleepSync(100);
+				Bun.sleepSync(1100);
 				return 'alive';
 			},
-			async () => expect(await pidGoneBash(4711, 20)).toBe(true),
+			async () => expect(await pidGoneBash(4711, 1000)).toBe(true),
 		);
 		await withAnswers(
 			() => 'alive',
