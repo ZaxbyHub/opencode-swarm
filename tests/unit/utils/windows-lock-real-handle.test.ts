@@ -228,6 +228,7 @@ describe.skipIf(process.platform !== 'win32')('real Windows handles', () => {
 		release = holdOpen(history(), NO_SHARING);
 		// Each real call goes in the trace, so a failure names the step and code.
 		const trace = [`bun ${Bun.version}`, `exists ${fs.existsSync(history())}`];
+		let firstRefusal = '';
 		const traced = <T>(step: string, call: () => T): T => {
 			try {
 				const result = attempt(call);
@@ -238,7 +239,9 @@ describe.skipIf(process.platform !== 'win32')('real Windows handles', () => {
 				trace.push(`${step} ok${size}`);
 				return result;
 			} catch (error) {
-				trace.push(`${step} ${(error as NodeJS.ErrnoException).code}`);
+				const { code } = error as NodeJS.ErrnoException;
+				firstRefusal ||= `${step.split(' ')[0]} ${code}`;
+				trace.push(`${step} ${code}`);
 				throw error;
 			}
 		};
@@ -246,8 +249,10 @@ describe.skipIf(process.platform !== 'win32')('real Windows handles', () => {
 			traced(`read ${path.basename(String(args[0]))}`, () =>
 				realRead(...args),
 			)) as typeof realRead;
-		// The read must fail first. If it does not, the rename closes the handle
-		// and gives its own code, so the check below shows what happened.
+		// Which call is refused first depends on the host. Development hosts
+		// (Bun 1.3.13 and 1.3.14) refuse the read (EBUSY). The GitHub-hosted
+		// Windows runner (Bun 1.3.13) allows the read and refuses the rename
+		// (EPERM). The cause of the difference is not known. Both are retried.
 		atomicInternals.renameSync = (from, to) =>
 			traced(`rename to ${path.basename(to)}`, () => realRename(from, to));
 		try {
@@ -255,7 +260,9 @@ describe.skipIf(process.platform !== 'win32')('real Windows handles', () => {
 		} catch (error) {
 			throw new Error(`${error}; ${trace.join('; ')}`, { cause: error });
 		}
-		expect(firstCode, trace.join('; ')).toBe('EBUSY');
+		expect(['read EBUSY', 'rename EPERM'], trace.join('; ')).toContain(
+			firstRefusal,
+		);
 		expect(names(), trace.join('; ')).toEqual(['one', 'two']);
 	});
 
