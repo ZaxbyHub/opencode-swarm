@@ -8,6 +8,7 @@ import {
 	base,
 	closed,
 	DAY,
+	getProjectDb,
 	HOUR,
 	MIN,
 	NOW,
@@ -44,6 +45,31 @@ export const old = (count: number): Rec[] =>
 	closedRows('old', count, NOW - 20 * DAY);
 export const young = (count: number): Rec[] =>
 	closedRows('young', count, NOW - DAY);
+
+/**
+ * A clean-up deletes by the row's `updated_at`, the wall-clock time of the write.
+ * The frozen clock does not reach it, and many seeded rows share one millisecond.
+ * Give each row the time of its record, so that the order is fixed.
+ */
+export function stampRows(dir: string, records: readonly Rec[]): void {
+	const db = getProjectDb(dir);
+	const stamp = db.query(
+		"UPDATE coordination_state SET updated_at = ? WHERE namespace = 'background.pending-delegation' AND entity_key = ?",
+	);
+	db.transaction(() => {
+		for (const { correlationId, updatedAt } of records) {
+			stamp.run(new Date(updatedAt).toISOString(), correlationId);
+		}
+	})();
+}
+
+/** Give every row the same write time, as a fast disk does for a part of them. */
+export function tieRows(dir: string): void {
+	getProjectDb(dir).run(
+		"UPDATE coordination_state SET updated_at = ? WHERE namespace = 'background.pending-delegation'",
+		[new Date(NOW).toISOString()],
+	);
+}
 
 /** Closed, with an unread terminal message that the advisory expiry gives up. */
 export const expiring = (id: string): Rec =>

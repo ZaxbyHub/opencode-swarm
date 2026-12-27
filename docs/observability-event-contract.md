@@ -651,18 +651,18 @@ Category `evidence`, severity `notice`, privacy `sensitive`. Producer
 #### plan_ledger_cas_retry
 Category `plan`, severity `notice`, privacy **`operational`** (only an attempt
 counter, a hash prefix, and a delay — no identifiers). Producer
-`src/plan/manager.ts:390`. Consumers: none — owner **#2047**. Retention:
+`src/plan/manager.ts:391`. Consumers: none — owner **#2047**. Retention:
 **#2036**. Forbidden workflow IDs: `hostSessionId`.
 
 #### plan_md_write_failed
 Category `plan`, severity `warning`, privacy **`sensitive`** (carries
 `directory` and a free-text filesystem error). Producer
-`src/plan/manager.ts:2350`. Consumers: none — owner **#2047**. Retention:
+`src/plan/manager.ts:2361`. Consumers: none — owner **#2047**. Retention:
 **#2036**. Forbidden workflow IDs: `hostSessionId`.
 
 #### snapshot_failed
 Category `plan`, severity `error`, privacy `sensitive` (free-text filesystem
-error message). Producer `src/plan/ledger.ts:1646`. Consumers: none — owner
+error message). Producer `src/plan/ledger.ts:1641`. Consumers: none — owner
 **#2047**. Retention: **#2036**. Forbidden workflow IDs: `hostSessionId`.
 
 #### plan_recovery_superseded
@@ -1015,7 +1015,7 @@ row 17 records the authoritative knowledge-receipt partition added by #2031.
 | 6 | `<knowledgeStore>/knowledge-application.jsonl` (legacy v2) | `src/hooks/knowledge-application.ts` | compatibility/diagnostic consumers only; gates consume row 17 | none | ISO string | none | `sessionId?`, `taskId?`, `phase?`, `knowledgeId` | `event_id`, `trace_id`; lossy — `n_a` is stored as `acknowledged` | via knowledge store | derived | #2032 |
 | 7 | `.swarm/evidence/{taskId}/trajectory.jsonl` | `src/hooks/trajectory-logger.ts:665` | `src/hooks/micro-reflector.ts:269` (`readTaskTrajectory`), `src/services/trajectory-cluster.ts:99` | none | ISO string | none | `agent`, `step` | `task_id`/`session_id`/`trace_id` **only in the path**, never the record body | yes — `evidence/` dir | derived | **#2036** (retention registry; #2041 owns *PRM session* trajectories, not this task-scoped store) |
 | 8 | `.swarm/trajectories/{sessionId}.jsonl` | `src/prm/trajectory-store.ts:639` `appendTrajectoryEntry` (locked bounded append) | `src/prm/index.ts:331` (cache fast path) and `src/prm/index.ts:340` cold start via the tail-bounded `readTrajectoryWithCoverage` (issue #2041: newest-window read, coverage disclosed); `src/consensus/corpus.ts` `loadPrmSessions` | none | ISO string | `trajectory` checkpoint v1 (`{sessionId}.jsonl.meta.json`, issue #2041) | `agent`, `step` | `session_id` **only in the filename** | **no** | derived | **#2041** |
-| 9 | `.swarm/background-delegations.jsonl` | `src/background/pending-delegations.ts` (checkpoint layer, #2034) | `pr-workflow-session-resolver.ts`, `pr-workflow-gate.ts`, `init-orphan-recovery.ts`, `delegation-gate/worktree-collision-ownership.ts` | `status` | **epoch-ms number** | `schemaVersion` 1\|2\|3 | `correlationId`, `parentSessionId`, `callID`, `jobId`, `planTaskId`, `evidenceTaskId`, `batchId`, `laneId`, `workflowLane`, `worktreeId` | no swarm-run id distinct from `parentSessionId` | bounded — compacted to checkpoint + tail above 1 MiB (#2034) | authoritative | **#2034** |
+| 9 | `.swarm/background-delegations.jsonl` | `src/background/pending-delegations.ts` (checkpoint layer, #2034) | `pr-workflow-session-resolver.ts`, `pr-workflow-gate.ts`, `init-orphan-recovery.ts`, `delegation-gate/worktree-collision-ownership.ts` | `status` | **epoch-ms number** | `schemaVersion` 1\|2\|3 | `correlationId`, `parentSessionId`, `callID`, `jobId`, `planTaskId`, `evidenceTaskId`, `batchId`, `laneId`, `workflowLane`, `worktreeId` | no swarm-run id distinct from `parentSessionId` | bounded — compacted to checkpoint + tail above 1 MiB (#2034); a full projection without a checkpoint while the kept records do not fit in one; `/swarm close` writes it from the rows before it deletes `swarm.db` (#4204) | authoritative | **#2034** |
 | 10 | `.swarm/session/shell-audit.jsonl` | `src/hooks/guardrails/audit-log.ts:470` `appendGuardrailDecision` (validated+redacted decision seam; persistence owned by the bounded store `src/hooks/guardrails/shell-audit-store.ts:911` `appendShellAuditLineSync`, called at `audit-log.ts:557`, issue #2040) | `src/hooks/guardrails/shell-audit-store.ts:810` `readShellAuditTail` / `getShellAuditFoldedSummary` (tail-bounded, manifest-stripped); rendered by `src/services/guardrail-log-service.ts:160`. **Correction:** an earlier draft of this row cited `src/commands/archive.ts` as a reader with invented line numbers and behaviour — that file contains no reference to `shell-audit` at all, and the claim was removed (issue #2029 final-critic B-4). **Post-#2040:** the pre-store whole-file reader no longer exists. | `type` (**stripped for `shell`**) | ISO string (caller-supplied) | `swarm-shell-audit-manifest` v1 header (issue #2040) | `sessionID`, `agent`, `tool` (+ `commandHash` on typed command entries, never rendered) | **no `callID`** → cannot join to row 9 (`background-delegations.jsonl`) | via `session/` dir, finalized as a validated cut first (`close.ts` finalize stage, issue #2040) | operational | **#2040** |
 | 11 | council evidence + `.swarm/council/{taskId}.rounds.jsonl` | `src/council/council-evidence-writer.ts:98` (`writeCouncilEvidence`) (evidence rewrite at `.swarm/evidence/{taskId}.json`; rounds append) | (council-consuming code paths; not itemized separately from evidence consumers) | none | `synthesis.timestamp` | none (implicit: `quorumSize` defaulted to 1 when absent, `src/council/council-evidence-writer.ts:187-188`) | `sessionId` (= `swarmId`), `roundNumber` | `taskId` only in filename on the rounds log; no `callID` | evidence: yes; `council/`: **no** | authoritative | **#2046** |
 | 12 | `.swarm/archive/swarm-{ts}-{suffix}/` | `src/commands/close/archive-stage.ts:146-153` | `src/commands/close/orchestrator.ts:445-447` (`readdir` + `startsWith('swarm-')` — finalize-idempotency + reflection filename scans only; nothing re-reads bundle *contents*) | n/a | ISO in path | preserves bytes verbatim | n/a | n/a | is the archive | governed content | **#2030** |
@@ -1034,6 +1034,29 @@ plan, evidence, background-delegation ownership, council verdict);
 existing knowledge-receipt and retention governance, not telemetry policy).
 
 ---
+
+### Core events of the delegation store and of PR workflow lanes (issue #4204)
+
+Both are core events in `.swarm/events.jsonl` (store row 4), not entries of the
+telemetry catalog in section 5. Discriminator `type`, ISO string `timestamp`,
+best-effort append through `appendCoreEventSync`: a failed append never fails the
+operation that it reports. Consumers: none in the plugin; an operator reads them.
+Retention and close handling are those of row 4.
+
+- `background_delegations_removed` — privacy `metadata` (counts only, no ids).
+  Producer: `recordRemovedDelegations` in `src/background/pending-delegations.ts`,
+  once for each compaction pass that removed at least one record; a pass that
+  removed none appends nothing. The pruning of closed rows above 2,048 during a
+  write is not a pass and is not recorded. Fields: `removedRecords`, `keptLive`,
+  `keptClosed`, `checkpointPublished` (`false` for an over-budget pass),
+  `ledgerBytes`.
+- `pr_workflow_lanes_still_open` — privacy `pseudonymous`. Producer:
+  `reportStillOpenPrWorkflowLanes` in `src/hooks/pr-workflow-gate.ts`, after an
+  abort or a completion has cleared the gate, when the rows still show an open lane
+  of the session or cannot be read. Fields: `sessionID`, `mode`, `trigger`
+  (`abort` | `completion`), and either `stillOpenLaneCount` with `stillOpenLanes`
+  (at most 10 `correlationId` values) or `laneStateUnknown: true`; and `disclosure`,
+  the text that the operator saw.
 
 ## 7. Legacy adapter rules
 
@@ -1191,7 +1214,7 @@ sequence #2030–#2051.
   missing lineage remains explicitly missing.
 - **The guardrail audit log has no `callID`.** `src/hooks/guardrails/audit-log.ts:60-131`
   has no field matching the `callID` that `background-delegations.jsonl` uses
-  as its join key (`src/background/pending-delegations.ts:555`), so a guardrail decision
+  as its join key (`src/background/pending-delegations.ts:568`), so a guardrail decision
   cannot be joined to the delegation it occurred inside. See §6 row 10.
 - **`TrajectoryEntry` is declared twice, and the two declarations have
   drifted.** `src/hooks/trajectory-logger.ts:45-64` requires `tool`,

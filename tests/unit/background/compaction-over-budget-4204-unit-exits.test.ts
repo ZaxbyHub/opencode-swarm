@@ -13,7 +13,10 @@ import {
 	expect,
 	it,
 } from 'bun:test';
-import { readDelegationHealthArtifact } from '../../../src/background/delegation-health';
+import {
+	PROJECTION_MARKER_SUFFIX,
+	readDelegationHealthArtifact,
+} from '../../../src/background/delegation-health';
 import {
 	formatStatusMarkdown,
 	getStatusData,
@@ -46,6 +49,7 @@ import {
 	restoreNow,
 	rows,
 	running,
+	SEED_MUTATION,
 	SENTINEL,
 	seedStore,
 	sentinel,
@@ -67,6 +71,8 @@ afterEach(() => {
 });
 afterAll(store.dispose);
 
+const projectionMarker = (dir: string) =>
+	`${ledgerPath(dir)}${PROJECTION_MARKER_SUFFIX}`;
 const live = (count: number, chars: number): Rec[] =>
 	Array.from({ length: count }, (_, i) => running(`live-${i}`, chars));
 
@@ -166,22 +172,36 @@ describe('#4204 no byte or count exit skips a store with a database', () => {
 		);
 	}, 60_000);
 
-	it('live records over 4 MiB: the pass completes and the signal names the bound', async () => {
+	it('live records over 4 MiB: the pass completes and marks the ledger, so that recovery reads it', async () => {
 		const { dir } = store;
 		const kept = live(11, 400_000);
 		await seedStore(dir, { rows: kept });
-		await mutate(dir, 'mut-1');
+		// The pass itself must write the marker.
+		fs.rmSync(projectionMarker(dir));
+		await pd.compactBackgroundDelegations(dir, { force: true });
 		expect(has(dir, SENTINEL)).toBe(false);
 		const health = readDelegationHealthArtifact(dir);
-		expect(health?.ledger.band).toBe('fail-closed');
-		expect(health?.ledger.bytes).toBe(fs.statSync(ledgerPath(dir)).size);
-		expect(health?.lastUncertainty?.reason).toContain(
-			`over the ${pd.MAX_RECOVERY_LEDGER_BYTES}-byte recovery bound`,
-		);
-		expect(health?.lastUncertainty?.reason).toContain('13 live');
-		// The disclosed limit: without the database the strict reader refuses.
+		const { size } = fs.statSync(ledgerPath(dir));
+		expect(size).toBeGreaterThan(pd.MAX_RECOVERY_LEDGER_BYTES);
+		expect(health?.ledger).toMatchObject({
+			bytes: size,
+			limitBytes: pd.MAX_RECOVERY_PROJECTION_BYTES,
+			band: 'compact-overdue',
+		});
+		expect(health?.lastUncertainty?.reason).toContain('12 live');
+		expect(health?.lastUncertainty?.reason).not.toContain('recovery bound');
+
 		deleteDb(dir);
-		expect(pd.scanDelegationsForRecovery(dir).status).toBe('uncertain');
+		const scan = pd.scanDelegationsForRecovery(dir);
+		expect(scan.status === 'ok' ? ids(scan.owners).sort() : []).toEqual(
+			[...ids(kept), SEED_MUTATION].sort(),
+		);
+		// Without the marker the same ledger can be a history: 4 MiB, as before.
+		fs.rmSync(projectionMarker(dir));
+		expect(pd.scanDelegationsForRecovery(dir)).toMatchObject({
+			status: 'uncertain',
+			reason: `background delegation ledger exceeds the ${pd.MAX_RECOVERY_LEDGER_BYTES}-byte recovery bound`,
+		});
 	}, 60_000);
 });
 

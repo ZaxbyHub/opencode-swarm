@@ -18,13 +18,16 @@
  * `.swarm/background-delegations.manifest.json`, and rolls the ledger to the
  * post-cut transition tail. Recovery folds checkpoint + bounded tail with hard
  * byte/count bounds and preserves fail-closed uncertainty; the 4 MiB
- * `MAX_RECOVERY_LEDGER_BYTES` guard is unchanged and still applies to legacy
- * uncheckpointed ledgers.
+ * `MAX_RECOVERY_LEDGER_BYTES` guard still applies to the tail and to legacy
+ * uncheckpointed ledgers. A ledger that is marked as a projection of the SQLite
+ * rows, with no manifest beside it, is no history: its bound is 64 MiB
+ * (`MAX_RECOVERY_PROJECTION_BYTES`, issue #4204).
  *
  * When the records that must stay do not fit in one checkpoint and SQLite is the
  * authority, compaction still cleans the rows (issue #4204): it removes the
- * checkpoint and the manifest and leaves the ledger as the full projection, until
- * the records fit again.
+ * checkpoint and the manifest and writes the ledger as the full projection, until
+ * the records fit again. Between two passes a write changes only the rows; the
+ * next ordinary read, the next pass, or `/swarm close` writes the ledger again.
  *
  * Scope: dispatch records `pending`/`running` snapshots, collection or trusted synthetic
  * completions record terminal snapshots, and the stale sweep records `stale` snapshots.
@@ -62,6 +65,7 @@ import {
 	transitionCoordinationState,
 	withCoordinationTransaction,
 } from '../db/index.js';
+import { appendCoreEventSync } from '../events/core-events.js';
 import {
 	EvidenceLockTimeoutError,
 	withEvidenceLock,
@@ -91,7 +95,9 @@ import {
 	type DelegationCheckpointAuditSummary,
 	type DelegationLedgerHealth,
 	type DelegationMaintenanceFact,
+	// The projection marker suffix is not imported: the cache-write scan folds no import.
 	readDelegationHealthArtifact,
+	recoveryLedgerLimitBytes,
 	writeDelegationHealthArtifact,
 } from './delegation-health.js';
 import {
@@ -133,10 +139,16 @@ const DELEGATION_COORDINATION_NAMESPACE = 'background.pending-delegation';
 const RESERVATION_COORDINATION_NAMESPACE = 'background.coder-reservation';
 const RESERVATION_LEASE_NAMESPACE = 'background.coder-reservation.lease';
 
-/** Strict recovery bound for the ledger/tail (issue #2034: unchanged guard). */
-export { MAX_RECOVERY_LEDGER_BYTES } from './delegation-health.js';
+/** Strict recovery bounds: for a tail or a history, for a projection of the rows. */
+export {
+	MAX_RECOVERY_LEDGER_BYTES,
+	MAX_RECOVERY_PROJECTION_BYTES,
+} from './delegation-health.js';
 
-import { MAX_RECOVERY_LEDGER_BYTES } from './delegation-health.js';
+import {
+	MAX_RECOVERY_LEDGER_BYTES,
+	MAX_RECOVERY_PROJECTION_BYTES,
+} from './delegation-health.js';
 
 const MAX_RECOVERY_FALLBACK_BYTES = 1024 * 1024;
 const MAX_TRACKED_LENIENT_LEDGER_SIGNALS = 32;
@@ -312,7 +324,8 @@ export const STALE_TERMINAL_ADVISORY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
  * #4204: how long an obligation of a closed record (an unread closeout advisory,
- * an unfinished closeout step) counts for its retention, see
+ * an unfinished closeout step, a lane of a PR workflow) counts for its
+ * retention, see
  * {@link closedRetentionClass}. Twice the advisory TTL, because an expired slot
  * enters `closeoutAdvisories` with its old `createdAt`: a shorter bound would
  * leave the message no time there. A store that ran no maintenance for this long
@@ -1942,23 +1955,92 @@ function archiveShadowFileBestEffort(filePath: string): void {
 	}
 }
 
+/** The ledger as a full projection of the rows: one line for each record. */
+function delegationProjectionText(
+	records: readonly BackgroundDelegationRecord[],
+): string {
+	return records.map((record) => `${JSON.stringify(record)}\n`).join('');
+}
+
+/**
+ * Replace the ledger with a full projection and mark it as one. The marker
+ * raises the strict recovery bound, so it comes after the complete ledger.
+ */
 function writeDelegationShadowProjection(
+	directory: string,
+	text: string,
+	beforeReplace?: () => void,
+): void {
+	ensureSwarmDir(directory);
+	writeDurableFileSync(storePath(directory), text, beforeReplace);
+	const marker = projectionMarkerPath(storePath(directory));
+	if (!fs.existsSync(marker)) fs.writeFileSync(marker, '', 'utf-8');
+}
+
+/**
+ * Make the ledger the only store file, as a full projection (callers hold the
+ * store lock). Nothing is removed before the new ledger is on disk under its
+ * temporary name. From the removal of the checkpoint to that of the manifest
+ * every file reader refuses, so no crash can pair the old checkpoint with the
+ * new ledger and bring an evicted record back as live.
+ */
+function replaceStoreFilesWithProjectionLocked(
+	directory: string,
+	text: string,
+): void {
+	writeDelegationShadowProjection(directory, text, () =>
+		removeDurableFileSync(checkpointPath(directory)),
+	);
+	removeDurableFileSync(manifestPath(directory));
+}
+
+/**
+ * Write the file projection again from the rows (lock-free, by ordinary reads).
+ * The rows are the authority, so a failure must not fail the read; the next one
+ * tries again.
+ *
+ * A manifest without a checkpoint is what an over-budget pass leaves when it
+ * stops half-way. It is removed when the full ledger is in place, not archived:
+ * the archive name can be taken, and then every read would write the ledger
+ * again (issue #4204).
+ */
+function repairDelegationProjection(
 	directory: string,
 	records: readonly BackgroundDelegationRecord[],
 ): void {
-	ensureSwarmDir(directory);
-	const payload =
-		records.map((record) => JSON.stringify(record)).join('\n') +
-		(records.length > 0 ? '\n' : '');
-	fs.writeFileSync(storePath(directory), payload, 'utf-8');
-	fs.writeFileSync(projectionMarkerPath(storePath(directory)), '', 'utf-8');
+	const manifest = manifestPath(directory);
+	const withoutCheckpoint = () =>
+		fs.existsSync(manifest) && !fs.existsSync(checkpointPath(directory));
+	const halfUnpublished = withoutCheckpoint();
+	try {
+		const written = writeProjectionAfterRead(
+			directory,
+			records,
+			halfUnpublished ? [] : [checkpointPath(directory), manifest],
+		);
+		// Not written: the database is gone, so these rows are the authority no
+		// longer. The files stay as they are.
+		if (!written) return;
+		// One try: the next read is the retry.
+		if (halfUnpublished && withoutCheckpoint()) {
+			_checkpointInternals.removeOnce(manifest);
+		}
+	} catch (error) {
+		logger.warn(
+			`[background] the delegation ledger could not be written from the database rows, which stay the authority: ${
+				error instanceof Error ? error.message : String(error)
+			}`,
+		);
+	}
 }
 
 function loadLegacyDelegationsStrict(
 	directory: string,
+	refusal?: { repairHint?: string },
 ): BackgroundDelegationRecord[] | null {
 	const load = loadFoldedState(directory, { strict: true });
 	if (load.status === 'uncertain') {
+		if (refusal) refusal.repairHint = load.repairHint;
 		recordLedgerUncertainty(
 			directory,
 			load.reason,
@@ -2009,7 +2091,11 @@ type DelegationCoordinationImportState = 'ready' | 'absent' | 'uncertain';
 function ensureDelegationCoordinationImported(
 	directory: string,
 	createIfNeeded: boolean,
-	readOptions?: { lenientSchemaSkips?: boolean },
+	readOptions?: {
+		lenientSchemaSkips?: boolean;
+		/** Receives the repair hint when the store files refuse the import. */
+		refusal?: { repairHint?: string };
+	},
 ): DelegationCoordinationImportState {
 	const dbExists = projectDbExists(directory);
 	if (!createIfNeeded && !dbExists) return 'absent';
@@ -2040,19 +2126,13 @@ function ensureDelegationCoordinationImported(
 		);
 		const shadowMatches =
 			markerPresent && delegationShadowMatches(directory, existingRecords);
-		if (!shadowMatches) {
-			for (const filePath of [
-				storePath(directory),
-				checkpointPath(directory),
-				manifestPath(directory),
-			]) {
-				archiveShadowFileBestEffort(filePath);
-			}
-			writeDelegationShadowProjection(directory, existingRecords);
-		}
+		if (!shadowMatches) repairDelegationProjection(directory, existingRecords);
 		return 'ready';
 	}
-	const legacyRecords = loadLegacyDelegationsStrict(directory);
+	const legacyRecords = loadLegacyDelegationsStrict(
+		directory,
+		readOptions?.refusal,
+	);
 	if (legacyRecords === null) return 'uncertain';
 	if (
 		legacyRecords.length === 0 &&
@@ -2091,10 +2171,11 @@ function ensureDelegationCoordinationImported(
 		},
 	);
 	if (outcome === 'imported') {
-		archiveShadowFileBestEffort(storePath(directory));
-		archiveShadowFileBestEffort(checkpointPath(directory));
-		archiveShadowFileBestEffort(manifestPath(directory));
-		writeDelegationShadowProjection(directory, legacyRecords);
+		// A read imports without the store lock too, so the same check applies.
+		writeProjectionAfterRead(directory, legacyRecords, [
+			checkpointPath(directory),
+			manifestPath(directory),
+		]);
 	}
 	return 'ready';
 }
@@ -2114,7 +2195,7 @@ function ensureDelegationCoordinationImported(
  * At the row limit only a write without a row is refused. An update adds no row,
  * and the updates that close live rows are the way back under the limit. The
  * refusal also starts a compaction pass, one for each memo interval (a pass that
- * shrinks the ledger by 256 KiB or more allows one more): a store that gets only
+ * changes the ledger by 256 KiB or more allows one more): a store that gets only
  * new delegations would otherwise never remove its old closed rows.
  */
 function pruneCoordinationDelegationRows(
@@ -2330,10 +2411,15 @@ function fsyncDirectoryBestEffort(dirPath: string): void {
 /**
  * Durable JSON write: temp file → fsync → rename (with Windows lock retries) →
  * best-effort directory fsync. Crash safety comes from the write ordering in
- * `compactDelegationsLocked` and `compactWithoutCheckpointLocked`, not from any
- * single fsync.
+ * `compactDelegationsLocked` and `replaceStoreFilesWithProjectionLocked`, not
+ * from any single fsync. `beforeReplace` runs when all bytes are on disk under
+ * the temporary name; until then nothing else has changed.
  */
-function writeDurableFileSync(target: string, contents: string | Buffer): void {
+function writeDurableFileSync(
+	target: string,
+	contents: string | Buffer,
+	beforeReplace?: () => void,
+): void {
 	const tmp = `${target}.tmp-${process.pid}-${Math.random()
 		.toString(36)
 		.slice(2, 10)}`;
@@ -2342,15 +2428,24 @@ function writeDurableFileSync(target: string, contents: string | Buffer): void {
 		try {
 			// Descriptor write (an excluded write head for the evidence-cache
 			// scanner): the path is named at this openSync, not at the write.
-			if (typeof contents === 'string') {
-				fs.writeSync(fd, contents);
-			} else {
-				fs.writeSync(fd, contents, 0, contents.length);
+			// One call can write fewer bytes than it was given (issue #4204).
+			const bytes =
+				typeof contents === 'string' ? Buffer.from(contents) : contents;
+			let offset = 0;
+			while (offset < bytes.length) {
+				const written = fs.writeSync(fd, bytes, offset, bytes.length - offset);
+				if (written <= 0) {
+					throw new Error(
+						`only ${offset} of ${bytes.length} bytes of ${path.basename(target)} were written`,
+					);
+				}
+				offset += written;
 			}
 			fs.fsyncSync(fd);
 		} finally {
 			fs.closeSync(fd);
 		}
+		beforeReplace?.();
 		_checkpointInternals.renameWithRetry(tmp, target);
 	} catch (err) {
 		try {
@@ -2481,7 +2576,14 @@ const CHECKPOINT_RESET_HINT =
  * older checkpoint beside that ledger would revive the records it has dropped.
  */
 const CHECKPOINT_MISSING_HINT =
-	'keep .swarm/background-delegations.jsonl: it can be the only complete copy. Stop swarm processes and verify no in-flight background delegations, then use one of two ways. (1) Remove only .swarm/background-delegations.manifest.json: recovery then reads the full ledger, and records that were only in the lost checkpoint are missing. (2) Restore the ledger, the checkpoint and the manifest together from one backup. First keep a copy of the present ledger, because this way goes back to the time of the backup and loses all newer records. Do not put an old checkpoint beside the present ledger, because that brings closed or evicted records back as live';
+	'keep .swarm/background-delegations.jsonl: it can be the only complete copy. Stop swarm processes and verify no in-flight background delegations, then use one of two ways. (1) Remove only .swarm/background-delegations.manifest.json: recovery then reads the full ledger, and records that were only in the lost checkpoint are missing. This works for a ledger of at most 4 MiB, or of at most 64 MiB when .swarm/background-delegations.jsonl.sqlite-projection exists. (2) Restore the ledger, the checkpoint and the manifest together from one backup. First keep a copy of the present ledger, because this way goes back to the time of the backup and loses all newer records. Do not put an old checkpoint beside the present ledger, because that brings closed or evicted records back as live';
+/**
+ * Ledger over its strict bound and no manifest. The way back is the database: an
+ * ordinary read then writes the ledger again from the rows, so the ledger that
+ * stands there now must be copied first.
+ */
+const LEDGER_OVER_BOUND_HINT =
+	'keep .swarm/background-delegations.jsonl: it can be the only complete copy. Stop swarm processes, copy that file to a safe place, then restore .swarm/swarm.db from the newest .swarm/archive/swarm-* folder that contains one (/swarm close puts it there) or from a backup. The next read then writes the ledger again from the database, so records that are newer than that database are only in your copy';
 
 type LedgerLoadMode = 'legacy' | 'checkpoint+tail' | 'checkpoint+ledger-suffix';
 
@@ -2522,8 +2624,9 @@ type LedgerLoad =
  * fail closed on actual corruption (malformed data, checksum/sequence
  * mismatch), never on a legitimate crash window of a publication or tail growth.
  *
- * An over-budget pass (issue #4204) unpublishes instead: checkpoint, rolled
- * ledger, manifest. A crash in between leaves a manifest without a checkpoint,
+ * An over-budget pass (issue #4204) unpublishes instead: it stages the full
+ * ledger, removes the checkpoint, puts the ledger in place, then removes the
+ * manifest. A crash in between leaves a manifest without a checkpoint,
  * which fails closed here on purpose: the database still has every row, and
  * without the database no reader may pair an old checkpoint with the new ledger.
  */
@@ -2784,9 +2887,10 @@ function foldLedgerTail(
 }
 
 /**
- * Legacy (pre-checkpoint) fold: exactly the historical behavior of
- * readDelegations (lenient) / scanDelegationsForRecovery (strict), including
- * the reason strings and the stat-before-read / recheck-after-read shape.
+ * Legacy (no manifest) fold: the historical behavior of readDelegations
+ * (lenient) / scanDelegationsForRecovery (strict), including the reason strings
+ * and the stat-before-read / recheck-after-read shape. The strict bound depends
+ * on what the ledger is: {@link recoveryLedgerLimitBytes}.
  */
 function loadLegacyLedger(directory: string, strict: boolean): LedgerLoad {
 	if (!strict) {
@@ -2828,13 +2932,16 @@ function loadLegacyLedger(directory: string, strict: boolean): LedgerLoad {
 	}
 
 	let absolutePath: string;
+	let limitBytes: number;
 	try {
 		absolutePath = storePath(directory);
+		limitBytes = recoveryLedgerLimitBytes(directory);
 		const stat = fs.statSync(absolutePath);
-		if (stat.size > MAX_RECOVERY_LEDGER_BYTES) {
+		if (stat.size > limitBytes) {
 			return {
 				status: 'uncertain',
-				reason: `background delegation ledger exceeds the ${MAX_RECOVERY_LEDGER_BYTES}-byte recovery bound`,
+				reason: `background delegation ledger exceeds the ${limitBytes}-byte recovery bound`,
+				repairHint: LEDGER_OVER_BOUND_HINT,
 			};
 		}
 	} catch (error) {
@@ -2866,10 +2973,11 @@ function loadLegacyLedger(directory: string, strict: boolean): LedgerLoad {
 			}`,
 		};
 	}
-	if (Buffer.byteLength(raw, 'utf8') > MAX_RECOVERY_LEDGER_BYTES) {
+	if (Buffer.byteLength(raw, 'utf8') > limitBytes) {
 		return {
 			status: 'uncertain',
-			reason: `background delegation ledger changed beyond the ${MAX_RECOVERY_LEDGER_BYTES}-byte recovery bound`,
+			reason: `background delegation ledger changed beyond the ${limitBytes}-byte recovery bound`,
+			repairHint: LEDGER_OVER_BOUND_HINT,
 		};
 	}
 	const records = new Map<string, BackgroundDelegationRecord>();
@@ -3055,6 +3163,7 @@ const CLOSED_RETENTION_ORDER = [
 	'step-held',
 	'young',
 	'advisory-held',
+	'workflow-held',
 	'other',
 ] as const;
 type ClosedRetentionClass = (typeof CLOSED_RETENTION_ORDER)[number];
@@ -3072,6 +3181,11 @@ type ClosedRetentionClass = (typeof CLOSED_RETENTION_ORDER)[number];
  * - `advisory-held`: an unread closeout advisory. Goes before `other` when space
  *   is short but has no guarantee, so a burst of expired messages cannot block
  *   the checkpoint (#4128).
+ * - `workflow-held`: a lane of a PR workflow, for {@link CLOSEOUT_HOLD_MS}. An
+ *   open review settles its phases from these records and can outlive the 72 h
+ *   window; without them it reads as a review that dispatched no lane. By age
+ *   and not by an open gate, because an abandoned gate would keep them forever.
+ *   No guarantee in a normal pass, like `advisory-held`.
  * - `other`: may be evicted.
  */
 function closedRetentionClass(
@@ -3097,7 +3211,12 @@ function closedRetentionClass(
 	) {
 		return 'young';
 	}
-	return unread.length > 0 ? 'advisory-held' : 'other';
+	if (unread.length > 0) return 'advisory-held';
+	return record.batchId !== undefined &&
+		record.mode?.startsWith('swarm-pr-') === true &&
+		now - record.updatedAt < CLOSEOUT_HOLD_MS
+		? 'workflow-held'
+		: 'other';
 }
 
 /**
@@ -3839,11 +3958,18 @@ function compactDelegationsLocked(
 		return { status: 'uncertain', reason };
 	}
 	overBudgetPassMemo.delete(canonicalRootKeyFresh(directory));
+	recordRemovedDelegations(directory, {
+		removedRecords: evicted,
+		keptLive: live.length,
+		keptClosed: keptClosed.length,
+		checkpointPublished: true,
+		ledgerBytes: tailContent.length,
+	});
 
 	try {
 		const signal = readDelegationHealthArtifact(directory)?.lastUncertainty;
 		writeDelegationHealthArtifact(directory, {
-			ledger: ledgerHealthSection(tailContent.length),
+			ledger: ledgerHealthSection(directory, tailContent.length),
 			...(signal?.source === 'compaction' &&
 			signal.reason.startsWith(OVER_BUDGET_SIGNAL)
 				? { lastUncertainty: null }
@@ -3881,16 +4007,48 @@ function retentionRank({ retention }: ClosedCandidate): number {
 	return retention === null ? 0 : CLOSED_RETENTION_ORDER.indexOf(retention);
 }
 
-function ledgerHealthSection(bytes: number): DelegationLedgerHealth['ledger'] {
+/**
+ * The durable record of what a pass removed: the health artifact keeps only the
+ * last pass (issue #4204). Counts only, no ids. An observation, so a failure
+ * must not fail the pass.
+ */
+function recordRemovedDelegations(
+	directory: string,
+	counts: {
+		removedRecords: number;
+		keptLive: number;
+		keptClosed: number;
+		checkpointPublished: boolean;
+		ledgerBytes: number;
+	},
+): void {
+	if (counts.removedRecords === 0) return;
+	try {
+		appendCoreEventSync(directory, {
+			type: 'background_delegations_removed',
+			timestamp: new Date().toISOString(),
+			...counts,
+		});
+	} catch (error) {
+		logger.warn(
+			`[background] the removal of ${counts.removedRecords} delegation records was not recorded: ${
+				error instanceof Error ? error.message : String(error)
+			}`,
+		);
+	}
+}
+
+function ledgerHealthSection(
+	directory: string,
+	bytes: number,
+): DelegationLedgerHealth['ledger'] {
+	const limitBytes = recoveryLedgerLimitBytes(directory);
 	return {
 		bytes,
-		limitBytes: MAX_RECOVERY_LEDGER_BYTES,
-		pressurePct: Math.min(
-			100,
-			Math.round((bytes / MAX_RECOVERY_LEDGER_BYTES) * 1000) / 10,
-		),
+		limitBytes,
+		pressurePct: Math.min(100, Math.round((bytes / limitBytes) * 1000) / 10),
 		band:
-			bytes > MAX_RECOVERY_LEDGER_BYTES
+			bytes > limitBytes
 				? 'fail-closed'
 				: bytes > DELEGATION_COMPACTION_HIGH_WATER_BYTES
 					? 'compact-overdue'
@@ -3923,12 +4081,11 @@ const OVER_BUDGET_SIGNAL = 'delegation records exceed the checkpoint budget';
 /**
  * Over-budget pass (issue #4204): the database is the authority, but the records
  * that must stay do not fit in one checkpoint. Clean the rows anyway and keep
- * the ledger as their full projection, without a byte limit.
+ * the ledger as their full projection. No byte limit stops the pass; strict
+ * recovery reads at most {@link MAX_RECOVERY_PROJECTION_BYTES}.
  *
- * Write order: remove the checkpoint, write the ledger, remove the manifest,
- * then delete rows. While a manifest has no checkpoint every reader refuses, so
- * no crash can pair the old checkpoint with the new ledger and bring an evicted
- * record back as live. Rows go last, when the ledger is complete.
+ * Write order: the files ({@link replaceStoreFilesWithProjectionLocked}), then
+ * the rows, when the ledger is complete.
  */
 function compactWithoutCheckpointLocked(
 	directory: string,
@@ -3957,25 +4114,25 @@ function compactWithoutCheckpointLocked(
 	const signal = `${OVER_BUDGET_SIGNAL}: ${input.cause}`;
 	let bytes = input.ledgerBytes;
 	try {
-		const nothingToRemove =
-			retained.length === folded.length &&
-			retained.every((record, index) =>
-				isDeepStrictEqual(record, folded[index]),
-			) &&
-			!fs.existsSync(manifestPath(directory));
-		if (!nothingToRemove) {
-			const ledger = retained
-				.map((record) => `${JSON.stringify(record)}\n`)
-				.join('');
-			removeDurableFileSync(checkpointPath(directory));
-			writeDurableFileSync(storePath(directory), ledger);
+		const unchanged = isDeepStrictEqual(retained, folded);
+		// The ledger too: a write since the last read is only in the rows.
+		const nothingToWrite =
+			unchanged &&
+			!fs.existsSync(manifestPath(directory)) &&
+			fs.existsSync(projectionMarkerPath(storePath(directory))) &&
+			delegationShadowMatches(directory, folded);
+		if (!nothingToWrite) {
+			const ledger = delegationProjectionText(retained);
+			// Before the write, for the note about a pass that fails after it.
 			bytes = Buffer.byteLength(ledger, 'utf-8');
-			removeDurableFileSync(manifestPath(directory));
+			replaceStoreFilesWithProjectionLocked(directory, ledger);
 			synchronizeCoordinationAfterCompaction(
 				directory,
 				retained,
 				input.revisions,
 			);
+			// This rewrite of the same records is not a change that starts a pass.
+			if (unchanged) noteOverBudgetPass(directory, [bytes], now);
 		}
 	} catch (error) {
 		// The next ordinary read can write the old ledger back. Neither size is
@@ -4000,18 +4157,25 @@ function compactWithoutCheckpointLocked(
 		return { status: 'uncertain', reason };
 	}
 
+	recordRemovedDelegations(directory, {
+		removedRecords: folded.length - retained.length,
+		keptLive: live.length,
+		keptClosed: retained.length - live.length,
+		checkpointPublished: false,
+		ledgerBytes: bytes,
+	});
 	const reason = boundedCompactionReason(
 		`${signal}; no checkpoint is published; ${live.length} live and ${
 			retained.length - live.length
 		} closed records kept, ${folded.length - retained.length} removed; ledger ${bytes} bytes${
-			bytes > MAX_RECOVERY_LEDGER_BYTES
-				? `, over the ${MAX_RECOVERY_LEDGER_BYTES}-byte recovery bound: if the database is lost, strict recovery from the ledger refuses`
+			bytes > MAX_RECOVERY_PROJECTION_BYTES
+				? `, over the ${MAX_RECOVERY_PROJECTION_BYTES}-byte recovery bound: if the database is lost, strict recovery from the ledger refuses`
 				: ''
 		}`,
 	);
 	try {
 		writeDelegationHealthArtifact(directory, {
-			ledger: ledgerHealthSection(bytes),
+			ledger: ledgerHealthSection(directory, bytes),
 			checkpoint: null,
 			counts: delegationHealthCounts(
 				folded,
@@ -4023,6 +4187,108 @@ function compactWithoutCheckpointLocked(
 		// observation sink must never fail the compaction
 	}
 	return { status: 'compacted', reason, tailBytes: bytes };
+}
+
+/**
+ * Half of the 60 s that the clean stage has, so that the files after `swarm.db`
+ * are still removed. At the row limit one maintenance was measured to hold the
+ * store lock for up to 22 s. Several in a row, or an operator override, can hold
+ * it longer: close then keeps the database, and the next close tries again.
+ */
+const DATABASE_REMOVAL_LOCK_TIMEOUT_MS = 30_000;
+
+/**
+ * For `/swarm close`, which deletes the database (issue #4204). A write changes
+ * only the rows, so the ledger can be behind them, and after the deletion it is
+ * the only copy. Write it from the rows, remove a checkpoint and a manifest
+ * beside it (recovery would then read only the last 4 MiB), and run
+ * `removeDatabase` under the same store lock, so that no write is lost between:
+ * every write takes this lock. An ordinary read does not. When it found an old
+ * ledger it writes a new one, and `writeProjectionAfterRead` keeps that from
+ * replacing the ledger after the removal.
+ *
+ * Rejects before `removeDatabase` when the rows cannot all be read, or when the
+ * ledger cannot be written or would be too large to recover from: the caller
+ * must then keep the database. Without delegation rows the files stay as they
+ * are, because they can hold records that are not imported yet.
+ *
+ * The next import of the ledger is one synchronous step, near 64 MiB of some
+ * seconds. The first write does it, or a read that finds a new database, or the
+ * maintenance at start-up.
+ */
+export async function removeDatabaseAfterDelegationRefresh(
+	directory: string,
+	removeDatabase: () => Promise<void>,
+): Promise<void> {
+	await withEvidenceLock(
+		directory,
+		BACKGROUND_DELEGATIONS_FILE,
+		STORE_LOCK_AGENT,
+		STORE_LOCK_TASK,
+		async () => {
+			if (projectDbExists(directory)) refreshLedgerFromRowsLocked(directory);
+			await removeDatabase();
+		},
+		DATABASE_REMOVAL_LOCK_TIMEOUT_MS,
+	);
+}
+
+/**
+ * Write the ledger again after a read, which holds no lock. `/swarm close` can
+ * refresh the ledger and remove the database after the read of the rows. The
+ * ledger is then newer than `records` and the only copy, so do not touch a file:
+ * returns false. The check comes directly before the renames, which is as near
+ * as a writer without the lock can put it; a removal between the check and the
+ * renames is not excluded.
+ */
+function writeProjectionAfterRead(
+	directory: string,
+	records: readonly BackgroundDelegationRecord[],
+	checkpointFiles: readonly string[],
+): boolean {
+	try {
+		writeDelegationShadowProjection(
+			directory,
+			delegationProjectionText(records),
+			() => {
+				if (!projectDbExists(directory)) {
+					throw new Error('the database was removed after the read');
+				}
+				for (const file of [storePath(directory), ...checkpointFiles]) {
+					archiveShadowFileBestEffort(file);
+				}
+			},
+		);
+		return true;
+	} catch (error) {
+		if (projectDbExists(directory)) throw error;
+		return false;
+	}
+}
+
+function refreshLedgerFromRowsLocked(directory: string): void {
+	// Strict: a row that a lenient read skips would be lost with the database.
+	const { records } = coordinationRowsToDelegations(directory);
+	if (records === null) {
+		throw new Error('the delegation rows of the database could not be read');
+	}
+	if (records.length === 0) return;
+	const ledger = delegationProjectionText(records);
+	const bytes = Buffer.byteLength(ledger, 'utf-8');
+	if (bytes > _internals.maxProjectionBytes) {
+		throw new Error(
+			`the delegation records need ${bytes} bytes, and recovery reads at most ${_internals.maxProjectionBytes}`,
+		);
+	}
+	replaceStoreFilesWithProjectionLocked(directory, ledger);
+	try {
+		writeDelegationHealthArtifact(directory, {
+			ledger: ledgerHealthSection(directory, bytes),
+			checkpoint: null,
+		});
+	} catch {
+		// observation sink must never fail the refresh
+	}
 }
 
 /** The health artifact rejects a longer reason, and the signal would be lost. */
@@ -4179,8 +4445,10 @@ function readDelegationLoadAttempt(directory: string): DelegationReadOutcome {
 	// and count view report global uncertainty. Skipped rows are surfaced on
 	// the ok outcome and durably via the health artifact; write and
 	// destructive-cleanup paths keep their strict reads.
+	const refusal: { repairHint?: string } = {};
 	const importState = ensureDelegationCoordinationImported(directory, false, {
 		lenientSchemaSkips: true,
+		refusal,
 	});
 	if (importState === 'uncertain') {
 		return {
@@ -4188,6 +4456,7 @@ function readDelegationLoadAttempt(directory: string): DelegationReadOutcome {
 			reason: 'background delegation coordination state is uncertain',
 			source: 'coordination-import',
 			attempts: 1,
+			...(refusal.repairHint ? { repairHint: refusal.repairHint } : {}),
 		};
 	}
 	if (importState === 'ready') {
@@ -4404,12 +4673,16 @@ export function readDelegations(
 export function scanDelegationsForRecovery(
 	directory: string,
 ): RecoveryOwnershipScanResult<BackgroundDelegationRecord> {
-	const importState = ensureDelegationCoordinationImported(directory, false);
+	const refusal: { repairHint?: string } = {};
+	const importState = ensureDelegationCoordinationImported(directory, false, {
+		refusal,
+	});
 	if (importState === 'uncertain') {
 		return {
 			status: 'uncertain',
 			reason: 'background delegation coordination state is uncertain',
 			source: 'unknown',
+			...(refusal.repairHint ? { repairHint: refusal.repairHint } : {}),
 		};
 	}
 	if (importState === 'ready') {
@@ -4537,7 +4810,12 @@ function appendRecord(
 		}
 		if (!fs.existsSync(projectionMarkerPath(storePath(directory)))) {
 			const records = coordinationRowsToDelegations(directory).records;
-			if (records) writeDelegationShadowProjection(directory, records);
+			if (records) {
+				writeDelegationShadowProjection(
+					directory,
+					delegationProjectionText(records),
+				);
+			}
 		}
 		return;
 	}
@@ -6672,6 +6950,8 @@ export const _internals = {
 	persistTerminalIngestionReason: true,
 	/** Test seam (#4204): 0 stops every time-limited sweep after its first row. */
 	lockedSweepBudgetMs: LOCKED_SWEEP_BUDGET_MS,
+	/** Test seam (#4204): the largest ledger for which close drops the database. */
+	maxProjectionBytes: MAX_RECOVERY_PROJECTION_BYTES,
 	/** Test-only seam for the delegation_read_uncertain emit registry. */
 	delegationReadUncertainEmitCooldownMs:
 		DELEGATION_READ_UNCERTAIN_EMIT_COOLDOWN_MS,
@@ -9278,17 +9558,22 @@ export function isTerminalDelegationStatus(
  * back; the cycle left DEFAULT_STALE_DELEGATION_TIMEOUT_MS in its TDZ for
  * transitively-importing modules). Unregistered = no observation.
  */
-let _staleSweepObserver:
-	| ((record: BackgroundDelegationRecord, status: 'stale') => void)
-	| null = null;
+export type StaleSweepObserver = (
+	record: BackgroundDelegationRecord,
+	status: 'stale',
+) => void;
+let _staleSweepObserver: StaleSweepObserver | null = null;
 
-/** #2482: register the stale-sweep terminal observer. */
+/**
+ * #2482: register the stale-sweep terminal observer. Returns the previous one,
+ * so that a caller that replaces it for a time can put it back.
+ */
 export function registerStaleSweepObserver(
-	observer:
-		| ((record: BackgroundDelegationRecord, status: 'stale') => void)
-		| null,
-): void {
+	observer: StaleSweepObserver | null,
+): StaleSweepObserver | null {
+	const previous = _staleSweepObserver;
 	_staleSweepObserver = observer;
+	return previous;
 }
 
 function sweepStaleLocked(

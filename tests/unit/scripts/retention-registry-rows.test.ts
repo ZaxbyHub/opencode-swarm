@@ -376,8 +376,11 @@ describe('retention registry rows — coverage plumbing', () => {
 			health,
 			/^export const MAX_RECOVERY_LEDGER_BYTES/,
 		);
+		// The records hold prompts and results beside the ids (issue #4204).
+		expect(row.privacyClass).toBe('mixed');
+		expect(row.readBound.bound).toContain('MAX_RECOVERY_PROJECTION_BYTES');
 		expect(row.writeLimits.bound).toBe(
-			`compaction high-water 1 MiB / low 256 KiB (:${lowWater}-${highWater}); MAX_RECOVERY_LEDGER_BYTES 4 MiB (delegation-health.ts:${recoveryBytes}); MAX_CHECKPOINT_BYTES 2 MiB / 2048 records (:${checkpointBytes},:${checkpointRecords}); TOMBSTONE_MIN_AGE 72 h (:${tombstoneAge})`,
+			`compaction high-water 1 MiB / low 256 KiB (:${lowWater}-${highWater}); MAX_RECOVERY_LEDGER_BYTES 4 MiB (delegation-health.ts:${recoveryBytes}), for a marked projection of the rows MAX_RECOVERY_PROJECTION_BYTES 64 MiB; MAX_CHECKPOINT_BYTES 2 MiB / 2048 records (:${checkpointBytes},:${checkpointRecords}); TOMBSTONE_MIN_AGE 72 h (:${tombstoneAge})`,
 		);
 		expect(row.writeLimits.citation).toBe(
 			`src/background/pending-delegations.ts:${lowWater}-${tombstoneAge}; src/background/delegation-health.ts:${recoveryBytes} (#2034)`,
@@ -385,7 +388,7 @@ describe('retention registry rows — coverage plumbing', () => {
 
 		const recoveryBoundComment = lineOf(
 			pending,
-			/Strict recovery bound for the ledger/,
+			/Strict recovery bounds: for a tail or a history/,
 		);
 		const recoveryFallback = lineOf(
 			pending,
@@ -434,7 +437,7 @@ describe('retention registry rows — coverage plumbing', () => {
 			/'background-delegations-health\.json'/,
 		);
 		expect(row.closePolicy).toBe(
-			`archived-only — ARCHIVE_ARTIFACTS (src/commands/close/constants.ts:${archiveStart}-${archiveEnd}); deliberately NOT cleaned (cross-session store; compaction is the bounded-retention mechanism, src/commands/close/constants.ts:${closeStart}-${closeEnd} docblock)`,
+			`archived-only — ARCHIVE_ARTIFACTS (src/commands/close/constants.ts:${archiveStart}-${archiveEnd}); deliberately NOT cleaned (cross-session store; compaction is the bounded-retention mechanism, src/commands/close/constants.ts:${closeStart}-${closeEnd} docblock); the ledger is written from the rows, and checkpoint and manifest are removed, before swarm.db is unlinked; on a failure swarm.db is kept with a warning, and the closed plan and session state that the archive also has are removed from it, but if another session changed the plan after the archive, the plan and all session state stay and close warns (removeDatabaseAfterDelegationRefresh, clearKeptDatabase, #4204)`,
 		);
 		expect(row.disposition.kind).toBe('not-a-defect');
 		if (row.disposition.kind === 'not-a-defect') {

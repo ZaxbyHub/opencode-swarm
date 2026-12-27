@@ -33,7 +33,9 @@ import {
 	firstLive,
 	live,
 	old,
+	stampRows,
 	TIMEOUT,
+	tieRows,
 	withStatus,
 	young,
 } from './_compaction-over-budget-4204-row-limit';
@@ -60,6 +62,10 @@ describe('#4204 updates and the row limit', () => {
 				ledger: firstLive(),
 				rows: [...live(10), ...old(2_060)],
 			});
+			// A fast disk writes many rows in one millisecond: start from a full tie,
+			// so that the order can only come from the stamps set here.
+			tieRows(dir);
+			stampRows(dir, old(2_060));
 			const seeded = rows(dir).get('old-0')?.revision ?? 0;
 
 			await pd.markLegacyCoderSettlementTransferPending(dir, 'old-0', {
@@ -79,6 +85,32 @@ describe('#4204 updates and the row limit', () => {
 				closed: 2_048,
 				oldest: ['old-0', 'old-13'],
 			});
+		},
+		TIMEOUT,
+	);
+
+	it(
+		'rows with one and the same write time: the bound and the updated row hold',
+		async () => {
+			const { dir } = store;
+			await seedStore(dir, {
+				arm: false,
+				ledger: firstLive(),
+				rows: [...live(10), ...old(2_060)],
+			});
+			tieRows(dir);
+
+			await pd.markLegacyCoderSettlementTransferPending(dir, 'old-0', {
+				taskId: '1.1',
+				transitionId: 'transition-1',
+				updatedAt: NOW - HOUR,
+			});
+
+			expect({
+				closed: withStatus(dir, 'cancelled').length,
+				updated: present(dir, ['old-0']),
+				live: present(dir, ids(live(10))).length,
+			}).toEqual({ closed: 2_048, updated: ['old-0'], live: 10 });
 		},
 		TIMEOUT,
 	);
@@ -163,6 +195,7 @@ describe('#4204 updates and the row limit', () => {
 				ledger: firstLive(),
 				rows: [...live(5), ...closedRows],
 			});
+			stampRows(dir, closedRows);
 			const seeded = rows(dir);
 
 			const count = await pd.acknowledgeObservedBackgroundAdvisories(

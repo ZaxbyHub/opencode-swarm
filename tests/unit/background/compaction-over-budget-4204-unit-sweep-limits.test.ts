@@ -13,6 +13,7 @@ import {
 	it,
 	spyOn,
 } from 'bun:test';
+import '../../../src/background/delegation-lifecycle';
 import {
 	MIN,
 	makeStore,
@@ -35,6 +36,12 @@ import {
 
 const store = makeStore('swarm-bg-4204-sweep-');
 const { lockedSweepBudgetMs } = pd._internals;
+const registeredObserver = () => {
+	const observer = pd.registerStaleSweepObserver(null);
+	pd.registerStaleSweepObserver(observer);
+	return observer;
+};
+const productionObserver = registeredObserver();
 beforeEach(() => {
 	store.reset();
 	setNow(NOW);
@@ -171,6 +178,7 @@ describe('#4204 the 15 s limit counts from the start of each phase', () => {
 	const { beforeAppend } = pd._internals.livenessExpiryStore;
 	let elapsed = 0;
 	let clock: { mockRestore: () => void } | undefined;
+	let observer: pd.StaleSweepObserver | null = null;
 	const rowTakes5s = () => {
 		elapsed += 5_000;
 	};
@@ -178,12 +186,12 @@ describe('#4204 the 15 s limit counts from the start of each phase', () => {
 		elapsed = 0;
 		clock = spyOn(performance, 'now').mockImplementation(() => elapsed);
 		// One per row of the stale sweep, then one per row of each give-up.
-		pd.registerStaleSweepObserver(rowTakes5s);
+		observer = pd.registerStaleSweepObserver(rowTakes5s);
 		pd._internals.livenessExpiryStore.beforeAppend = rowTakes5s;
 	});
 	afterEach(() => {
 		clock?.mockRestore();
-		pd.registerStaleSweepObserver(null);
+		expect(pd.registerStaleSweepObserver(observer)).toBe(rowTakes5s);
 		pd._internals.livenessExpiryStore.beforeAppend = beforeAppend;
 	});
 
@@ -206,4 +214,11 @@ describe('#4204 the 15 s limit counts from the start of each phase', () => {
 		},
 		TIMEOUT,
 	);
+});
+
+describe('#4204 the sweep observer after the cases above', () => {
+	it('is the one that delegation-lifecycle registered', () => {
+		expect(productionObserver).toBeFunction();
+		expect(registeredObserver()).toBe(productionObserver);
+	});
 });

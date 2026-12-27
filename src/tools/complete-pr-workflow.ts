@@ -8,6 +8,7 @@ import {
 	readPrReviewFinalFindingPolicyForReport,
 	readPrReviewTerminalCoverageForReport,
 	readPrWorkflowGateState,
+	reportStillOpenPrWorkflowLanes,
 	settlePresumedStalePrWorkflowLanes,
 } from '../hooks/pr-workflow-gate.js';
 import { createSwarmTool } from './create-tool.js';
@@ -264,20 +265,38 @@ export async function executeCompletePrWorkflow(
 				checkoutRestoreRequired = true;
 			}
 		}
+		// 'verified-no-change' is also a terminal clearing (issue #2131
+		// criterion C1): the gate is cleared with nothing to publish.
+		const gateCleared =
+			status === 'completed' || status === 'verified-no-change';
+		// Issue #4204: the settlement sweeps are best-effort, so a lane that they
+		// called stale can still be open. While the gate stands, the next
+		// settlement sweeps again; after the clear, only this names the lane.
+		const stillOpen = gateCleared
+			? _internals.reportStillOpenPrWorkflowLanes(directory, {
+					sessionID: context.sessionID,
+					mode: parsed.data.mode,
+					trigger: 'completion',
+				})
+			: undefined;
 		return JSON.stringify({
 			success: true,
 			mode: parsed.data.mode,
 			pr_head_sha: parsed.data.pr_head_sha,
 			status,
 			ready_to_publish: status === 'ready-to-publish',
-			// 'verified-no-change' is also a terminal clearing (issue #2131
-			// criterion C1): the gate is cleared with nothing to publish.
 			verified_no_change: status === 'verified-no-change',
-			gate_cleared: status === 'completed' || status === 'verified-no-change',
+			gate_cleared: gateCleared,
 			checkout_restore_required: checkoutRestoreRequired,
 			checkout_restore_receipts: checkoutRestoreReceipts,
 			...(terminalReport ? { terminal_report: terminalReport } : {}),
 			...staleDisclosure,
+			...(stillOpen?.laneIds.length
+				? { still_open_lanes: stillOpen.laneIds }
+				: {}),
+			...(stillOpen?.disclosure
+				? { still_open_lanes_disclosure: stillOpen.disclosure }
+				: {}),
 			...amendmentDisclosure,
 		});
 	} catch (error) {
@@ -293,7 +312,7 @@ export async function executeCompletePrWorkflow(
 export const complete_pr_workflow: ReturnType<typeof createSwarmTool> =
 	createSwarmTool({
 		description:
-			'Validate terminal PR workflow coverage. After the ordered PR_FEEDBACK gates permit one standalone commit, the first call requires a clean tree and a non-merge direct child of intake HEAD, then binds its structured upstream target; the second clears only after both the local tracking ref and an actual-remote query point to that exact commit. A cleared result reports checkout_restore_required when preserved pre-workflow changes must be restored.',
+			'Validate terminal PR workflow coverage. After the ordered PR_FEEDBACK gates permit one standalone commit, the first call requires a clean tree and a non-merge direct child of intake HEAD, then binds its structured upstream target; the second clears only after both the local tracking ref and an actual-remote query point to that exact commit. A cleared result reports checkout_restore_required when preserved pre-workflow changes must be restored, and still_open_lanes with still_open_lanes_disclosure when lanes are still open in the store after the gate cleared; tell the user about them.',
 		args: {
 			mode: CompletePrWorkflowArgsSchema.shape.mode,
 			pr_head_sha: CompletePrWorkflowArgsSchema.shape.pr_head_sha,
@@ -308,6 +327,7 @@ export const _internals: {
 	readPrWorkflowGateState: typeof readPrWorkflowGateState;
 	readPrReviewTerminalCoverageForReport: typeof readPrReviewTerminalCoverageForReport;
 	readPrReviewFinalFindingPolicyForReport: typeof readPrReviewFinalFindingPolicyForReport;
+	reportStillOpenPrWorkflowLanes: typeof reportStillOpenPrWorkflowLanes;
 	settlePresumedStalePrWorkflowLanes: typeof settlePresumedStalePrWorkflowLanes;
 	verdictSettlementSummaryForReportSafe: typeof verdictSettlementSummaryForReportSafe;
 } = {
@@ -316,6 +336,7 @@ export const _internals: {
 	readPrWorkflowGateState,
 	readPrReviewTerminalCoverageForReport,
 	readPrReviewFinalFindingPolicyForReport,
+	reportStillOpenPrWorkflowLanes,
 	settlePresumedStalePrWorkflowLanes,
 	verdictSettlementSummaryForReportSafe,
 };

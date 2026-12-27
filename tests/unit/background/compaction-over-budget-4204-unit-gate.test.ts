@@ -243,8 +243,9 @@ describe('#4204 a pass that fails', () => {
 				} finally {
 					warn.mockRestore();
 				}
-				// One pass, five tries.
-				expect(attempts).toBe(5);
+				// One pass, five tries. A read tries once more to remove a manifest that
+				// has no checkpoint.
+				expect(attempts).toBe(held === 'manifest' && read ? 5 + 12 : 5);
 				expect(missing(dir, before)).toEqual([]);
 				expect(signal()?.source).toBe('compaction');
 				expect(signal()?.reason).toStartWith(PREFIX);
@@ -297,18 +298,22 @@ describe('#4204 a pass that fails', () => {
 		}
 	}, 60_000);
 
-	it('a removal that works on the last try is no failure', async () => {
-		const { dir } = store;
-		const old = await seedWithCheckpoint();
-		let attempts = 0;
-		files.removeOnce = (file) => {
-			if (++attempts < 5) throw eperm();
-			real.removeOnce(file);
-		};
-		await mutate(dir, 'mut-0');
-		expect(missing(dir, old)).toEqual(old);
-		expect(signal()?.reason).not.toContain('EPERM');
-	}, 60_000);
+	for (const code of ['EPERM', 'EBUSY']) {
+		it(`a removal that works on the last try is no failure (${code})`, async () => {
+			const { dir } = store;
+			const old = await seedWithCheckpoint();
+			let attempts = 0;
+			files.removeOnce = (file) => {
+				if (++attempts < 5) {
+					throw Object.assign(new Error(`${code}: unlink`), { code });
+				}
+				real.removeOnce(file);
+			};
+			await mutate(dir, 'mut-0');
+			expect(missing(dir, old)).toEqual(old);
+			expect(signal()?.reason).not.toContain(code);
+		}, 60_000);
+	}
 
 	it('an error other than EBUSY or EPERM is not tried again', async () => {
 		const { dir } = store;

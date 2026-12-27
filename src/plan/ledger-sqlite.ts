@@ -8,15 +8,18 @@
  * exactly as supplied.
  */
 
+import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { withImmediateTransaction } from '../db/durability.js';
 import {
 	getProjectDb,
 	projectDbExists,
 	withProjectDbReadOnly,
 } from '../db/project-db.js';
+import { loadDatabaseCtor } from '../db/sqlite-loader.js';
 
 export type SqliteLedgerAuthorityMode = 'file_shadow' | 'sqlite';
 export type SqliteLedgerParityStatus =
@@ -1333,14 +1336,79 @@ export function cutoverSqliteLedger(
 	});
 }
 
-export function clearSqliteLedger(directory: string): void {
-	if (!projectDbExists(directory)) return;
+interface LedgerContentRow {
+	event_hash: string;
+	event_type: string;
+	payload_json: string | null;
+}
+
+/** A snapshot without the phase status, which each save derives from the tasks. */
+function snapshotContent(row: LedgerContentRow): unknown {
+	const {
+		payload_hash: _hash,
+		plan,
+		...rest
+	} = JSON.parse(row.payload_json ?? 'null');
+	const phases = plan.phases.map(
+		({ status: _status, ...phase }: Record<string, unknown>) => phase,
+	);
+	return { ...rest, plan: { ...plan, phases } };
+}
+
+/**
+ * True when the archived ledger has everything that the live one has: the live
+ * events are the archived ones, then at most more snapshots of the same plan. A
+ * reader that finds the plan files gone writes such a snapshot.
+ */
+function archiveHoldsLedger(db: Database, archived: Database): boolean {
+	const readRows = (source: Database) =>
+		source
+			.query<LedgerContentRow, []>(
+				'SELECT event_hash, event_type, payload_json FROM plan_ledger_event ORDER BY seq',
+			)
+			.all();
+	const live = readRows(db);
+	const copy = readRows(archived);
+	const last = copy.at(-1);
+	return (
+		copy.length <= live.length &&
+		copy.every((row, index) => row.event_hash === live[index]?.event_hash) &&
+		live
+			.slice(copy.length)
+			.every(
+				(row) =>
+					row.event_type === 'snapshot' &&
+					last?.event_type === 'snapshot' &&
+					isDeepStrictEqual(snapshotContent(row), snapshotContent(last)),
+			)
+	);
+}
+
+/**
+ * Delete the plan-ledger rows. With an archived copy of the database, delete
+ * them only if that copy has everything they hold, compared in the transaction
+ * that deletes them. Returns false when they stay.
+ */
+export function clearSqliteLedger(
+	directory: string,
+	archiveFile?: string,
+): boolean {
+	if (!projectDbExists(directory)) return true;
 	const db = getProjectDb(directory);
-	withImmediateTransaction(db, 'full', () => {
-		db.run('DELETE FROM plan_ledger_event');
-		db.run('DELETE FROM plan_ledger_import');
-		db.run('DELETE FROM plan_ledger_state');
-	});
+	const archived = archiveFile
+		? new (loadDatabaseCtor())(archiveFile, { readonly: true })
+		: undefined;
+	try {
+		return withImmediateTransaction(db, 'full', () => {
+			if (archived && !archiveHoldsLedger(db, archived)) return false;
+			db.run('DELETE FROM plan_ledger_event');
+			db.run('DELETE FROM plan_ledger_import');
+			db.run('DELETE FROM plan_ledger_state');
+			return true;
+		});
+	} finally {
+		archived?.close();
+	}
 }
 
 /** Internal seams are intentionally narrow: fault injection can wrap a named
