@@ -77,13 +77,21 @@ const idsOf = (file: string): string[] =>
 /**
  * A second holder takes the lock over when the migration starts to write the
  * file number `count`: it has read the destination and passed the first check.
- * It adds a row to this file. Returns what the migration saved and started.
+ * It adds a row to this file, and with `keep` it still has the lock at the end.
+ * Returns what the migration saved and started.
  */
 async function takenOverBeforeRename(
 	count: number,
 	destination: string,
 	migrate: () => Promise<unknown>,
-): Promise<{ saved: string[]; started: number; error: unknown }> {
+	{ keep = false }: { keep?: boolean } = {},
+): Promise<{
+	saved: string[];
+	started: number;
+	error: unknown;
+	releasePeer: () => void;
+}> {
+	let releasePeer = (): void => {};
 	const files = destination.endsWith('memory') ? MEMORY_FILES : KNOWLEDGE_FILES;
 	const file = path.join(destination, files[count - 1]);
 	const saved: string[] = [];
@@ -91,7 +99,11 @@ async function takenOverBeforeRename(
 	let error: unknown;
 	atomicWrite.randomSuffix = () => {
 		if (++started === count) {
-			takeOverLock(destination, () => fs.appendFileSync(file, PEER_ROW));
+			releasePeer = takeOverLock(
+				destination,
+				() => fs.appendFileSync(file, PEER_ROW),
+				{ keep },
+			);
 		}
 		return randomSuffix();
 	};
@@ -103,7 +115,7 @@ async function takenOverBeforeRename(
 		error = reason;
 	});
 	Object.assign(atomicWrite, { randomSuffix, renameSync });
-	return { saved, started, error };
+	return { saved, started, error, releasePeer };
 }
 
 describe('a knowledge migration', () => {
@@ -140,6 +152,23 @@ describe('a knowledge migration', () => {
 		expect(
 			fs.readdirSync(destination).filter((name) => name.endsWith('.tmp')),
 		).toEqual([]);
+	});
+
+	// Above, the lock folder is gone again. Here only its stamp shows the loss.
+	test('stops while the second holder still has the lock', async () => {
+		const { saved, error, releasePeer } = await takenOverBeforeRename(
+			1,
+			destination,
+			() => migrateKnowledgeFamily(destination, source),
+			{ keep: true },
+		);
+		expect(error).toMatchObject(LOST);
+		expect(saved).toEqual([]);
+		expect(
+			fs.readFileSync(path.join(destination, KNOWLEDGE_FILES[0]), 'utf-8'),
+		).toBe(PEER_ROW);
+		expect(fs.existsSync(`${destination}.lock`)).toBe(true);
+		releasePeer();
 	});
 
 	test('does not start the next file after a takeover', async () => {
