@@ -19,11 +19,12 @@ import {
 	unquotedParts,
 } from '../hooks/guardrails/command-carriers.js';
 import {
+	DC_UNWRAP_PARANOID_BOUND,
 	dcStripOneWrapper,
-	dcUnwrapWrappers,
 } from '../hooks/guardrails/destructive-command.js';
 
 const MAX_DEPTH = 8; // nested payloads, carriers included
+const FREE_UNWRAPS = 4; // wrappers taken off before each one costs work
 const MAX_WORDS = 256; // expansions of one word
 const MAX_VALUE_CHARS = 4096; // a longer expansion is unreadable
 const MAX_HEREDOCS = 64; // later ones are read as plain lines
@@ -843,11 +844,23 @@ function isUnreadable({ word, raw }: ShellWord, work: Work): boolean {
 	return expandBraces(word, MAX_WORDS, work.spend) === null;
 }
 
+/** What is left of `text` without its wrappers. A long chain costs work. */
+function unwrapAll(text: string, work: Work): string {
+	let current = text.trim();
+	for (let i = 0; i < DC_UNWRAP_PARANOID_BOUND; i++) {
+		if (i >= FREE_UNWRAPS) work.spend(current.length);
+		const inner = dcStripOneWrapper(current);
+		if (inner === null || inner === current) break;
+		current = inner.trim();
+	}
+	return current;
+}
+
 function payloadsOf(words: ShellWord[], work: Work): string[] {
 	const payloads = carrierRun(words)?.payloads ?? [];
 	if (payloads.length > 0) return payloads;
 	const before = words.map((w) => w.raw).join(' ');
-	const after = work.unwrapped.get(before) ?? dcUnwrapWrappers(before);
+	const after = work.unwrapped.get(before) ?? unwrapAll(before, work);
 	// The unwrap follows only the first command of each script: of
 	// `bash -c "sh -c 'a'; git push"` it leaves `a`. One layer keeps the rest.
 	const layer = (dcStripOneWrapper(before) ?? before).trim();

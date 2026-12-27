@@ -65,10 +65,11 @@ const SLOW: [id: string, command: string][] = [
 		'name-lists-above-the-limit',
 		`${flood('tighsup', 600)} \${X:-g}{i..i}t pus{h..h}d`,
 	],
-	// Each layer is read, but the chain is unwrapped to its end only once.
+	// Each wrapper of a long chain counts towards the limit.
+	['long-chain-of-wrappers', `${fill('call ', 100_000)}push`],
 	[
-		'many-layers-around-one-text',
-		`${'call '.repeat(60)}echo push ${fill('ab ', 100_000)}`,
+		'long-chain-in-a-shell',
+		`bash -c "sh -c 'a'; ${fill('call ', 100_000)}push"`,
 	],
 ];
 
@@ -241,6 +242,12 @@ describe('#4220 limits: ordinary scripts stay below the work limit', () => {
 			expect(forcePushIn(command)).toBe(false);
 		});
 	}
+
+	// Unwrapped to its end once a layer, the chain would reach the limit.
+	test('allowed script: a chain of wrappers is unwrapped once', () => {
+		const chain = `${'call '.repeat(60)}echo push ${fill('ab ', 30_000)}`;
+		expect(forcePushIn(`${chain}; git push origin main`)).toBe(false);
+	});
 
 	test('allowed script: a text in eight shells is read once a level', () => {
 		const command = `${inEightShells('ls')}\ngit push origin main`;
