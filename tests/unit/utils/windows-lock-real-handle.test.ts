@@ -226,15 +226,29 @@ describe.skipIf(process.platform !== 'win32')('real Windows handles', () => {
 	test('test history survives a history file open with no sharing', () => {
 		append('one');
 		release = holdOpen(history(), NO_SHARING);
+		// Each real call goes in the trace, so a failure names the step and code.
+		const trace = [`bun ${Bun.version}`, `exists ${fs.existsSync(history())}`];
+		const traced = <T>(step: string, call: () => T): T => {
+			try {
+				const result = attempt(call);
+				trace.push(`${step} ok`);
+				return result;
+			} catch (error) {
+				trace.push(`${step} ${(error as NodeJS.ErrnoException).code}`);
+				throw error;
+			}
+		};
 		fs.readFileSync = ((...args: Parameters<typeof realRead>) =>
-			attempt(() => realRead(...args))) as typeof realRead;
+			traced(`read ${path.basename(String(args[0]))}`, () =>
+				realRead(...args),
+			)) as typeof realRead;
 		// The read must fail first. If it does not, the rename closes the handle
 		// and gives its own code, so the check below shows what happened.
 		atomicInternals.renameSync = (from, to) =>
-			attempt(() => realRename(from, to));
+			traced(`rename to ${path.basename(to)}`, () => realRename(from, to));
 		append('two');
-		expect(firstCode).toBe('EBUSY');
-		expect(names()).toEqual(['one', 'two']);
+		expect(firstCode, trace.join('; ')).toBe('EBUSY');
+		expect(names(), trace.join('; ')).toEqual(['one', 'two']);
 	});
 
 	test.each([
