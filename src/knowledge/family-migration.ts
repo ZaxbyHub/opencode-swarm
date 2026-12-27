@@ -13,15 +13,17 @@
  *    merge), `append-union` (id-keyed union for append-only logs),
  *    `sum-counters` (per-counter SUM for the baseline JSON, reusing
  *    `mergeRollupInto`).
- *  - All-or-nothing commit: stage the entire merged family into a sibling
- *    staging directory, validate every file, then commit atomically. The
- *    pointer is flipped last by the caller.
+ *  - Validate all, then commit: the whole family is merged and validated in
+ *    memory before the first write. The commit replaces one file after the
+ *    other, each atomically, so a stop can leave some of them merged; a retry
+ *    completes it (see `COMMIT_RANK`). The pointer is flipped last by the
+ *    caller.
  *  - Lock discipline: acquire the destination store's directory lock first,
  *    read source files under a *brief* source-store lock (released before the
  *    long merge/validate work), so a long migration cannot deadlock against
  *    the hot path. A long merge can still lose the destination lock to an
- *    ordinary writer; the commit stops when a refresh has seen the loss (see
- *    `MIGRATION_LOCK_UPDATE_MS`).
+ *    ordinary writer (see `MIGRATION_LOCK_STALE_MS`); `assertLockOwned` then
+ *    stops the commit before the next rename, except for the counter file.
  *
  * No writes happen here on the plugin-init path (invariant 1). Locks are
  * `proper-lockfile` directory locks with a bumped `stale` for the migration
@@ -623,8 +625,9 @@ const COMMIT_RANK: Record<KnowledgeFamilyMember['mergeStrategy'], number> = {
 
 /**
  * Migrate the complete knowledge family from `sourceDir` into `destinationDir`,
- * merging each member according to its manifest strategy. All-or-nothing:
- * stage → validate → commit. The pointer is NOT touched here (caller flips it).
+ * merging each member according to its manifest strategy: merge and validate
+ * all in memory, then save one file after the other. The pointer is NOT touched
+ * here (caller flips it).
  *
  * Returns per-member merge counts. Throws on validation failure (caller
  * surfaces the error; the destination is left untouched).

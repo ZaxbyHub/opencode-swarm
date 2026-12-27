@@ -13,10 +13,11 @@
  *    into an empty destination, or (b) for a non-empty destination, ATTACH the
  *    staged DB and `INSERT OR IGNORE` keyed by id (critic CONCERN-6).
  *
- * All-or-nothing commit (issue #1850 acceptance #7): stage → validate →
- * commit. The memory-link pointer is flipped LAST by the caller
- * (`handleMemoryLinkCommand`), so a mid-migration failure leaves the worktree
- * in its prior link state and a retry is idempotent.
+ * Commit (issue #1850 acceptance #7): each member is staged, validated and
+ * saved before the next one is read. A stop between two members leaves the
+ * earlier ones merged. The memory-link pointer is flipped LAST by the caller
+ * (`handleMemoryLinkCommand`), so the worktree then stays in its prior link
+ * state, and a retry is idempotent.
  *
  * Lock discipline: `proper-lockfile` on the destination storage dir (cohort
  * OR local — both directions) with a bumped `stale` (30s) for the migration
@@ -25,6 +26,10 @@
  * the literal path so it is the SAME lock the local JSONL provider takes on
  * this directory (PRR-U1): symlinked roots (e.g. macOS /var → /private/var)
  * must not split the exclusion into two identities.
+ * An ordinary writer can still take the lock over during long synchronous work
+ * (see `MIGRATION_LOCK_STALE_MS`). `assertLockOwned` stops the migration before
+ * a member and before each JSONL rename; the merge of `memory.db` itself has no
+ * check.
  * Admission is fail-closed (#2577): if the destination lock cannot be
  * acquired (a legitimate concurrent writer holds it, or acquisition fails for
  * a storage reason), the migration throws a typed
@@ -164,17 +169,23 @@ export interface MemoryFamilyMemberAudit {
 	readonly unresolvedCollisions: readonly string[];
 }
 
+/** What `sanitizeString` keeps: C0 and C1 controls and implicit bidi marks. */
+const UNSAFE_IN_DISPLAY =
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: strips them
+	/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f]/g;
+
 /**
- * Bounded form of audit ids for display: at most 5, each without ANSI and bidi
- * sequences and cut to 40 characters. `more` counts the rest, or is empty. The
- * ids come from the store and may contain anything.
+ * Bounded form of audit ids for display: at most 5, each cut to 40 characters,
+ * without ANSI sequences, control characters (also line breaks) and bidi
+ * controls. Other text of an id is shown as it is. `more` counts the rest, or
+ * is empty. The ids come from the store and may contain anything.
  */
 export function displayAuditIds(ids: readonly string[]): {
 	shown: string[];
 	more: string;
 } {
 	const shown = ids.slice(0, 5).map((raw) => {
-		const id = sanitizeString(raw);
+		const id = sanitizeString(raw).replace(UNSAFE_IN_DISPLAY, '');
 		return id.length > 40 ? `${id.slice(0, 39)}…` : id;
 	});
 	return { shown, more: ids.length > 5 ? `+${ids.length - 5} more` : '' };
@@ -1010,9 +1021,9 @@ async function countRowsSafe(dbPath: string): Promise<number> {
 
 /**
  * Migrate the complete memory family from `sourceRoot` into `destRoot`,
- * merging each member according to its manifest strategy. All-or-nothing:
- * stage → validate → commit. The memory-link pointer is NOT touched here
- * (caller flips it).
+ * merging each member according to its manifest strategy. Each member is
+ * staged, validated and saved on its own; a stop keeps the members that are
+ * saved. The memory-link pointer is NOT touched here (caller flips it).
  *
  * @param destRoot the cohort root that absorbs the merge (link → cohort;
  *   unlink → local).
@@ -1217,7 +1228,7 @@ export async function migrateMemoryFamily(
 		}
 	} catch (error) {
 		// These members are saved, so the next run does not report the collisions
-		// that are resolved now. Passed as data: the console then escapes the ids.
+		// that are resolved now.
 		if (auditEntries.length > 0) {
 			const bounded = (ids: readonly string[]): string[] => {
 				const { shown, more } = displayAuditIds(ids);

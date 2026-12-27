@@ -284,10 +284,13 @@ test('a loss between two files stops the migration and reports what is merged', 
 test('the report of a stopped migration bounds and cleans the ids of the store', async () => {
 	const text = (id: string): object => ({ id, content: 'no time stamp' });
 	const plain = ['b', 'c', 'd', 'e', 'f', 'g'];
-	seedDeletedMemories([`\u202e\u001b[31m${'x'.repeat(3_000)}`, ...plain]);
+	// What must not reach a terminal: ANSI, bidi controls, C0 and C1 controls.
+	const hostile =
+		'\u202e\u001b[31m\n\r\u0007\u007f\u009b\u061c\u200e\u200f\u2066';
+	seedDeletedMemories([`${hostile}${'x'.repeat(3_000)}`, ...plain]);
 	for (const name of ['first', 'shared']) {
 		seedRows(name, 'proposals.jsonl', [
-			{ ...text(`\u2066${'y'.repeat(3_000)}`), side: name },
+			{ ...text(`${hostile}${'y'.repeat(3_000)}`), side: name },
 			...plain.map((id) => ({ ...text(id), side: name })),
 		]);
 		seedRows(name, 'audit.jsonl', [{ id: `audit-${name}` }]);
