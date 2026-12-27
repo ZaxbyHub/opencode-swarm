@@ -31,9 +31,9 @@
  * pre-existing dist.
  *
  * Environment isolation mirrors repro-704 (HOME/USERPROFILE/XDG_CONFIG_HOME
- * scratch) so the run exercises repository defaults, not the invoking user's
- * global OpenCode config. The only child process this script launches is the
- * auto-build above (skipped when dist already exists).
+ * scratch), plus XDG_CACHE_HOME, so the run exercises repository defaults, not
+ * the invoking user's global OpenCode config. The only child process this
+ * script launches is the auto-build above (skipped when dist already exists).
  *
  * Clear tokens for CI greppability: `v2-setup: min=<n> ms (deadline=400ms)`,
  * `result=PASS` / `result=FAIL` (exit 0 / 1).

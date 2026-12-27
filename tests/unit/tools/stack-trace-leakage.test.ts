@@ -542,6 +542,7 @@ describe('curator_analyze error sanitization', () => {
 
 		expect(text).toContain('failed');
 		expect(findStackTraceLeak(text)).toBeNull();
+		expect(text).not.toMatch(/\n\s+at /);
 	});
 });
 
