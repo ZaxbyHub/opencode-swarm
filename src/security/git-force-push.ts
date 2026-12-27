@@ -18,7 +18,10 @@ import {
 	splitShellWords,
 	unquotedParts,
 } from '../hooks/guardrails/command-carriers.js';
-import { dcUnwrapWrappers } from '../hooks/guardrails/destructive-command.js';
+import {
+	dcStripOneWrapper,
+	dcUnwrapWrappers,
+} from '../hooks/guardrails/destructive-command.js';
 
 const MAX_DEPTH = 8; // nested payloads, carriers included
 const MAX_WORDS = 256; // expansions of one word
@@ -42,10 +45,17 @@ type Spend = (characters: number) => void;
 
 class Work {
 	private left = MAX_WORK;
+	/** Whether a nested shell had layers that this pass did not read. */
+	hasUnreadLayers = false;
+	/** What unwrapping a text to the end leaves: slow, so done once a chain. */
+	readonly unwrapped = new Map<string, string>();
 	readonly spend: Spend = (characters) => {
 		this.left -= characters + 1;
 		if (this.left < 0) throw new WorkLimitReached();
 	};
+
+	/** With `readsLayers`, nested shells are read layer by layer. */
+	constructor(readonly readsLayers = false) {}
 }
 
 type Variables = Map<string, string[]>;
@@ -524,11 +534,24 @@ const DEFAULT_VALUE = /\$\{[A-Za-z_]\w*:?[-=+]([^{}]*)\}/g;
 class Scope {
 	private readonly yielded = new Map<string, string[] | null>();
 	private readonly forcing = new Map<string, boolean>();
+	/** The scripts read with these variables, with the depth of each. */
+	private readonly scripts = new Map<string, number>();
 
 	constructor(
 		readonly variables: Variables,
 		private readonly work: Work,
 	) {}
+
+	/**
+	 * Whether `script` was read here before, no deeper than now: it did not
+	 * force then, and nested shells hold the same text at each level.
+	 */
+	hasRead(script: string, depth: number): boolean {
+		const earlier = this.scripts.get(script);
+		if (earlier !== undefined && earlier <= depth) return true;
+		this.scripts.set(script, depth);
+		return false;
+	}
 
 	/** This scope with the values that `statements` assign. */
 	extend(statements: string[]): Scope {
@@ -742,7 +765,7 @@ function callOf(statement: string, work: Work): ShellWord[] {
 			: '';
 	const call = [first, { ...head, raw: head.word + blank }, ...rest];
 	if (/\s/.test(text) && !isGit(first) && carrierRun(call) === null) {
-		if (text.length > MAX_COPIED_CHARS || payloadsOf(call).length === 0) {
+		if (text.length > MAX_COPIED_CHARS || payloadsOf(call, work).length === 0) {
 			return call;
 		}
 		const yielded = expandLists([head], work);
@@ -784,6 +807,7 @@ function scriptForces(
 	outer: Scope,
 	work: Work,
 ): boolean {
+	if (work.readsLayers && outer.hasRead(source, depth)) return false;
 	const text = source.replace(/\\\r?\n/g, '');
 	const statements = new StatementReader(text, work).read();
 	const scope = outer.extend(statements);
@@ -800,7 +824,7 @@ function scriptForces(
 		if (isUnreadable(command, work) && mentionsPush(command.word, work.spend)) {
 			return true;
 		}
-		for (const payload of payloadsOf(words)) {
+		for (const payload of payloadsOf(words, work)) {
 			const isForced =
 				depth < MAX_DEPTH
 					? scriptForces(payload, depth + 1, scope, work)
@@ -819,12 +843,20 @@ function isUnreadable({ word, raw }: ShellWord, work: Work): boolean {
 	return expandBraces(word, MAX_WORDS, work.spend) === null;
 }
 
-function payloadsOf(words: ShellWord[]): string[] {
+function payloadsOf(words: ShellWord[], work: Work): string[] {
 	const payloads = carrierRun(words)?.payloads ?? [];
 	if (payloads.length > 0) return payloads;
 	const before = words.map((w) => w.raw).join(' ');
-	const after = dcUnwrapWrappers(before);
-	return after === before ? [] : [after];
+	const after = work.unwrapped.get(before) ?? dcUnwrapWrappers(before);
+	// The unwrap follows only the first command of each script: of
+	// `bash -c "sh -c 'a'; git push"` it leaves `a`. One layer keeps the rest.
+	const layer = (dcStripOneWrapper(before) ?? before).trim();
+	if (!work.readsLayers) {
+		if (layer !== after) work.hasUnreadLayers = true;
+		return after === before ? [] : [after];
+	}
+	if (after !== before.trim()) work.unwrapped.set(layer, after);
+	return [...new Set([after, layer])].filter((text) => text !== before);
 }
 
 // ---------------------------------------------------------------------------
@@ -964,19 +996,24 @@ export function forcePushIn(original: string): boolean {
 	if (!/p[\\^'"]*u[\\^'"]*s/i.test(joined) && !canHoldList(joined)) {
 		return false;
 	}
-	const work = new Work();
-	const scope = new Scope(new Map(), work);
-	const seen = new Set<string>();
-	try {
-		for (const text of readingsOf(original, work)) {
-			if (seen.has(text)) continue;
-			seen.add(text);
-			if (scriptForces(text, 0, scope, work)) return true;
+	// Layers cost more work. They have a limit of their own, so that they only
+	// add refusals to those of the first pass.
+	for (const readsLayers of [false, true]) {
+		const work = new Work(readsLayers);
+		const scope = new Scope(new Map(), work);
+		const seen = new Set<string>();
+		try {
+			for (const text of readingsOf(original, work)) {
+				if (seen.has(text)) continue;
+				seen.add(text);
+				if (scriptForces(text, 0, scope, work)) return true;
+			}
+		} catch (error) {
+			if (error instanceof WorkLimitReached)
+				return mentionsPushAboveLimit(original);
+			throw error;
 		}
-		return false;
-	} catch (error) {
-		if (error instanceof WorkLimitReached)
-			return mentionsPushAboveLimit(original);
-		throw error;
+		if (!work.hasUnreadLayers) return false;
 	}
+	return false;
 }

@@ -5,6 +5,7 @@
  * - A `#` or `$'` after a character that belongs to a word is plain text.
  * - A brace list or range can hold letters of `git` and `push`.
  * - Limits (depth, results of a list) end in a refusal, not in "allowed".
+ * - A script goes on after a shell that it starts.
  *
  * Commands are only passed as text to the reader.
  */
@@ -13,6 +14,17 @@ import { forcePushIn } from '../../../src/security/git-force-push';
 
 const PUSH = 'git push origin +main';
 const longList = `{git,push,origin,+main${',-v'.repeat(260)}}`;
+
+/** A shell script whose first command is a shell; `push` stands after it. */
+const BEHIND_SHELL: [id: string, script: (push: string) => string][] = [
+	['script', (push) => `bash -c "script -qc 'echo a' /dev/null; ${push}"`],
+	['csh', (push) => `bash -c "csh -c 'source setup.csh && make' && ${push}"`],
+	['tcsh-in-sudo', (push) => `sudo bash -c "tcsh -c 'make' && ${push}"`],
+	['bash', (push) => `bash -c "bash -c 'echo a'; ${push}"`],
+	['sudo-sh', (push) => `bash -c "sudo sh -c 'ls; pwd'; ${push}"`],
+];
+const behindShell = (id: string, push: string): [string, string][] =>
+	BEHIND_SHELL.map(([shell, script]) => [`${id}-${shell}`, script(push)]);
 
 const REFUSED: [id: string, command: string][] = [
 	// The line end is not joined to the next line.
@@ -85,6 +97,8 @@ const REFUSED: [id: string, command: string][] = [
 	['redirect-then-shell', `2>/dev/null bash <<'EOF'\n${PUSH}\nEOF`],
 	['redirect-to-file-then-shell', `>out.log bash <<'EOF'\n${PUSH}\nEOF`],
 	['redirect-then-sudo-shell', `2>x sudo bash <<'EOF'\n${PUSH}\nEOF`],
+	...behindShell('refspec-behind', PUSH),
+	...behindShell('mirror-behind', 'git push --mirror'),
 ];
 
 const ALLOWED: [id: string, command: string][] = [
@@ -121,6 +135,8 @@ const ALLOWED: [id: string, command: string][] = [
 	['long-list-before-open-quote', `${'{e,f}'.repeat(9)}'s; git push`],
 	['redirect-then-cat', `>n.md cat <<'EOF'\n${PUSH}\nEOF`],
 	['redirect-then-tee', `2>/dev/null tee n.md <<'EOF'\n${PUSH}\nEOF`],
+	...behindShell('plain-behind', 'git push origin main'),
+	...behindShell('lease-behind', 'git push --force-with-lease'),
 ];
 
 describe('#4220 readings: forced pushes are refused', () => {

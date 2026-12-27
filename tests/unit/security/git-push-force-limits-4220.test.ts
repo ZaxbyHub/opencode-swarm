@@ -65,6 +65,11 @@ const SLOW: [id: string, command: string][] = [
 		'name-lists-above-the-limit',
 		`${flood('tighsup', 600)} \${X:-g}{i..i}t pus{h..h}d`,
 	],
+	// Each layer is read, but the chain is unwrapped to its end only once.
+	[
+		'many-layers-around-one-text',
+		`${'call '.repeat(60)}echo push ${fill('ab ', 100_000)}`,
+	],
 ];
 
 /** Ordinary scripts of 64 KB with a plain push stay below the work limit. */
@@ -135,6 +140,16 @@ const QUOTED_WRONGLY: [id: string, command: string][] = [
 		`$yaml = @"\nname: "push"\nmatrix: { os: [linux, windows] }\n"@\n# C:\\out\\\nWrite-Host "\`"$V\`""\n${globs(8)}\n${steps(30)}\ngit push origin main\n`,
 	],
 ];
+
+/** 64 KB in eight shells; each second shell also runs `first`. */
+const inEightShells = (first: string): string => {
+	let text = fill('pushd a; ls\n', 64_000);
+	for (let i = 0; i < 4; i++) {
+		const script = `${first}; ${text}`.replace(/'/g, `'\\''`);
+		text = `bash -c "${`bash -c '${script}'`.replace(/[\\"$]/g, '\\$&')}"`;
+	}
+	return text;
+};
 
 /** The first result of the lists is the program, also after a blank. */
 const FIRST_WORDS: string[] = [
@@ -226,6 +241,16 @@ describe('#4220 limits: ordinary scripts stay below the work limit', () => {
 			expect(forcePushIn(command)).toBe(false);
 		});
 	}
+
+	test('allowed script: a text in eight shells is read once a level', () => {
+		const command = `${inEightShells('ls')}\ngit push origin main`;
+		expect(forcePushIn(command)).toBe(false);
+	});
+
+	test('layers of shells leave the limit for a later push as it is', () => {
+		const command = `${inEightShells('A=1')}\nP=pus\ngit \${P}h -f`;
+		expect(forcePushIn(command)).toBe(true);
+	});
 
 	for (const command of FIRST_WORDS) {
 		test(`first word with lists, refused: ${JSON.stringify(command.slice(0, 60))}`, () => {
