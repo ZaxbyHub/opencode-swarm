@@ -8,6 +8,7 @@ import {
 	isAlive,
 	leftoverDescendants,
 	pidAliveBash,
+	pidGoneBash,
 	readPidFile,
 	registerShellDescendant,
 	stopRun,
@@ -58,7 +59,10 @@ async function spawnSleepingRun() {
 	// For the `finally` of a test: it stops whatever the test left going.
 	const stop = async () => {
 		const pid = readPidFile(pidFile);
-		if (pid !== null && pidAliveBash(pid)) registerShellDescendant(pid);
+		// A process confirmed gone is left out: its number can already be reused.
+		// No answer counts as still there, and must not replace the failure.
+		const gone = pid === null || (await pidGoneBash(pid, 0).catch(() => false));
+		if (!gone) registerShellDescendant(pid as number);
 		cleanupFixtures();
 		proc.kill();
 		await proc.exited;
