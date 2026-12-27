@@ -90,6 +90,19 @@ describe('a lock that another holder took over', () => {
 		expect(warnings[0]).toContain(`lost the lock on ${target} while`);
 	});
 
+	test('is found when the folder has a stamp from before the last refresh', async () => {
+		const release = await lockfile.lock(target, REFRESHED);
+		const folder = `${target}.lock`;
+		const stamp = (): Date => fs.statSync(folder).mtime;
+		const first = stamp();
+		await until(() => stamp().getTime() !== first.getTime());
+		// The callback of the refresh `utimes` has run after this.
+		await Bun.sleep(50);
+		assertLockOwned(release);
+		fs.utimesSync(folder, first, first);
+		expect(() => assertLockOwned(release)).toThrow();
+	});
+
 	// The exit hook of the library removes the folder of every lock that it
 	// still lists, and it lists this one until the next refresh.
 	test.each([
