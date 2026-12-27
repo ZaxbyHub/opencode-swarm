@@ -64,7 +64,6 @@ beforeEach(async () => {
 	// As close archives it: VACUUM INTO gives one complete file. A byte copy of
 	// a WAL-mode database without its side files cannot be opened read-only on
 	// macOS.
-	fs.rmSync(archive(), { force: true });
 	const source = new Database(swarmPath(store.dir, 'swarm.db'));
 	try {
 		source.query('VACUUM INTO ?').run(archive());
