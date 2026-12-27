@@ -248,7 +248,8 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 				// Thread.Sleep ignores a pipeline stop, like a blocked native call.
 				events: `Set-Content -LiteralPath '${pidFile}' -Value $PID; [Threading.Thread]::Sleep(120000)`,
 				// Logs and forwards the kill, so it is pinned without a time limit.
-				stubs: `function Stop-Process { Write-Host "KILL $($args -join ' ')"; Microsoft.PowerShell.Management\\Stop-Process @args }`,
+				stubs: `function Stop-Process { Write-Host "KILL $($args -join ' ')"; Microsoft.PowerShell.Management\\Stop-Process @args }
+function Get-Process { $p = Microsoft.PowerShell.Management\\Get-Process @args; if ($p) { $p | Add-Member -Force -PassThru -MemberType ScriptMethod -Name WaitForExit -Value { Write-Host "WAIT $($this.Id) $($args[0])"; $this.psbase.WaitForExit([int]$args[0]) } } }`,
 				timeoutSeconds: 10,
 				// A job that hangs before it reports its ID can take about 60 s more to
 				// remove, so allow 2 x (10 s + 60 s) and the shell starts.
@@ -270,6 +271,11 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 			const pid = readFileSync(resolve(directory, 'pid'), 'utf8').trim();
 			expect(pid).toMatch(/^\d+$/);
 			expect(result.out).toContain(`KILL -Id ${pid} `);
+			expect(result.out).toMatch(
+				new RegExp(
+					`KILL -Id ${pid} [^\\n]*\\nWAIT ${pid} 5000\\n[\\s\\S]*JOBS=0`,
+				),
+			);
 		} finally {
 			removeTreeWithRetry(directory);
 		}
