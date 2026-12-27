@@ -38,7 +38,7 @@ These agent commands are now refused, although some of them do no harm:
 - A forced push that is only text after a quoted relative or network path that ends in a backslash: `git commit -m "..\docs\" ; git push origin +main`.
 - Any mention of `git push` behind more than eight nested commands that run another command.
 - A `git push` with a word whose brace list or range has more than 256 results, or whose variables hold more than 4,096 characters or can yield more than 256 different words.
-- A very large command that takes more work to read than the guard allows and that holds the words `git` and `push`, also in a path (`C:\Git\cmd\git.exe`), as a short brace list (`pus{h,x}`) or as a default value (`${X:-pus}h`). Nearly all ordinary scripts of up to 64 KB that we measured stay below that limit. A larger script can reach it.
+- A very large command that takes more work to read than the guard allows and that holds the words `git` and `push`, also in a path (`C:\Git\cmd\git.exe`), as a short brace list (`pus{h,x}`) or as a default value (`${X:-pus}h`). Nearly all ordinary scripts of up to 64 KB that we measured stay below that limit. A larger script can reach it, and so can one of about 20 KB inside eight nested shells that each set a variable.
 - Some PowerShell and Bash scripts, also short ones and also without a push. The guard also reads a script in the way in which another shell reads its quotes, and then quoted text can look like a command. Such a script has a place where shells pair quotes differently, for example a backtick or a `\"` in a double-quoted string (``"`"$x`""``, ``"`date +"%F"`"``, `"..\my repo\"`), a line that ends in `\`, or an apostrophe in a `<# #>` comment. After it stands `git` in a quoted string, for example at the end of a path or after `;`, `|` or `(` (`"$Root/git missing"`, `"Done; git $Name"`), or a `git push` with a quoted argument. Long scripts with many variables are refused most often. With a plain `git push`, four lines can be enough when a word such as `-f`, `+=` or `+%F` follows. Run the script from a file.
 - `mv`, `rm` and the other commands that move or delete files, with a pattern that can match `.swarm`, such as `.*`, `.s*` or `.[!.]*`. This applies in any folder and also in quotes: `mv build/.* out/`, `rm .s*`, `zip -m out.zip a.txt -x ".*"`. Name the files, or use a pattern such as `.e*`.
 - `mv`, `rm` and the other commands that move or delete files, with a brace list of more than 256 results. Number ranges such as `{1..300}` do not count.
@@ -59,10 +59,12 @@ For human-only commands:
 - Wrappers in script files, `package.json` scripts and Makefiles, and `make` variables.
 - Processes that Python, Node, `expect` or a pty starts.
 - Aliases or functions that separate the CLI from its subcommand, and renamed CLI binaries.
-- A subcommand that is not plain text, when `env` in front of the CLI sets a value with a no-break space, or when the command starts with a brace list that holds an item of more than 200 characters.
+- A subcommand that is not plain text, when `env` in front of the CLI sets a value with a no-break space, or when the command starts with a brace list of more than about 250 characters, or one that holds an item of more than 200.
 - A call in `$(...)` or backticks behind `echo` or a similar command, on a line after a comment that holds an apostrophe (`# it's`).
 - A call in the escaped double quotes of a shell inside `cmd /c`: `cmd /c "bash -c \"opencode-swarm run reset\""`.
 - A nested shell that is the first command of a group in parentheses with more commands behind it: `(bash -c "opencode-swarm run reset"; echo a)`.
+- A shell and its script in one brace list: `{bash,-c,'opencode-swarm run reset'}`.
+- A call in a function that is the first command of a group in parentheses: `(f() { opencode-swarm run reset; }; f)`.
 - A call that is the first command in `<(...)` or `>(...)`, with a separator or a pipe behind it: `cat <(opencode-swarm run reset | tail)`.
 - The second of two calls with the same text, when the variable gets a human-only value between them: `X=status; opencode-swarm run $X; X=reset; opencode-swarm run $X`.
 - A call in `$(...)` behind `echo`, or in `<(...)`, whose variable gets another value later: `x=reset; echo $(opencode-swarm run $x); x=build`.
@@ -83,6 +85,7 @@ For forced pushes:
 - The word `push` in a brace list with more than 256 results that does not hold the word itself.
 - A push after a `#` that stands directly after `<(...)` or a nested `$(...)`, and a push that is itself continued with a backslash after a comment that ends in a backslash, when that comment follows a command or holds a quote.
 - Text after a `#` inside `${...}`, text after `#` in `cmd`, and text between `@'` and `'@` in Bash.
+- A shell and its script in one brace list: `{bash,-c,'git push origin +main'}`.
 - A value that ends one command and starts the next inside `eval` (`A=";git"; eval "git abc$A push -f"`).
 - `git submodule foreach`, `git rebase --exec`, `git send-pack --force`, Git aliases, shell aliases and Git configuration files.
 - `cmd` carets outside a `set` value, `cmd` loop variables, `start`, and a lone apostrophe in `cmd` text.
