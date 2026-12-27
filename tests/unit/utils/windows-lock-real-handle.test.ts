@@ -231,7 +231,11 @@ describe.skipIf(process.platform !== 'win32')('real Windows handles', () => {
 		const traced = <T>(step: string, call: () => T): T => {
 			try {
 				const result = attempt(call);
-				trace.push(`${step} ok`);
+				const size =
+					typeof result === 'string' || Buffer.isBuffer(result)
+						? ` ${result.length}`
+						: '';
+				trace.push(`${step} ok${size}`);
 				return result;
 			} catch (error) {
 				trace.push(`${step} ${(error as NodeJS.ErrnoException).code}`);
@@ -246,7 +250,11 @@ describe.skipIf(process.platform !== 'win32')('real Windows handles', () => {
 		// and gives its own code, so the check below shows what happened.
 		atomicInternals.renameSync = (from, to) =>
 			traced(`rename to ${path.basename(to)}`, () => realRename(from, to));
-		append('two');
+		try {
+			append('two');
+		} catch (error) {
+			throw new Error(`${error}; ${trace.join('; ')}`, { cause: error });
+		}
 		expect(firstCode, trace.join('; ')).toBe('EBUSY');
 		expect(names(), trace.join('; ')).toEqual(['one', 'two']);
 	});
