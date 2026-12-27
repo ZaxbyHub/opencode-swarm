@@ -60,14 +60,12 @@ describe('PR_FEEDBACK scope race atomicity (#2973 hardening)', () => {
 		// macOS retry-flake hardening (issue #2973 retirement): the recovered
 		// attempt-1 evidence (CI run 34670762927's repository-validation
 		// artifact) shows this test failing with "Expected length: 1 / Received
-		// length: 0" — a shared fail-closed pre-consumption transient (or a
-		// winner that consumed then failed post-consume) rejects BOTH racing
-		// calls without violating the exactly-once reservation. The loop below
-		// retries ONLY the environmental shapes with a bounded attempt count,
-		// applies the FULL assertion set on whichever attempt is accepted, and
-		// fails immediately (with per-attempt history) on any atomicity
-		// violation: two fulfilled calls, two typed losers, a foreign
-		// consumedByCallId, or a non-retryable zero-fulfilled shape.
+		// length: 0". The loop below retries ONLY a shared fail-closed
+		// pre-consumption transient, with a bounded attempt count, applies the
+		// FULL assertion set on whichever attempt is accepted, and fails
+		// immediately (with per-attempt history) on any atomicity violation: two
+		// fulfilled calls, two typed losers, a foreign consumedByCallId, or a
+		// consumed declaration without a fulfilled call.
 		await settleFeedbackVerification();
 		const delegation = createDelegationGateHook(makeConfig(), tempDir);
 		const MAX_RACE_ATTEMPTS = 3;
@@ -169,15 +167,6 @@ describe('PR_FEEDBACK scope race atomicity (#2973 hardening)', () => {
 			const bothNonTyped = rejectionReasons.every(
 				(reason) => reason !== null && !typedLoserText.test(reason),
 			);
-			const nonTypedIndex = rejectionReasons.findIndex(
-				(reason) => reason !== null && !typedLoserText.test(reason),
-			);
-			const consumedByCurrentCall =
-				consumedBy !== null &&
-				callIds.includes(consumedBy) &&
-				nonTypedIndex >= 0 &&
-				consumedBy === callIds[nonTypedIndex] &&
-				typedLoserText.test(rejectionReasons[1 - nonTypedIndex] ?? '');
 			const attemptsRemain = attempt < MAX_RACE_ATTEMPTS;
 			if (
 				consumedBy === null &&
@@ -187,10 +176,9 @@ describe('PR_FEEDBACK scope race atomicity (#2973 hardening)', () => {
 			) {
 				continue; // Rule 4: shared pre-consumption transient — plain re-race.
 			}
-			if (consumedByCurrentCall && attemptsRemain) {
-				continue; // Rule 5: winner consumed then failed post-consume — fresh id.
-			}
-			// Rule 6: every other state/reason combination fails immediately.
+			// Rule 5: every other state/reason combination fails immediately. That
+			// includes a winner that consumed the declaration and then failed: the
+			// declaration is burned, and only a fresh task_id can recover.
 			failWithHistory(
 				attemptsRemain
 					? 'non-retryable zero-fulfilled shape'
