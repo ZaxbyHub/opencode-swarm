@@ -249,8 +249,8 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 				events: `Set-Content -LiteralPath '${pidFile}' -Value $PID; [Threading.Thread]::Sleep(120000)`,
 				stubs: '',
 				timeoutSeconds: 10,
-				// A job that hangs before it reports its ID takes about 60 s more to
-				// remove, so allow 2 x (10 s + 60 s) and the shell starts.
+				// Removing a job can take about 60 s more, so allow 2 x (10 s + 60 s)
+				// and the shell starts.
 				spawnTimeoutMs: 170_000,
 				after: `Write-Host "JOBS=$(@(Get-Job).Count)"; $p = Get-Process -Id (Get-Content -LiteralPath '${pidFile}') -ErrorAction SilentlyContinue; Write-Host "GONE=$(!$p -or $p.WaitForExit(5000))"`,
 			});
