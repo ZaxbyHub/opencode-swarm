@@ -63,6 +63,12 @@ const baseFs = { ...fs };
  * the one that the library keeps as its own mtime. During a refresh `utimes`
  * both the old and the new stamp are valid.
  *
+ * The refresh stamps the folder from the callback of its `stat`, which can run
+ * long after the `stat`. {@link findLoss} looks again directly before the stamp:
+ * a stamp on the folder of a new owner would hide the takeover from this holder
+ * and make the new owner report a false loss. The library treats ENOENT from
+ * `utimes` as a compromise.
+ *
  * `rmdirSync` is only used by the exit hook of the library. It still lists a
  * lock whose loss {@link assertLockOwned} found, and would then remove the
  * folder of the new owner.
@@ -86,6 +92,10 @@ function fsForLock(state: LockState): typeof fs {
 		mtime: Date,
 		callback: (err: NodeJS.ErrnoException | null) => void,
 	): void => {
+		if (state.acquired && findLoss(state)) {
+			callback(Object.assign(new Error('lock is lost'), { code: 'ENOENT' }));
+			return;
+		}
 		const stamp = mtime.getTime();
 		if (state.acquired) state.stamps.push(stamp);
 		baseFs.utimes(target, atime, mtime, (err) => {
@@ -118,6 +128,25 @@ function markLost(state: LockState, cause: Error): LockCompromisedError {
 		// Can run in a timer: nothing could catch this.
 	}
 	return state.compromised;
+}
+
+/**
+ * The known loss of a lock, or the one that its folder shows now: the folder is
+ * gone or has an mtime that this holder did not set. Any other `stat` error
+ * proves nothing.
+ */
+function findLoss(state: LockState): LockCompromisedError | undefined {
+	if (state.compromised || state.folder === undefined) return state.compromised;
+	let mtime: number;
+	try {
+		mtime = fs.statSync(state.folder).mtime.getTime();
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return undefined;
+		return markLost(state, error as Error);
+	}
+	return state.stamps.includes(mtime)
+		? undefined
+		: markLost(state, new Error('another holder has taken it over'));
 }
 
 async function lock(
@@ -174,25 +203,17 @@ export function assertLockHeld(release: object | null | undefined): void {
  * write after long work without an event loop turn, when a refresh is overdue.
  *
  * It reads only, and compares like the library does. Not found: a takeover
- * between this check and the write, and one whose folder then got a refresh
- * stamp of this holder. A `stat` error other than ENOENT proves nothing and is
- * left to the refresh. A lock from `lockSync` has no stamp and gets
- * {@link assertLockHeld} only.
+ * between this check and the write, and one between the last look of a refresh
+ * and its stamp, which the folder of the new owner then gets. A `stat` error
+ * other than ENOENT is left to the refresh. A lock from `lockSync` has no stamp
+ * and gets {@link assertLockHeld} only.
  */
 export function assertLockOwned(release: object | null | undefined): void {
 	assertLockHeld(release);
 	const state = release ? stateByRelease.get(release) : undefined;
-	if (!state || state.released || state.folder === undefined) return;
-	let mtime: number;
-	try {
-		mtime = fs.statSync(state.folder).mtime.getTime();
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return;
-		throw markLost(state, error as Error);
-	}
-	if (!state.stamps.includes(mtime)) {
-		throw markLost(state, new Error('another holder has taken it over'));
-	}
+	if (!state || state.released) return;
+	const lost = findLoss(state);
+	if (lost) throw lost;
 }
 
 /** Test-only seam: lets a test hold back the refresh `stat`. */

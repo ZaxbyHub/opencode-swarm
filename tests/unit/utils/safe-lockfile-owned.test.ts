@@ -45,11 +45,49 @@ afterEach(() => {
 	removeTreeWithRetry(path.dirname(target));
 });
 
+/**
+ * Polls a signal. Its own timer also keeps the event loop alive: the refresh
+ * timer of the library does not, and Bun then spins without an end.
+ */
 async function until(condition: () => boolean): Promise<void> {
 	for (let waited = 0; !condition(); waited += 10) {
 		if (waited > REFRESH_WAIT_MS) throw new Error('condition never held');
 		await Bun.sleep(10);
 	}
+}
+
+type Done = (error: Error | null) => void;
+
+/** Returns when the library has the answer of the next refresh `utimes`. */
+async function nextRefresh(utimes = real.utimes): Promise<void> {
+	let answered = false;
+	_internals.fs.utimes = ((
+		folder: string,
+		atime: Date,
+		mtime: Date,
+		done: Done,
+	) => {
+		utimes(folder, atime, mtime, (error) => {
+			done(error);
+			answered = true;
+		});
+	}) as typeof fs.utimes;
+	await until(() => answered);
+}
+
+/**
+ * Holds back the answer of the next refresh `stat`. Returns the function that
+ * delivers it: the refresh then goes on with what it read before.
+ */
+async function holdRefresh(): Promise<() => void> {
+	const held: Array<() => void> = [];
+	_internals.fs.stat = ((folder: string, done: () => void) => {
+		real.stat(folder, (...result) => {
+			held.push(() => (done as (...args: unknown[]) => void)(...result));
+		});
+	}) as typeof fs.stat;
+	await until(() => held.length > 0);
+	return held[0];
 }
 
 describe('a lock that another holder took over', () => {
@@ -95,13 +133,46 @@ describe('a lock that another holder took over', () => {
 		const folder = `${target}.lock`;
 		const stamp = (): Date => fs.statSync(folder).mtime;
 		const first = stamp();
-		await until(() => stamp().getTime() !== first.getTime());
-		// The callback of the refresh `utimes` has run after this.
-		await Bun.sleep(50);
+		// The first stamp can lie a few ms in the future and equal the second one.
+		while (stamp().getTime() === first.getTime()) await nextRefresh();
 		assertLockOwned(release);
 		fs.utimesSync(folder, first, first);
 		expect(() => assertLockOwned(release)).toThrow();
-	});
+	}, 20_000);
+
+	// The refresh reads the folder, and stamps it when the event loop runs again.
+	test.each([
+		['a check has found the loss', true],
+		['nothing has found the loss', false],
+	])(
+		'is not stamped by a late refresh, when %s',
+		async (_, found) => {
+			const release = await lockfile.lock(target, REFRESHED);
+			const goOn = await holdRefresh();
+			const releasePeer = takeOverLock(target, () => {}, { keep: true });
+			const stamp = (): number => fs.statSync(`${target}.lock`).mtime.getTime();
+			const peerStamp = stamp();
+			if (found) expect(() => assertLockOwned(release)).toThrow();
+			_internals.fs.utimes = ((
+				folder: string,
+				atime: Date,
+				mtime: Date,
+				done: Done,
+			) => {
+				fs.utimesSync(folder, atime, mtime);
+				done(null);
+			}) as typeof fs.utimes;
+
+			goOn();
+
+			expect(stamp()).toBe(peerStamp);
+			expect(() => assertLockOwned(release)).toThrow();
+			expect(warnings).toHaveLength(1);
+			await expect(release()).rejects.toMatchObject({ code: 'ECOMPROMISED' });
+			releasePeer();
+		},
+		20_000,
+	);
 
 	// The exit hook of the library removes the folder of every lock that it
 	// still lists, and it lists this one until the next refresh.
@@ -170,6 +241,22 @@ describe('a holder that still has its lock is not stopped', () => {
 		await release();
 		// Not a loss either: the holder gave the lock back.
 		assertLockOwned(release);
+		expect(warnings).toEqual([]);
+	}, 20_000);
+
+	test('when a refresh cannot stamp the folder', async () => {
+		const release = await lockfile.lock(target, REFRESHED);
+		await nextRefresh(((
+			_folder: string,
+			_atime: Date,
+			_mtime: Date,
+			done: Done,
+		) => {
+			done(Object.assign(new Error('EPERM'), { code: 'EPERM' }));
+		}) as typeof fs.utimes);
+		// The folder still has the stamp from before this refresh.
+		assertLockOwned(release);
+		await release();
 		expect(warnings).toEqual([]);
 	}, 20_000);
 
