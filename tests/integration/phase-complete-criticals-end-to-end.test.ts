@@ -22,6 +22,7 @@ import {
 	phaseCompleteReceiptInternals,
 } from '../../src/tools/phase-complete.js';
 import { type CwdSandbox, enterCwdSandbox } from '../helpers/cwd-sandbox';
+import { createIsolatedTestEnv } from '../helpers/isolated-test-env';
 import {
 	createConfig,
 	writeGateEvidence,
@@ -64,12 +65,19 @@ async function seed(
 // paths against process.cwd()), so every test runs with its cwd in a
 // throwaway sandbox, never in the plugin checkout.
 let cwdSandbox: CwdSandbox | undefined;
+let isolated: ReturnType<typeof createIsolatedTestEnv> | undefined;
 beforeEach(() => {
+	isolated = createIsolatedTestEnv();
 	cwdSandbox = enterCwdSandbox('pc-e2e-');
 });
 afterEach(() => {
-	cwdSandbox?.restore();
-	cwdSandbox = undefined;
+	try {
+		cwdSandbox?.restore();
+		cwdSandbox = undefined;
+	} finally {
+		isolated?.cleanup();
+		isolated = undefined;
+	}
 });
 
 describe('phase_complete critical-directive gate (e2e)', () => {
