@@ -1195,6 +1195,9 @@ export async function migrateMemoryFamily(
 		// Written under the cohort dir's backups/ subdir with a timestamp.
 		// #1850 (H-008 fix): cap at MAX_BACKUPS to prevent unbounded accumulation;
 		// oldest backups are pruned after each write.
+		// No lock check here, on purpose: all members are saved, so a stop would
+		// report a complete migration as failed. The copy reads the source and has
+		// a name of its own, and the prune removes only the oldest backups.
 		if (isCohortRoot(sourceRoot)) {
 			const backupDir = path.join(destStoragePath, 'backups');
 			await mkdir(backupDir, { recursive: true });
