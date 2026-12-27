@@ -839,23 +839,51 @@ export async function ingestBackgroundStageBCompletion(args: {
 				const observedOutsideCurrentScope = [...observedSet].filter(
 					(file) => !scopeSetMaybeContainsFile(generationScope, file),
 				);
+				const rejectHandoff = (detail: string) =>
+					({
+						ok: false,
+						consumed: false,
+						reason: `background coder scope handoff could not be reconstructed exactly (${detail})`,
+					}) as const;
 				if (
-					(generation?.status !== 'collecting' &&
-						generation?.status !== 'ready') ||
-					generation.background !== true ||
+					generation?.status !== 'collecting' &&
+					generation?.status !== 'ready'
+				) {
+					return rejectHandoff('generation missing or status invalid');
+				}
+				if (generation.background !== true) {
+					return rejectHandoff('generation is not background');
+				}
+				if (
 					!generationScope ||
 					!routedFiles ||
 					!routedFingerprints ||
-					routedFiles.size === 0 ||
-					!pathSetsEqual(declaredSet, generationScope) ||
-					!routedIdentitiesReconciled ||
+					routedFiles.size === 0
+				) {
+					return rejectHandoff('scope or routed evidence missing');
+				}
+				if (!pathSetsEqual(declaredSet, generationScope)) {
+					return rejectHandoff('declared scope differs from generation scope');
+				}
+				if (!routedIdentitiesReconciled) {
+					return rejectHandoff(
+						'routed file identities are ambiguous or differ',
+					);
+				}
+				if (
 					reviewerScopeGenerationHasDeclaredOverlap({
 						parentSessionID: args.record.parentSessionId,
 						taskId,
 						coderCallID: args.record.callID,
 						declaredFiles: generation.declaredFiles,
 						workspaceIdentity: generation.workspaceIdentity,
-					}) ||
+					})
+				) {
+					return rejectHandoff(
+						'declared scope overlaps another background generation',
+					);
+				}
+				if (
 					observedOutsideCurrentScope.some(
 						(file) =>
 							!hasDistinctBackgroundOwner({
@@ -867,37 +895,41 @@ export async function ingestBackgroundStageBCompletion(args: {
 								candidateCreatedAt: args.record.createdAt,
 								candidateCompletedAt: completionTime,
 							}),
-					) ||
-					[...routedFiles].some((file) => {
-						const key = scopeMatchKey(file);
-						const observedFile = observedFileByKey.get(key);
-						const fingerprints = routedFingerprints.filter(
-							(entry) =>
-								scopeMatchKey(normalizeAttributionPath(entry.file) ?? '') ===
-								key,
-						);
-						const observedFingerprint = observedFile
-							? observedFingerprints.get(observedFile)
-							: undefined;
-						return (
-							observedFile === undefined ||
-							!scopeSetContainsFile(declaredSet, file) ||
-							!scopeSetContainsFile(generationScope, file) ||
-							fingerprints.length !== 1 ||
-							!observedFingerprint ||
-							!fingerprintsEqualWithCanonicalFile(
-								fingerprints[0],
-								observedFingerprint,
-							)
-						);
-					})
+					)
 				) {
-					return {
-						ok: false,
-						consumed: false,
-						reason:
-							'background coder scope handoff could not be reconstructed exactly',
-					};
+					return rejectHandoff(
+						'outside-scope change has no distinct background owner',
+					);
+				}
+				for (const file of routedFiles) {
+					const key = scopeMatchKey(file);
+					const observedFile = observedFileByKey.get(key);
+					const fingerprints = routedFingerprints.filter(
+						(entry) =>
+							scopeMatchKey(normalizeAttributionPath(entry.file) ?? '') === key,
+					);
+					const observedFingerprint = observedFile
+						? observedFingerprints.get(observedFile)
+						: undefined;
+					if (
+						observedFile === undefined ||
+						!scopeSetContainsFile(declaredSet, file) ||
+						!scopeSetContainsFile(generationScope, file) ||
+						fingerprints.length !== 1 ||
+						!observedFingerprint
+					) {
+						return rejectHandoff(
+							'routed fingerprint identity could not be matched',
+						);
+					}
+					if (
+						!fingerprintsEqualWithCanonicalFile(
+							fingerprints[0],
+							observedFingerprint,
+						)
+					) {
+						return rejectHandoff('fingerprint content changed');
+					}
 				}
 				// Credit the Git-reported (canonical) spelling — the identity
 				// git and the durable evidence agree on. The routed spelling is

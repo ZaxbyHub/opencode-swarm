@@ -230,6 +230,13 @@ function resolveReviewerCaptureDirectory(input: {
 	return { ok: true, directory, identity };
 }
 
+function missingFingerprintCount(generation: ReviewerScopeGeneration): number {
+	const captured = new Set(
+		generation.modifiedFileFingerprints.map(({ file }) => file),
+	);
+	return generation.modifiedFiles.filter((file) => !captured.has(file)).length;
+}
+
 function typedReviewerScopeError(code: string, detail: string): Error {
 	return new Error(`${code}: ${detail}`);
 }
@@ -644,6 +651,8 @@ export async function beginApprovedReviewerScopeLifecycle(input: {
 	directory: string;
 	tool: unknown;
 	args: unknown;
+	/** Native v2.4+ dispatches run asynchronously without a background argument. */
+	asyncSubagent?: boolean;
 	parentSessionID: string;
 	callID: string;
 	maxBytes?: number;
@@ -714,7 +723,9 @@ export async function beginApprovedReviewerScopeLifecycle(input: {
 			taskId,
 			coderCallID: input.callID,
 			background:
-				rawArgs?.background === true || rawArgs?.background === 'true',
+				input.asyncSubagent === true ||
+				rawArgs?.background === true ||
+				rawArgs?.background === 'true',
 			declaredFiles: binding.files,
 			captureDirectory: capture.directory,
 			workspaceIdentity: capture.identity,
@@ -810,13 +821,23 @@ export async function beginApprovedReviewerScopeLifecycle(input: {
 						`task ${taskId} generation ${collecting.generation}: file ${sanitizeDiagnosticText(permanentCaptureFailure.file, 120)} capture failed permanently (${permanentCaptureFailure.code}, retryable=false, responsible: architect). ACTION[architect]: resolve the ${permanentCaptureFailure.code} condition, then re-dispatch the coder so completion recaptures before dispatching the reviewer`,
 					);
 				}
+				const missing = missingFingerprintCount(collecting);
+				if (missing === 0 && collecting.captureFailures.length === 0) {
+					const action = collecting.background
+						? 'inspect the background completion record for the handoff result'
+						: 'inspect the coder completion and scope publication result';
+					throw typedReviewerScopeError(
+						'REVIEWER_HANDOFF_PENDING',
+						`task ${taskId} generation ${collecting.generation}: fingerprints are stored but the reviewer handoff is still pending (retryable=true, responsible: architect). ACTION[architect]: ${action}`,
+					);
+				}
 				const shown = collecting.captureFailures
 					.map((entry) => sanitizeDiagnosticText(entry.file, 120))
 					.slice(0, 5)
 					.join(', ');
 				throw typedReviewerScopeError(
 					'REVIEWER_CAPTURE_INCOMPLETE',
-					`task ${taskId} generation ${collecting.generation}: ${collecting.modifiedFiles.length - collecting.modifiedFileFingerprints.length} file(s) have no stored fingerprint${shown ? ` (capture failures: ${shown})` : ''} (retryable=true, responsible: architect). ACTION[architect]: re-dispatch the coder so capture re-runs, or inspect the capture failures`,
+					`task ${taskId} generation ${collecting.generation}: ${missing ? `${missing} file(s) have no stored fingerprint` : 'the latest fingerprint capture failed'}${shown ? ` (capture failures: ${shown})` : ''} (retryable=true, responsible: architect). ACTION[architect]: re-dispatch the coder so capture re-runs, or inspect the capture failures`,
 				);
 			}
 			throw typedReviewerScopeError(
@@ -1283,21 +1304,15 @@ export async function completeReviewerScopeLifecycle(input: {
 		// completeness/ready path with the existing generation view.
 	}
 	const generationScoped = scoped;
-	const complete =
-		generationScoped.modifiedFiles.length ===
-			generationScoped.modifiedFileFingerprints.length &&
-		generationScoped.modifiedFiles.every((file) =>
-			generationScoped.modifiedFileFingerprints.some(
-				(entry) => entry.file === file,
-			),
-		);
-	if (!complete) {
-		const missing =
-			generationScoped.modifiedFiles.length -
-			generationScoped.modifiedFileFingerprints.length;
+	const missing = missingFingerprintCount(generationScoped);
+	if (
+		missing ||
+		generationScoped.modifiedFiles.length !==
+			generationScoped.modifiedFileFingerprints.length
+	) {
 		pushAdvisory(
 			ensureAgentSession(input.parentSessionID),
-			`REVIEWER_CAPTURE_INCOMPLETE: task ${taskId} generation ${generationScoped.generation}: ${missing} file(s) have no stored fingerprint after coder completion; the generation is retained but not reviewable yet. ACTION[architect]: retry the coder so capture re-runs, or inspect ${generationScoped.captureFailures
+			`REVIEWER_CAPTURE_INCOMPLETE: task ${taskId} generation ${generationScoped.generation}: ${missing ? `${missing} file(s) have no stored fingerprint` : 'fingerprint records do not match the routed file set'} after coder completion; the generation is retained but not reviewable yet. ACTION[architect]: retry the coder so capture re-runs, or inspect ${generationScoped.captureFailures
 				.map((entry) => sanitizeDiagnosticText(entry.file, 120))
 				.slice(0, 5)
 				.join(', ')} capture failures (responsible: architect)`,
