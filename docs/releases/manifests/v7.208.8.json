@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.208.8",
+  "tagCommit": "25ff6e5df3c6f7db0c456d4c365212a440035fb8",
+  "targetCommitish": "25ff6e5df3c6f7db0c456d4c365212a440035fb8",
+  "releaseBodySha256": "3b4aa35c0a11420abb554319e701930c0c0e636b45fde6ae41149550a50e62de",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 2,
+      "path": "docs/releases/pending/4156-gate-scripts-fail-closed.md",
+      "sha256": "2fdfaa8810a0350b5feeb1c753265b3db815cfd1fec04c7545d95650f45c527c"
+    },
+    {
+      "prNumber": null,
+      "order": 6,
+      "path": "docs/releases/pending/4301-worktree-count-followups.md",
+      "sha256": "ad7637b4be4efa1ed93531e2a5336dfc9cf10fb65336e251d83ca1c7ac5ac226"
+    },
+    {
+      "prNumber": null,
+      "order": 5,
+      "path": "docs/releases/pending/delegation-over-budget-compaction.md",
+      "sha256": "d0fc79a4617c70d96749b89e8004c30243e0c89ebe4ed24cc4e40f4ac1d3c43d"
+    },
+    {
+      "prNumber": null,
+      "order": 4,
+      "path": "docs/releases/pending/human-only-guard-spellings-4220.md",
+      "sha256": "901bf54a639d8d3b0e71e7db0c960783075c3c7f37794cc077107c6910a80461"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/knowledge-injector-detached-writes.md",
+      "sha256": "68775768e8d8f59192c7c1ccb22a518e39acc63e692e271311d80603612f6574"
+    },
+    {
+      "prNumber": null,
+      "order": 3,
+      "path": "docs/releases/pending/lock-compromised-handler.md",
+      "sha256": "2fece0f089e0005c481dbe1312cf193dcb57ec77b1aeb104e397994a64981aa9"
+    },
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/scope-claim-loser-reason.md",
+      "sha256": "2d31e793eb6bd8d514a0a7bee21ff9c282d87e2d7c7d1d2a44dc48bca94240cc"
+    }
+  ]
+}

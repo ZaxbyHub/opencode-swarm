@@ -1,7 +1,0 @@
-# Knowledge usage records are finished before the plugin closes
-
-## What changed
-
-- When the host closes the plugin, the plugin now waits up to 2 seconds for the knowledge injections that are still running and for their records: which lessons were shown, the phase confirmation of those lessons, and the reason when an injection was skipped. Before, the plugin did not wait, so these records could be lost, or written after the plugin had closed and create `.swarm/` again in a project folder that was just removed. Chat turns and Task dispatches do not wait for these records, and the same project can be opened again while the plugin waits. The wait covers every plugin instance of the same project in the same process. The 2 second limit was not tested on OpenCode 2.
-- Records can still be lost, or create `.swarm/` again, including in these cases: an injection or a record that is not finished after 2 seconds; work that starts after a wait has timed out, because closing again does not wait again; an entry that is no longer tracked because more than 512 injections and records of one project are pending; an injection that starts after the wait has finished, for example because an earlier step of the chat turn was still running; and a host that stops without closing the plugin.
-- `/swarm memory evaluate --instruction-pairing` now waits, up to 2 seconds for each temporary project, for the knowledge records of its own runs before it removes that folder. Before, a late record could create the folder again and leave it in the system temp directory.
