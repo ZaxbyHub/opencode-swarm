@@ -13,7 +13,15 @@ import {
 	parkedCompletionReconcileTimerCountForTests,
 	pendingCompletionsInternals,
 } from '../../../../src/background/pending-completions';
-import { findDelegationForCompletion } from '../../../../src/background/pending-delegations';
+import {
+	type BackgroundDelegationRecord,
+	findDelegationForCompletion,
+	MAX_INGESTION_REDRIVE_ATTEMPTS,
+} from '../../../../src/background/pending-delegations';
+import {
+	getCoordinationState,
+	transitionCoordinationState,
+} from '../../../../src/db';
 import {
 	captureReviewerScopeFileFingerprint,
 	reviewerScopeCaptureToFingerprint,
@@ -294,6 +302,42 @@ async function reviewerRefusal(h: Harness): Promise<string | null> {
 	}
 }
 
+async function reviewerRefusalWithCompletion(
+	h: Harness,
+	record: BackgroundDelegationRecord | null,
+): Promise<string | null> {
+	const namespace = 'background.pending-delegation';
+	const original = (await findDelegationForCompletion(directory, CHILD))
+		?.record;
+	if (!original) throw new Error('Expected an authoritative completion record');
+	function replay(snapshot: BackgroundDelegationRecord, step: string): void {
+		const current = getCoordinationState(directory, namespace, CHILD);
+		const payload = JSON.stringify(snapshot);
+		const update = transitionCoordinationState(directory, {
+			namespace,
+			entityKey: CHILD,
+			expectedRevision: current?.revision ?? null,
+			generation: Math.max(snapshot.generation ?? 1, 1),
+			status: snapshot.status,
+			payload,
+			event: {
+				streamId: CHILD,
+				idempotencyKey: `fixture-${current?.revision}-${step}`,
+				eventType: snapshot.status,
+				payload,
+			},
+		});
+		expect(update.outcome).toBe('applied');
+	}
+	try {
+		// An unrelated call is equivalent to no matching completion for the reviewer.
+		replay(record ?? { ...original, callID: 'unrelated-coder-call' }, 'replay');
+		return await reviewerRefusal(h);
+	} finally {
+		replay(original, 'restore');
+	}
+}
+
 export {
 	CHILD,
 	PARENT,
@@ -348,11 +392,12 @@ export async function replayNativeCoder(scenario: string) {
 			coderCallID: 'coder-call',
 		});
 	expect(generation()?.status).toBe('collecting');
-	expect(
-		(await findDelegationForCompletion(directory, CHILD))?.record.status,
-	).toBe('pending');
+	const pendingRecord = (await findDelegationForCompletion(directory, CHILD))
+		?.record;
+	expect(pendingRecord?.status).toBe('pending');
 	await repeatNativeEdits(h, directory, file, CHILD, generation);
-	if (scenario === 'drift') writeFileSync(path, 'unattributed change\n');
+	const drift = scenario === 'drift' || scenario === 'isolated';
+	if (drift) writeFileSync(path, 'unattributed change\n');
 	h.releaseEvent();
 	await h.captured;
 	const lookup = await until(
@@ -366,9 +411,60 @@ export async function replayNativeCoder(scenario: string) {
 		state: 'settled',
 		observedFiles: [file],
 	});
-	if (scenario === 'drift') {
+	if (drift) {
 		expect(lookup?.record.status).toBe('ingestion_error');
 		expect(generation()?.status).toBe('collecting');
+		const dispatchRefusal = await reviewerRefusal(h);
+		expect(dispatchRefusal).not.toBeNull();
+		const record = lookup?.record;
+		if (!record?.ingestion) throw new Error('Expected rejected ingestion');
+		if (scenario === 'isolated') {
+			const isolatedRefusal = await reviewerRefusalWithCompletion(h, {
+				...record,
+				worktree: {
+					callID: record.callID,
+					parentSessionId: PARENT,
+					planTaskId: TASK,
+					taskId: TASK,
+					worktreePath: directory,
+					worktreeId: 'test-worktree',
+					worktreeSessionId: CHILD,
+					branchName: 'test-worktree',
+					mergeStrategy: 'merge',
+					laneIndex: 0,
+					worktreeDir: directory,
+				},
+			});
+			expect(isolatedRefusal).toContain(
+				'ACTION[architect]: if ingestion cannot recover, re-dispatch the coder if its result is still needed',
+			);
+			return { dispatchRefusal: isolatedRefusal };
+		}
+		const pendingRefusal = await reviewerRefusalWithCompletion(
+			h,
+			pendingRecord ?? null,
+		);
+		expect(pendingRefusal).toContain('REVIEWER_HANDOFF_PENDING');
+		expect(pendingRefusal).toContain(
+			'ACTION[architect]: inspect the background completion record for the handoff result',
+		);
+		const missingRefusal = await reviewerRefusalWithCompletion(h, null);
+		expect(missingRefusal).toContain('REVIEWER_HANDOFF_PENDING');
+		expect(missingRefusal).toContain(
+			'ACTION[architect]: inspect the coder completion and scope publication result. If the handoff failed, commit or safely set aside',
+		);
+		const abandonedRefusal = await reviewerRefusalWithCompletion(h, {
+			...record,
+			ingestion: {
+				...record.ingestion,
+				attempt: MAX_INGESTION_REDRIVE_ATTEMPTS,
+			},
+		});
+		expect(abandonedRefusal).toContain('handoff abandoned');
+		expect(abandonedRefusal).toContain('retryable=false');
+		expect(abandonedRefusal).toContain(
+			'ACTION[architect]: commit or safely set aside',
+		);
 		const refusal = await beginApprovedReviewerScopeLifecycle({
 			directory,
 			tool: 'Task',
@@ -377,7 +473,11 @@ export async function replayNativeCoder(scenario: string) {
 			callID: 'reviewer-call',
 			maxBytes: 65536,
 		}).catch((error: Error) => error.message);
-		return { refusal, reason: lookup?.record.ingestion?.lastReason };
+		return {
+			refusal,
+			dispatchRefusal,
+			reason: lookup?.record.ingestion?.lastReason,
+		};
 	}
 	return {
 		background: generation()?.background,

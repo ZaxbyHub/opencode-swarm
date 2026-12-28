@@ -19,13 +19,21 @@ test.each([
 	{ version: '2.4.0', tool: 'subagent', background: true },
 	{ version: '2.3.1', tool: 'subagent', background: true },
 	{ version: 'unknown', tool: 'subagent', background: false },
-])('4313 $tool on $version with default tracking', async ({
+	{ version: '2.2.9', tool: 'subagent', background: false, tracking: true },
+	{ version: 'unknown', tool: 'subagent', background: false, tracking: true },
+])('4313 $tool on $version', async ({
 	tool,
 	version,
 	background,
+	tracking,
 }) => {
 	await seedRepoAndPlan();
-	const h = await setupV2(version, { auto_review: { enabled: true } });
+	const h = await setupV2(version, {
+		auto_review: { enabled: true },
+		...(tracking === undefined
+			? {}
+			: { hooks: { background_subagents: tracking } }),
+	});
 	const session = ensureAgentSession(PARENT, 'architect', directory);
 	session.currentTaskId = TASK;
 	session.lastCoderDelegationTaskId = TASK;

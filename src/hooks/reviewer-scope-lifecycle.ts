@@ -1,5 +1,10 @@
 import * as child_process from 'node:child_process';
 import {
+	isIngestionCommitGivenUp,
+	isIngestionRedriveExhausted,
+	readDelegationsDetailedForDecisions,
+} from '../background/pending-delegations.js';
+import {
 	committedFilesBetweenAsync,
 	isSwarmRuntimePath,
 	resolveCurrentGitHeadAsync,
@@ -235,6 +240,73 @@ function missingFingerprintCount(generation: ReviewerScopeGeneration): number {
 		generation.modifiedFileFingerprints.map(({ file }) => file),
 	);
 	return generation.modifiedFiles.filter((file) => !captured.has(file)).length;
+}
+
+function describeUnpublishedReviewerHandoff(
+	directory: string,
+	parentSessionID: string,
+	collecting: ReviewerScopeGeneration,
+): Error {
+	const { taskId } = collecting;
+	const read = collecting.background
+		? readDelegationsDetailedForDecisions(directory)
+		: null;
+	const matches =
+		read?.status === 'ok'
+			? read.records.filter(
+					(record) =>
+						record.normalizedAgent === 'coder' &&
+						record.parentSessionId === parentSessionID &&
+						record.callID === collecting.coderCallID &&
+						(record.evidenceTaskId ?? record.planTaskId) === taskId,
+				)
+			: [];
+	const record = matches.length === 1 ? matches[0] : undefined;
+	const abandoned =
+		record &&
+		(isIngestionCommitGivenUp(record) || isIngestionRedriveExhausted(record));
+	const recovery = record?.worktree
+		? 're-dispatch the coder if its result is still needed'
+		: 'commit or safely set aside uncommitted edits to establish a clean baseline for shared-root work, then re-dispatch the coder';
+	if (record && (record.status === 'ingestion_error' || abandoned)) {
+		const reason = record.ingestion?.lastReason;
+		return typedReviewerScopeError(
+			'REVIEWER_HANDOFF_REJECTED',
+			`task ${taskId} generation ${collecting.generation}: handoff ${abandoned ? 'abandoned' : 'rejected'}${reason ? ` (${sanitizeDiagnosticText(reason, 180)})` : ''} (retryable=${!abandoned}, responsible: architect). ACTION[architect]: ${abandoned ? '' : 'if ingestion cannot recover, '}${recovery}`,
+		);
+	}
+	const action = record
+		? 'inspect the background completion record for the handoff result'
+		: `inspect the coder completion and scope publication result. If the handoff failed, ${recovery}`;
+	return typedReviewerScopeError(
+		'REVIEWER_HANDOFF_PENDING',
+		`task ${taskId} generation ${collecting.generation}: fingerprints are stored and the reviewer handoff has yet to be published (retryable=true, responsible: architect). ACTION[architect]: ${action}`,
+	);
+}
+
+/** A diagnostic for an existing Stage A refusal. Never admits a dispatch. */
+export function describeCollectingReviewerHandoff(
+	directory: string,
+	parentSessionID: string,
+	taskId: string,
+): string | undefined {
+	const collecting = peekReviewerScopeGenerationByStatus({
+		parentSessionID,
+		taskId,
+		status: 'collecting',
+	});
+	if (
+		!collecting?.background ||
+		collecting.modifiedFiles.length === 0 ||
+		collecting.captureFailures.length > 0 ||
+		missingFingerprintCount(collecting) > 0
+	)
+		return undefined;
+	return describeUnpublishedReviewerHandoff(
+		directory,
+		parentSessionID,
+		collecting,
+	).message;
 }
 
 function typedReviewerScopeError(code: string, detail: string): Error {
@@ -823,12 +895,10 @@ export async function beginApprovedReviewerScopeLifecycle(input: {
 				}
 				const missing = missingFingerprintCount(collecting);
 				if (missing === 0 && collecting.captureFailures.length === 0) {
-					const action = collecting.background
-						? 'inspect the background completion record for the handoff result'
-						: 'inspect the coder completion and scope publication result';
-					throw typedReviewerScopeError(
-						'REVIEWER_HANDOFF_PENDING',
-						`task ${taskId} generation ${collecting.generation}: fingerprints are stored but the reviewer handoff is still pending (retryable=true, responsible: architect). ACTION[architect]: ${action}`,
+					throw describeUnpublishedReviewerHandoff(
+						input.directory,
+						input.parentSessionID,
+						collecting,
 					);
 				}
 				const shown = collecting.captureFailures
