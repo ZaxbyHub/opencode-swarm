@@ -34,5 +34,6 @@ None. A check that kills itself with KILL at or after its deadline is now a time
 
 - A process that a check starts in its own process group, or in its own session, can stay
   alive after the timeout. A nested `timeout` command does this. This change does not alter
-  that.
-- The runner measures the time in whole seconds.
+  that; #4349 tracks it.
+- The runner measures the time in whole seconds. A check that is killed in the last second
+  before its deadline can therefore be recorded as a timeout. It is refused, never accepted.
