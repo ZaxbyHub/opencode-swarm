@@ -231,7 +231,7 @@ describe('ci.yml integration — shared repository-validation authority', () => 
 		);
 	});
 
-	test('unit-passed verifies reports on a fresh checkout and rejects partial macOS/Windows artifacts', () => {
+	test('unit-passed verifies reports on a fresh checkout and never infers the matrix from artifacts', () => {
 		const unitPassed =
 			yml.match(
 				/\n {2}unit-passed:[\s\S]*?(?=\n {2}[A-Za-z][\w-]*:|$(?![\s\S]))/m,
@@ -246,9 +246,8 @@ describe('ci.yml integration — shared repository-validation authority', () => 
 			'Install dependencies for the report verifier',
 		);
 		expect(unitPassed).not.toContain('needs.detect-');
-		expect(unitPassed).toMatch(
-			/elif \[ -d unit-reports\/repository-validation-unit-macos-latest-1 \] \|\| \[ -d unit-reports\/repository-validation-unit-windows-latest-1 \][\s\S]*?if \[ ! -d unit-reports\/repository-validation-unit-macos-latest-1 \] \|\| \[ ! -d unit-reports\/repository-validation-unit-windows-latest-1 \][\s\S]*?exit 1/,
-		);
+		// Behavior: ci-unit-passed-expected-matrix.test.ts.
+		expect(unitPassed).not.toMatch(/\[ !? ?-d unit-reports/);
 	});
 
 	test('"Run unit tests" step tolerates empty quarantine files', () => {
@@ -493,7 +492,7 @@ describe('ci.yml integration — coverage gate bounded retry (issue #1782 parity
 
 	test('flake-detection.yml concatenates the downloaded coverage/unit annotations end-to-end', () => {
 		expect(flakeDetectionYml).toContain(
-			'cat annotations/flake-annotations-*.txt 2>/dev/null > detection-out/flake-annotations.txt || true',
+			"awk '!seen[$0]++' annotations/flake-annotations-*.txt > detection-out/flake-annotations.txt 2>/dev/null || true",
 		);
 	});
 });

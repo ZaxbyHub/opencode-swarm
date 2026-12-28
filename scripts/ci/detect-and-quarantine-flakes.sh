@@ -333,7 +333,8 @@ EOF
         echo '```'
         echo ""
         echo "To quarantine: append each line to the appropriate"
-        echo "\`scripts/ci/quarantined-tests*.txt\` file."
+        echo "\`scripts/ci/quarantined-tests*.txt\` file, or for tests/integration/ and test/"
+        echo "paths to \`scripts/ci/quarantined-integration-tests.txt\`."
         echo ""
         if [ -n "${DETECTION_RUN_URL:-}" ]; then
             echo "Triggering CI run: ${DETECTION_RUN_URL}"

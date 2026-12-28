@@ -27,6 +27,7 @@ import {
 	recordProducerEmission,
 } from '../../src/services/injection-budget.js';
 import { resetSwarmState, swarmState } from '../../src/state.js';
+import { safeRmRecursive } from '../helpers/safe-test-dir.js';
 import { canonicalMkdtemp } from '../helpers/tmpdir.js';
 
 // ---------------------------------------------------------------------------
@@ -170,7 +171,7 @@ describe('Unified injection budget integration (FR-002)', () => {
 	});
 
 	afterEach(() => {
-		fs.rmSync(tempDir, { recursive: true, force: true });
+		safeRmRecursive(tempDir);
 		clearTurnLedger('test-session');
 	});
 
