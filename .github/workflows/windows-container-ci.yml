@@ -51,7 +51,7 @@ jobs:
         shell: pwsh
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
-        run: ./scripts/ci/windows-container/Wait-Docker.ps1
+        run: ./scripts/ci/windows-container/Assert-DockerReady.ps1
       - name: Build the pinned image using the checked-out source
         shell: pwsh
         run: |
