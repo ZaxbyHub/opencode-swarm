@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { findByCorrelationId } from '../../../src/background/pending-delegations.js';
 import {
 	_internals,
@@ -11,10 +11,18 @@ const {
 	baseOps,
 	cleanupTempDirs,
 	makeTempDir,
+	pinCollectionClock,
 	recordPending,
 	restoreInternals,
 	withTestDeadline,
 } = createCollectLaneTimeoutFixture();
+
+// The fixture pins the collection clock when it is built, and restoreInternals()
+// puts the real clock back, so every test must pin it again. On the real clock a
+// runner stall longer than timeout_ms leaves a readable lane pending.
+beforeEach(() => {
+	pinCollectionClock();
+});
 
 afterEach(async () => {
 	restoreInternals();
