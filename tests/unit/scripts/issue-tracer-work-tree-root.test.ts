@@ -167,9 +167,21 @@ function trustsDriverExitCode(): boolean {
 	return major > 2 || (major === 2 && minor >= 46);
 }
 
+/** Older Git, for example 2.43, ignores textconv under --quiet. */
+function quietDiffUsesTextconv(): boolean {
+	const { dir } = repo();
+	textconv(dir);
+	editRoot(dir);
+	return run(['git', 'diff', '--quiet', 'HEAD', '--'], dir).code === 0;
+}
+
 const rebindCases: RebindCase[] = [
 	{ name: 'diff.relative' },
-	{ name: 'a textconv driver', hide: textconv },
+	{
+		name: 'a textconv driver',
+		hide: textconv,
+		plainMisses: quietDiffUsesTextconv(),
+	},
 	{
 		name: 'a trusted external diff driver',
 		hide: (dir) =>
