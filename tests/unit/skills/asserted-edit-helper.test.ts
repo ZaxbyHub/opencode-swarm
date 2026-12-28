@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
@@ -36,6 +37,7 @@ test('asserted edit rejects a wrong cardinality and preserves the original bytes
 				String(count),
 			],
 			cwd: root,
+			env: envWithoutGitRedirects(),
 			stdin: 'ignore',
 			stdout: 'pipe',
 			stderr: 'pipe',

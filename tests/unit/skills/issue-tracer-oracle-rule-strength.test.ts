@@ -36,14 +36,13 @@ const NEGATED_PROHIBITION = new RegExp(
 	`\\b${NOT}\\s+(?:be\\s+|always\\s+|strictly\\s+)?${FORBID}\\b`,
 	'i',
 );
-const PROHIBITION = new RegExp(
-	`\\b${FORBID}\\b|\\b(?:must not|never|do not|don't|may not|cannot)\\b`,
-	'i',
-);
+const DENY = "(?:must not|never|do not|don't|may not|cannot)";
+const PROHIBITION = new RegExp(`\\b(?:${FORBID}|${DENY})\\b`, 'i');
 const EXCEPTION =
 	/\b(?:unless|except|but|however|although|though|otherwise)\b/i;
+/** A prohibition that is limited to some tests leaves the others permitted. */
 const CONDITIONAL = new RegExp(
-	`\\b${FORBID}\\s+(?:only\\s+)?(?:when|if|where|for|in)\\b`,
+	`\\b(?:when|whenever|if|where|until)\\b|\\b${FORBID}\\s+(?:only\\s+)?(?:for|in)\\b|\\b${DENY}\\b[^:]*\\b(?:for(?! example)|in)\\b`,
 	'i',
 );
 const PERMISSION = new RegExp(
@@ -74,13 +73,16 @@ function titleOnlyPermissions(text: string): string[] {
 		.filter((sentence) => {
 			if (!SUBJECT.test(sentence)) return false;
 			if (NEGATED_PROHIBITION.test(sentence)) return true;
-			if (EXCEPTION.test(sentence) || CONDITIONAL.test(sentence)) return true;
 			// "not permitted" is a prohibition: rewrite it before looking for permissions.
 			const plain = sentence.replace(NEGATED_PERMISSION, 'forbidden');
-			const clauses = plain.split(';');
-			if (clauses.some((c) => SUBJECT.test(c) && !PROHIBITION.test(c)))
-				return true;
-			return clauses.some((c) => !PROHIBITION.test(c) && PERMISSION.test(c));
+			if (EXCEPTION.test(plain) || PERMISSION.test(plain)) return true;
+			return plain
+				.split(';')
+				.some(
+					(clause) =>
+						SUBJECT.test(clause) &&
+						(!PROHIBITION.test(clause) || CONDITIONAL.test(clause)),
+				);
 		});
 }
 
@@ -126,6 +128,16 @@ const WEAKENED = [
 	'A title-only oracle is forbidden if the test has several assertions.',
 	'A title-only oracle is forbidden for long tests; it is permitted for short tests.',
 	'A title-only oracle is described in `repro-check.sh` and is fine.',
+	'A title-only oracle is forbidden; it is permitted for short tests.',
+	'A title-only oracle is described here; other loose patterns are forbidden.',
+	'You may use a title-only oracle when tests do not have a premise assertion.',
+	'A title-only oracle is permitted when the test cannot fail on a premise.',
+	'A title-only oracle is acceptable for tests that never fail on a premise.',
+	"A title-only oracle suffices if tests don't have a premise assertion.",
+	'Never freeze a title-only oracle when the test has several assertions.',
+	'Do not use a title-only oracle if the test has a premise assertion.',
+	'Never freeze a title-only oracle for long tests.',
+	'A title-only oracle is not permitted for long tests.',
 ];
 
 const STRONG = [
