@@ -24,7 +24,10 @@ import {
 	createKnowledgeInjectorHook,
 	drainKnowledgeInjectionWrites,
 } from '../../src/hooks/knowledge-injector.js';
-import { createSystemEnhancerHook } from '../../src/hooks/system-enhancer.js';
+import {
+	cancelDeferredMaintenanceScans,
+	createSystemEnhancerHook,
+} from '../../src/hooks/system-enhancer.js';
 import {
 	beginTurnLedger,
 	clearTurnLedger,
@@ -168,6 +171,14 @@ const pendingWrites: Promise<void>[] = [];
 describe('Unified injection budget integration (FR-002)', () => {
 	let tempDir: string;
 
+	// The transform schedules maintenance scans on a timer that write into
+	// tempDir. Creating a hook clears a cancellation, so cancel after it.
+	function enhancerTransform(config: PluginConfig, surface?: 'messages') {
+		const hook = createSystemEnhancerHook(config, tempDir, { surface });
+		cancelDeferredMaintenanceScans(tempDir);
+		return hook['experimental.chat.system.transform'] as any;
+	}
+
 	beforeEach(() => {
 		tempDir = canonicalMkdtemp('unified-budget-test-');
 		const swarmDir = path.join(tempDir, '.swarm');
@@ -187,7 +198,9 @@ describe('Unified injection budget integration (FR-002)', () => {
 	afterEach(async () => {
 		// The hook does not await its bookkeeping writes; they use this folder.
 		await drainKnowledgeInjectionWrites(tempDir);
-		await Promise.allSettled(pendingWrites.splice(0));
+		while (pendingWrites.length) {
+			await Promise.allSettled(pendingWrites.splice(0));
+		}
 		healthInternals.writeArtifact = realWriteArtifact;
 		safeRmRecursive(tempDir);
 		clearTurnLedger('test-session');
@@ -202,8 +215,7 @@ describe('Unified injection budget integration (FR-002)', () => {
 				max_injection_tokens: 4000,
 			},
 		};
-		const hook = createSystemEnhancerHook(config, tempDir);
-		const transform = hook['experimental.chat.system.transform'] as any;
+		const transform = enhancerTransform(config);
 		const output = { system: [] as string[] };
 		await transform({ sessionID: 'test-session' }, output);
 
@@ -242,10 +254,7 @@ describe('Unified injection budget integration (FR-002)', () => {
 		};
 
 		// system-enhancer: small demand (~500 tokens)
-		const seHook = createSystemEnhancerHook(pluginConfig, tempDir, {
-			surface: 'messages',
-		});
-		const seTransform = seHook['experimental.chat.system.transform'] as any;
+		const seTransform = enhancerTransform(pluginConfig, 'messages');
 		const seOutput = { system: [] as string[] };
 		await seTransform({ sessionID: 'test-session' }, seOutput);
 		const seTokens = countTokens(seOutput.system.join('\n'));
@@ -338,10 +347,7 @@ describe('Unified injection budget integration (FR-002)', () => {
 			`## Decisions\n${decisions}\n## Agent Activity\n- coder: no tool activity`,
 		);
 
-		const seHook = createSystemEnhancerHook(pluginConfig, tempDir, {
-			surface: 'messages',
-		});
-		const seTransform = seHook['experimental.chat.system.transform'] as any;
+		const seTransform = enhancerTransform(pluginConfig, 'messages');
 		const seOutput = { system: [] as string[] };
 		await seTransform({ sessionID: 'test-session' }, seOutput);
 		const seTokens = countTokens(seOutput.system.join('\n'));
@@ -384,10 +390,7 @@ describe('Unified injection budget integration (FR-002)', () => {
 		const knowledgeConfig = { ...DEFAULT_KNOWLEDGE_CONFIG };
 
 		// system-enhancer should see the unified budget
-		const seHook = createSystemEnhancerHook(pluginConfig, tempDir, {
-			surface: 'messages',
-		});
-		const seTransform = seHook['experimental.chat.system.transform'] as any;
+		const seTransform = enhancerTransform(pluginConfig, 'messages');
 		const seOutput = { system: [] as string[] };
 		await seTransform({ sessionID: 'test-session' }, seOutput);
 
@@ -422,8 +425,7 @@ describe('Unified injection budget integration (FR-002)', () => {
 		};
 		const knowledgeConfig = { ...DEFAULT_KNOWLEDGE_CONFIG };
 
-		const seHook = createSystemEnhancerHook(pluginConfig, tempDir);
-		const seTransform = seHook['experimental.chat.system.transform'] as any;
+		const seTransform = enhancerTransform(pluginConfig);
 		const seOutput = { system: [] as string[] };
 		await seTransform({ sessionID: 'test-session' }, seOutput);
 
@@ -468,8 +470,7 @@ describe('Unified injection budget integration (FR-002)', () => {
 			},
 		} as unknown as KnowledgeConfig;
 
-		const seHook = createSystemEnhancerHook(pluginConfig, tempDir);
-		const seTransform = seHook['experimental.chat.system.transform'] as any;
+		const seTransform = enhancerTransform(pluginConfig);
 		const seOutput = { system: [] as string[] };
 		await seTransform({ sessionID: 'test-session' }, seOutput);
 		const seTokens = countTokens(seOutput.system.join('\n'));

@@ -28,7 +28,8 @@ const {
 	// Real clock deliberately (see the wait:true scenarios below): these tests
 	// exercise multi-poll deadline progression against the record's real
 	// updatedAt, so the fixture's deterministic collection clock (issue #2572)
-	// must stay off here.
+	// must stay off here. The hung-digest test alone pins it, for one
+	// wait:false pass.
 } = createCollectLaneTimeoutFixture({ deterministicClock: false });
 
 afterEach(async () => {
