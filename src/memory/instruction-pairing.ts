@@ -36,7 +36,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { ORCHESTRATOR_NAME } from '../config/agent-names.js';
-import { createKnowledgeInjectorHook } from '../hooks/knowledge-injector.js';
+import {
+	createKnowledgeInjectorHook,
+	drainKnowledgeInjectionWrites,
+} from '../hooks/knowledge-injector.js';
 import {
 	appendKnowledge,
 	resolveSwarmKnowledgePath,
@@ -48,6 +51,7 @@ import type {
 } from '../hooks/knowledge-types.js';
 import { getPrimaryOwner, swarmState } from '../state.js';
 import { invalidateCachedArtifact } from '../utils/swarm-artifact-cache.js';
+import { withTimeoutSignal } from '../utils/timeout.js';
 
 export type InstructionPairingDirectivePriority =
 	| 'critical'
@@ -415,6 +419,18 @@ function releasePairingSessionIdentity(sessionId: string): void {
 	}
 }
 
+const PAIRING_DRAIN_TIMEOUT_MS = 2_000;
+
+/** The hook does not await its writes into `root`; wait before removing it. */
+async function drainPairingWrites(root: string): Promise<void> {
+	await withTimeoutSignal(
+		(signal) => drainKnowledgeInjectionWrites(root, signal),
+		PAIRING_DRAIN_TIMEOUT_MS,
+		new Error('instruction pairing: knowledge writes are still running'),
+		// A slow write must not replace the result of the run.
+	).catch(() => {});
+}
+
 async function runTaskPairing(
 	task: InstructionPairingTask,
 	injectCharBudget: number,
@@ -501,6 +517,7 @@ async function runTaskPairing(
 		// holder out) — see pairingIdentityHolds.
 		releasePairingSessionIdentity(sessionId);
 		sessionTempRoot.delete(sessionId);
+		await drainPairingWrites(root);
 		rmSync(root, { recursive: true, force: true });
 	}
 }
@@ -556,6 +573,7 @@ async function verifyCacheInvalidation(): Promise<{
 		// holder out) — see pairingIdentityHolds.
 		releasePairingSessionIdentity(sessionId);
 		sessionTempRoot.delete(sessionId);
+		await drainPairingWrites(root);
 		rmSync(root, { recursive: true, force: true });
 	}
 }

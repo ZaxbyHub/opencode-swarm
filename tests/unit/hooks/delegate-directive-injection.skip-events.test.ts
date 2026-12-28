@@ -26,6 +26,7 @@ import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 import { injectDelegateDirectivesBefore } from '../../../src/hooks/delegate-directive-injection.js';
 import type { KnowledgeEvent } from '../../../src/hooks/knowledge-events.js';
 import { readKnowledgeEvents } from '../../../src/hooks/knowledge-events.js';
+import { drainKnowledgeInjectionWrites } from '../../../src/hooks/knowledge-injector.js';
 import { createSafeTestDir } from '../../helpers/safe-test-dir.js';
 import {
 	makeConfig,
@@ -44,6 +45,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+	await drainKnowledgeInjectionWrites(dir);
 	const ki = await import('../../../src/hooks/knowledge-injector.js');
 	ki._internals.searchKnowledge = originalSearchKnowledge;
 	mock.restore();

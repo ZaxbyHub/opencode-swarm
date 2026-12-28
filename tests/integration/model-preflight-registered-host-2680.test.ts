@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import type { OpencodeClient } from '@opencode-ai/sdk';
 import type { PluginConfig } from '../../src/config';
+import { overrideIndexInternalsForTest } from '../../src/index';
 import {
 	invalidateProviderCatalogCache,
 	runModelPreflight,
@@ -103,14 +104,26 @@ async function dispatchTask(
 
 describe('issue #2680 — model preflight on a registered host', () => {
 	let directory: string;
+	let host: Awaited<ReturnType<typeof bootSwarmPluginHost>> | undefined;
+	let restoreIndex: () => void;
 
 	beforeEach(() => {
+		// The queued startup tasks (skill copy, git recovery) are not under test
+		// and nothing can cancel them: they would still use the project folder
+		// when afterEach removes it, which is EBUSY on Windows.
+		restoreIndex = overrideIndexInternalsForTest({
+			schedulePostResolutionTasks: () => {},
+		});
 		resetSwarmState();
 		invalidateProviderCatalogCache();
 		directory = createPluginHostProject('model-preflight-2680-');
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		// Waits for the bookkeeping that the dispatches started.
+		await host?.hooks.dispose();
+		host = undefined;
+		restoreIndex();
 		resetSwarmState();
 		invalidateProviderCatalogCache();
 		fs.rmSync(directory, { recursive: true, force: true });
@@ -118,7 +131,7 @@ describe('issue #2680 — model preflight on a registered host', () => {
 
 	test('[AC1] valid legacy and prefixed enabled roles resolve final models and dispatch on the registered host', async () => {
 		const { client } = catalogClient();
-		const host = await bootSwarmPluginHost(directory, MULTI_SWARM, client);
+		host = await bootSwarmPluginHost(directory, MULTI_SWARM, client);
 		const sessionID = 'preflight-ac1';
 
 		// Registry proof: the booted host registered BOTH naming forms.
@@ -173,11 +186,7 @@ describe('issue #2680 — model preflight on a registered host', () => {
 			},
 		};
 		const { client, listCalls } = catalogClient(true);
-		const host = await bootSwarmPluginHost(
-			directory,
-			ghostReadOnlyConfig,
-			client,
-		);
+		host = await bootSwarmPluginHost(directory, ghostReadOnlyConfig, client);
 		const sessionID = 'preflight-ac4';
 
 		// The preflight itself stays fail-open: no positive classes when the

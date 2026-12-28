@@ -12,19 +12,18 @@
  *   registered spelling `coder`, never `Coder`.
  *
  * The v2 apply surface is owner-token-keyed and resolves through the
- * MOST-RECENTLY-REGISTERED owner, so this suite registers its own capturing
- * surface and then drives the REAL plugin boundary (Task dispatch -> child
- * bind -> sticky quota session.error), exactly like the sibling #3331 suite.
+ * MOST-RECENTLY-REGISTERED owner, so this suite registers its own capturing surface
+ * and drives the REAL plugin boundary (Task dispatch -> child bind -> sticky quota
+ * session.error), exactly like the sibling #3331 suite.
  *
- * Route-registration rows (Component 2b): the route's swarmID now comes from
- * the shared guarded derivation — malformed doubled-separator names fail
- * closed to the default swarm (undefined), and case-carrying ids keep their
- * raw case.
+ * Route-registration rows (Component 2b): the route's swarmID now comes from the shared guarded derivation —
+ * malformed doubled-separator names fail closed to the default swarm (undefined), case-carrying ids keep raw case.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Plan } from '../../src/config/plan-schema';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import {
 	clearV2AgentTransformSurface,
 	registerV2AgentTransformSurface,
@@ -241,7 +240,8 @@ describe('index task-model routing — v2 apply gate + route swarm-id derivation
 		process.env.XDG_CONFIG_HOME = path.join(directory, 'xdg-home');
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(directory);
 		if (previousXdg === undefined) {
 			delete process.env.XDG_CONFIG_HOME;
 		} else {

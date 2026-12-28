@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import { _resetDelegationTelemetryPairingForTesting } from '../../src/index';
 import {
 	ensureAgentSession,
@@ -35,7 +36,8 @@ describe('Task delegation telemetry — regression: delegation_begin unreachable
 		events = [];
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(directory);
 		// resetTelemetryForTesting clears the listener registered in boot().
 		resetTelemetryForTesting();
 		resetSwarmState();

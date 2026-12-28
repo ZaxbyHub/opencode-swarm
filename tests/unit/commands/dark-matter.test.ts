@@ -67,7 +67,6 @@ mock.module('../../../src/hooks/knowledge-store.js', () => ({
 	getArchivedKnowledgeIds: mock(async () => new Set<string>()),
 	sweepStaleTodos: mock(async () => ({ swept: 0, remaining: 0 })),
 	sweepAgedEntries: mock(async () => ({ swept: 0, remaining: 0 })),
-	bumpKnowledgeConfidenceBatch: async () => {},
 	transactKnowledge: async () => false,
 	transactFile: async () => false,
 	readRetractionRecords: async () => [],

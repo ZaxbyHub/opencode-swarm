@@ -19,6 +19,7 @@ import { injectDelegateDirectivesBefore } from '../../../src/hooks/delegate-dire
 import {
 	buildDelegateDirectiveBlock,
 	DELEGATE_DIRECTIVE_BLOCK_TAG,
+	drainKnowledgeInjectionWrites,
 } from '../../../src/hooks/knowledge-injector.js';
 import type { RankedEntry } from '../../../src/hooks/knowledge-reader.js';
 import { safeRmRecursive } from '../../helpers/safe-test-dir.js';
@@ -28,8 +29,6 @@ import {
 	makeEntry,
 	makeInput,
 } from './delegate-directive-injection.fixtures.js';
-
-// Test suite
 
 describe('injectDelegateDirectivesBefore — FR-012 behavioral tests', () => {
 	let testDir: string;
@@ -46,6 +45,7 @@ describe('injectDelegateDirectivesBefore — FR-012 behavioral tests', () => {
 	});
 
 	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(testDir);
 		const ki = await import('../../../src/hooks/knowledge-injector.js');
 		ki._internals.searchKnowledge = originalSearchKnowledge;
 		ki._internals.recordKnowledgeEvent = originalRecordKnowledgeEvent;

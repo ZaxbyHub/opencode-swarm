@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { KnowledgeConfigSchema } from '../../../src/config/schema.js';
-import { createKnowledgeInjectorHook } from '../../../src/hooks/knowledge-injector.js';
+import {
+	createKnowledgeInjectorHook,
+	drainKnowledgeInjectionWrites,
+} from '../../../src/hooks/knowledge-injector.js';
 import {
 	invalidateKnowledgeStoreDirCache,
 	resolveLinkDir,
@@ -164,6 +167,7 @@ describe('knowledge injector linked-store regression', () => {
 				),
 			).toBe(false);
 		} finally {
+			await drainKnowledgeInjectionWrites(b.dir);
 			a.cleanup();
 			b.cleanup();
 		}

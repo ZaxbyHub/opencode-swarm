@@ -17,6 +17,7 @@ import {
 	readTaskEvidence,
 } from '../../../../src/gate-evidence';
 import { resetStandardWorktreeIsolationState } from '../../../../src/hooks/delegation-gate/worktree-isolation';
+import { drainKnowledgeInjectionWrites } from '../../../../src/hooks/knowledge-injector';
 import OpenCodeSwarm, {
 	overrideIndexInternalsForTest,
 } from '../../../../src/index';
@@ -69,7 +70,8 @@ beforeEach(async () => {
 	]);
 });
 
-afterEach(() => {
+afterEach(async () => {
+	await drainKnowledgeInjectionWrites(directory);
 	releaseCoderDispatchOwnership(directory, '1.1', 'coder:coder-call');
 	resetStandardWorktreeIsolationState();
 	restoreInit();

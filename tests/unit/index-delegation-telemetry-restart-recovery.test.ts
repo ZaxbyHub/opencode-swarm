@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import { _resetDelegationTelemetryPairingForTesting } from '../../src/index';
 import {
 	ensureAgentSession,
@@ -38,7 +39,8 @@ describe('delegation telemetry restart recovery', () => {
 		events = [];
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(directory);
 		resetTelemetryForTesting();
 		resetSwarmState();
 		_resetDelegationTelemetryPairingForTesting();

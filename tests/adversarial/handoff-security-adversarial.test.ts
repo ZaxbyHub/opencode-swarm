@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import type { PluginConfig } from '../../src/config';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import {
 	isGuidanceCarrier,
 	messageTextOf,
@@ -84,9 +85,10 @@ describe('SECURITY: Handoff Enhancer Adversarial Tests', () => {
 		return text.split(needle).length - 1;
 	}
 
-	afterEach(() => {
+	afterEach(async () => {
 		// Clean up
 		if (testDir && fs.existsSync(testDir)) {
+			await drainKnowledgeInjectionWrites(testDir);
 			try {
 				safeRmRecursive(testDir);
 			} catch {

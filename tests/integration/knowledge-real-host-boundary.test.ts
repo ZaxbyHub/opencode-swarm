@@ -29,6 +29,7 @@ import {
 	readKnowledgeEvents,
 	recomputeCounters,
 } from '../../src/hooks/knowledge-events';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import { resetSwarmState, swarmState } from '../../src/state';
 import { knowledge_receipt } from '../../src/tools/knowledge-receipt';
 import { createIsolatedTestEnv } from '../helpers/isolated-test-env';
@@ -75,7 +76,8 @@ describe('issue #1849 — real-host boundary end-to-end through src/index.ts', (
 		dir = createKnowledgeProject();
 		plugin = await bootKnowledgeHost(dir);
 	});
-	afterEach(() => {
+	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(dir);
 		resetSwarmState();
 		// Best-effort cleanup; Windows EBUSY is common here because the plugin
 		// spins background timers that briefly hold the temp dir. Never fail the

@@ -21,6 +21,7 @@ import {
 	appendKnowledgeEvent,
 	readKnowledgeEvents,
 } from '../../src/hooks/knowledge-events';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import { resetSwarmState } from '../../src/state';
 import { knowledge_receipt } from '../../src/tools/knowledge-receipt';
 import { createIsolatedTestEnv } from '../helpers/isolated-test-env';
@@ -76,7 +77,8 @@ describe('issue #1849 — real-host receipt evidence through src/index.ts', () =
 		dir = createKnowledgeProject();
 		plugin = await bootKnowledgeHost(dir);
 	});
-	afterEach(() => {
+	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(dir);
 		try {
 			resetSwarmState();
 			// Best-effort cleanup; Windows EBUSY is common here because the plugin

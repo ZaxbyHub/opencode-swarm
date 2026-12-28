@@ -9,6 +9,7 @@ import {
 } from '../../src/background/pending-delegations.js';
 import { transitionTaskWorkflowEvidence } from '../../src/gate-evidence.js';
 import { getPendingCoderScope } from '../../src/hooks/delegation-gate.js';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import {
 	_test_exports,
 	activatePrWorkflow,
@@ -77,7 +78,8 @@ describe('PR workflow gate has authoritative real-host Task precedence', () => {
 		];
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(directory);
 		_test_exports.resetTrackedStateCache();
 		_test_exports.resolveCurrentGitHead = originalResolveCurrentGitHead;
 		_test_exports.resolveCurrentGitHeadAsync =

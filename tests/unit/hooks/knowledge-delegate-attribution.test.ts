@@ -17,6 +17,7 @@ import * as path from 'node:path';
 import { KnowledgeConfigSchema } from '../../../src/config/schema';
 import {
 	_internals,
+	drainKnowledgeInjectionWrites,
 	injectForDelegate,
 } from '../../../src/hooks/knowledge-injector';
 import type { RankedEntry } from '../../../src/hooks/knowledge-reader';
@@ -69,7 +70,8 @@ beforeEach(() => {
 	originalConfirmEntriesPhase = _internals.confirmEntriesPhase;
 });
 
-afterEach(() => {
+afterEach(async () => {
+	await drainKnowledgeInjectionWrites(tempDir);
 	_internals.searchKnowledge = originalSearch;
 	_internals.recordKnowledgeEvent = originalRecordEvent;
 	_internals.recordKnowledgeShown = originalRecordShown;

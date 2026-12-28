@@ -31,6 +31,7 @@ import type { KnowledgeEventInput } from '../../../src/hooks/knowledge-events';
 import {
 	_internals,
 	createKnowledgeInjectorHook,
+	drainKnowledgeInjectionWrites,
 } from '../../../src/hooks/knowledge-injector';
 import type { MessageWithParts } from '../../../src/hooks/knowledge-types';
 import { setLiveContextWindow, swarmState } from '../../../src/state';
@@ -67,7 +68,9 @@ beforeEach(() => {
 	restoreReceiptAuthority = installKnowledgeReceiptAuthorityStub(_internals);
 });
 
-afterEach(() => {
+afterEach(async () => {
+	// The hook does not await its bookkeeping writes; they use this folder.
+	await drainKnowledgeInjectionWrites(tempDir);
 	restoreReceiptAuthority();
 	_internals.recordKnowledgeEvent = originalRecordEvent;
 	_internals.searchKnowledge = originalSearch;

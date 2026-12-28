@@ -12,14 +12,13 @@ export function makeTempDir(prefix: string): string {
 	return realpathSync(mkdtempSync(path.join(os.tmpdir(), prefix)));
 }
 
-/** Write a raw gate-state record with a specific revision and optional depth tier. */
-export async function writeStateWithRevision(
-	directory: string,
+/** Build a gate-state record with a specific revision and optional depth tier. */
+export function buildStateWithRevision(
 	sessionID: string,
 	revision: number,
 	tier?: PrReviewDepthTier,
-): Promise<void> {
-	const state: PrWorkflowGateState = {
+): PrWorkflowGateState {
+	return {
 		schemaVersion: 1,
 		revision,
 		sessionID,
@@ -28,7 +27,19 @@ export async function writeStateWithRevision(
 		updatedAt: '2026-07-19T00:00:00.000Z',
 		...(tier !== undefined && { prReviewDepthTier: tier }),
 	};
-	await writeAuthoritativePrWorkflowState(directory, state);
+}
+
+/** Write a raw gate-state record with a specific revision and optional depth tier. */
+export async function writeStateWithRevision(
+	directory: string,
+	sessionID: string,
+	revision: number,
+	tier?: PrReviewDepthTier,
+): Promise<void> {
+	await writeAuthoritativePrWorkflowState(
+		directory,
+		buildStateWithRevision(sessionID, revision, tier),
+	);
 }
 
 /** Write a raw gate-state record, omitting `prReviewDepthTier` entirely

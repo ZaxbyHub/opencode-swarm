@@ -7,8 +7,8 @@
 # surfaced when some OTHER job in the same run failed. That is true of the unit
 # shards' annotations as much as the coverage job's.
 # Downloads every flake-annotations artifact uploaded by
-# ci.yml (the per-shard unit annotations AND the coverage job's annotations),
-# concatenates them, and runs scripts/ci/detect-and-quarantine-flakes.sh to
+# ci.yml (the per-cell unit annotations, the integration job's retry-passes and
+# the coverage shards' annotations), concatenates them without repeated lines, and runs scripts/ci/detect-and-quarantine-flakes.sh to
 # produce quarantine suggestions + a best-effort tracking issue.
 #
 # This workflow is ADVISORY ONLY: it never fails a run (the detection script
@@ -66,7 +66,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p detection-out
-          cat annotations/flake-annotations-*.txt 2>/dev/null > detection-out/flake-annotations.txt || true
+          awk '!seen[$0]++' annotations/flake-annotations-*.txt > detection-out/flake-annotations.txt 2>/dev/null || true
           echo "Combined annotation line count: $(wc -l < detection-out/flake-annotations.txt | tr -d ' ')"
           if [ ! -s detection-out/flake-annotations.txt ]; then
             echo "No flake annotations found (ci.yml may have failed for a non-test reason)."
