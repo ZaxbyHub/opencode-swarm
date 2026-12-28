@@ -123,3 +123,23 @@ test('a folder that vanishes or cannot be read does not replace the error', () =
 	};
 	expect(survivors()).toBe('(entries left: 0, 1 unreadable; )');
 });
+
+/** A read that returns something other than what `readDir` declares. */
+function readReturns(value: unknown): void {
+	_internals.readDir = () => value as fs.Dirent[];
+}
+
+test('a read that returns no list does not replace the error', () => {
+	readReturns(undefined);
+	expect(survivors()).toBe('(entries left: 0, 1 unreadable; )');
+});
+
+test('lists plain strings returned by a stubbed read', () => {
+	readReturns(['a', 'b']);
+	expect(survivors()).toBe('(entries left: 2; a, b)');
+});
+
+test('an entry that cannot be inspected does not replace the error', () => {
+	readReturns([null]);
+	expect(survivors()).toBe('(entries left: unknown)');
+});
