@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { fileTempRoot } from '../../../tests/helpers/file-temp-root';
 import { EscalationTracker, resolveLadderKey } from '../escalation';
 import { _internals, createPrmHook } from '../index';
 import type { PatternMatch, PrmConfig, TrajectoryEntry } from '../types';
@@ -9,6 +10,8 @@ import {
 	createMockPatternMatch,
 	createMockSession,
 } from './helpers/fixtures';
+
+const TMP_ROOT = fileTempRoot('drive-root-');
 
 // Original function references saved once at module load for save/restore
 const originalGetAgentSession = _internals.getAgentSession;
@@ -91,7 +94,7 @@ function setupHappyPathMocks(
 
 describe('createPrmHook', () => {
 	const sessionId = 'test-session-123';
-	const directory = '/test/project';
+	const directory = `${TMP_ROOT}/project`;
 
 	beforeEach(() => {
 		// Restore all originals before each test
@@ -127,7 +130,6 @@ describe('createPrmHook', () => {
 		test('returns early when config.enabled is false', async () => {
 			const config = createMockConfig({ enabled: false });
 			_internals.getAgentSession = () => createMockSession(sessionId);
-
 			// Track calls
 			let readTrajectoryCalled = false;
 			_internals.readTrajectoryWithCoverage = async () => {
@@ -143,7 +145,6 @@ describe('createPrmHook', () => {
 			const { toolAfter } = createPrmHook(config, directory);
 
 			await toolAfter({ sessionID: sessionId });
-
 			// Should NOT call trajectory or detection
 			expect(readTrajectoryCalled).toBe(false);
 			expect(detectPatternsCalled).toBe(false);
@@ -225,7 +226,6 @@ describe('createPrmHook', () => {
 			const { toolAfter } = createPrmHook(config, directory);
 
 			await toolAfter({ sessionID: sessionId });
-
 			// No escalation tracker should be created when no matches
 			expect(session.prmEscalationTracker).toBeUndefined();
 		});

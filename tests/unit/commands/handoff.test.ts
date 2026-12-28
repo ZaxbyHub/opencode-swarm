@@ -7,6 +7,7 @@ import {
 	formatSessionScopedHandoffMarkdown,
 	handleHandoffCommand,
 } from '../../../src/commands/handoff';
+import { unwritablePath } from '../../helpers/file-temp-root';
 
 describe('handleHandoffCommand', () => {
 	let tempDir: string;
@@ -123,20 +124,13 @@ describe('handleHandoffCommand', () => {
 		expect(result).toContain('Copy and paste the block below');
 	});
 
-	test('handles write failures gracefully with non-existent directory', async () => {
-		// Try to write to an unwritable location - use path that won't allow creating .swarm
-		// The function should either throw or fail gracefully
-		const nonExistentPath = '/this/path/does/not/exist/at/all';
+	test('returns the brief for manual copy when the write fails', async () => {
+		const result = await handleHandoffCommand(
+			unwritablePath('handoff-blocked-'),
+			[],
+		);
 
-		// Call function and check behavior - either throws or returns with error handling
-		try {
-			const result = await handleHandoffCommand(nonExistentPath, []);
-			// If it doesn't throw, it should handle gracefully and still return markdown
-			expect(result).toContain('## Handoff Brief Written');
-		} catch (error) {
-			// Error is expected for non-existent directory
-			expect(error).toBeDefined();
-		}
+		expect(result).toContain('## Handoff Generated (file write failed)');
 	});
 
 	test('verifies atomic write - no partial files left behind', async () => {

@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { rmSync } from 'node:fs';
 import path from 'node:path';
+import { cliChildEnv } from '../../helpers/cli-child-env';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const CLI_PATH = path.join(import.meta.dir, '../../../src/cli/index.ts');
@@ -51,6 +52,7 @@ describe('MCP production CLI stdio boundary (#2500)', () => {
 			[process.execPath, 'run', CLI_PATH, 'mcp', 'serve', '--dir', root],
 			{
 				cwd: path.resolve(import.meta.dir, '../../..'),
+				env: cliChildEnv(),
 				stdin: 'pipe',
 				stdout: 'pipe',
 				stderr: 'pipe',

@@ -4,6 +4,7 @@
  */
 
 import { beforeEach, describe, expect, test } from 'bun:test';
+import { fileTempRoot } from '../../helpers/file-temp-root';
 import {
 	createCuratorBeforeEach,
 	createCuratorMocks,
@@ -11,10 +12,10 @@ import {
 	setupMockModules,
 } from './curator-test-fixtures.js';
 
+const TMP_PROJECT = fileTempRoot('knowledge-');
 // Create fresh mocks for this test file
 const mocks = createCuratorMocks();
 setupMockModules(mocks);
-
 // Destructure mocks for direct test access
 const {
 	mockAppendRejectedLesson,
@@ -36,7 +37,6 @@ const {
 	mockNormalize,
 	mockUpdateRetrievalOutcome,
 } = mocks;
-
 // Import the SUT and the transactKnowledge (the mock provided by the knowledge-store mock.module)
 // using dynamic import so that the mocks are active before the modules under test are loaded.
 const { createKnowledgeCuratorHook } = await import(
@@ -70,12 +70,12 @@ describe('knowledge-curator - evidence file curation', () => {
 			});
 			mockReadSwarmFileAsync.mockResolvedValueOnce(evidenceContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// Input: write to evidence file
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/evidence/retro-3/evidence.json',
+				path: `${TMP_PROJECT}/.swarm/evidence/retro-3/evidence.json`,
 				sessionID: 'sess1',
 			};
 			await hook(input, {});
@@ -102,13 +102,13 @@ describe('knowledge-curator - evidence file curation', () => {
 			});
 			mockReadSwarmFileAsync.mockResolvedValueOnce(evidenceContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			await hook(
 				{
 					tool: 'write',
 					args: {
-						filePath: '/project/.swarm/evidence/retro-3/evidence.json',
+						filePath: `${TMP_PROJECT}/.swarm/evidence/retro-3/evidence.json`,
 					},
 					sessionID: 'sess-opencode-evidence',
 				},
@@ -116,7 +116,7 @@ describe('knowledge-curator - evidence file curation', () => {
 			);
 
 			expect(mockReadSwarmFileAsync).toHaveBeenCalledWith(
-				'/project',
+				TMP_PROJECT,
 				'evidence/retro-3/evidence.json',
 			);
 			expect(mockTransactKnowledge).toHaveBeenCalledTimes(1);
@@ -130,7 +130,7 @@ describe('knowledge-curator - evidence file curation', () => {
 			});
 			mockReadSwarmFileAsync.mockResolvedValueOnce(evidenceContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			await hook(
 				{
@@ -145,7 +145,7 @@ describe('knowledge-curator - evidence file curation', () => {
 			);
 
 			expect(mockReadSwarmFileAsync).toHaveBeenCalledWith(
-				'/project',
+				TMP_PROJECT,
 				'evidence/retro-3/evidence.json',
 			);
 			expect(mockTransactKnowledge).toHaveBeenCalledTimes(1);
@@ -162,12 +162,12 @@ Phase: 1
 `;
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// Input: write to plan.md (not an evidence file)
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess2',
 			};
 			await hook(input, {});
@@ -189,11 +189,11 @@ Phase: 1
 
 			// Verify it was plan.md path, not evidence path handling
 			expect(mockReadSwarmFileAsync).toHaveBeenCalledWith(
-				'/project',
+				TMP_PROJECT,
 				'plan.md',
 			);
 			expect(mockReadSwarmFileAsync).not.toHaveBeenCalledWith(
-				'/project',
+				TMP_PROJECT,
 				expect.stringContaining('evidence/'),
 			);
 		});
@@ -209,11 +209,11 @@ Phase: 1
 			});
 			mockReadSwarmFileAsync.mockResolvedValueOnce(evidenceContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/evidence/retro-2/evidence.json',
+				path: `${TMP_PROJECT}/.swarm/evidence/retro-2/evidence.json`,
 				sessionID: 'sess3',
 			};
 			await hook(input, {});
@@ -246,11 +246,11 @@ Phase: 1
 			});
 			mockReadSwarmFileAsync.mockResolvedValueOnce(evidenceContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/evidence/retro-1/evidence.json',
+				path: `${TMP_PROJECT}/.swarm/evidence/retro-1/evidence.json`,
 				sessionID: 'sess4',
 			};
 			await hook(input, {});
@@ -280,11 +280,11 @@ Phase: 1
 			});
 			mockReadSwarmFileAsync.mockResolvedValueOnce(evidenceContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/evidence/retro-1/evidence.json',
+				path: `${TMP_PROJECT}/.swarm/evidence/retro-1/evidence.json`,
 				sessionID: 'sess5',
 			};
 			await hook(input, {});
@@ -305,10 +305,10 @@ Phase: 1
 			});
 			mockReadSwarmFileAsync.mockResolvedValue(evidenceContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/evidence/retro-1/evidence.json',
+				path: `${TMP_PROJECT}/.swarm/evidence/retro-1/evidence.json`,
 				sessionID: 'sess-idempotent',
 			};
 
@@ -329,7 +329,7 @@ Phase: 1
 			});
 			mockReadSwarmFileAsync.mockResolvedValue(evidenceContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			await hook(
 				{
@@ -374,10 +374,10 @@ Phase: 1
 				.mockResolvedValueOnce(evidenceContent1)
 				.mockResolvedValueOnce(evidenceContent2);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/evidence/retro-1/evidence.json',
+				path: `${TMP_PROJECT}/.swarm/evidence/retro-1/evidence.json`,
 				sessionID: 'sess-change',
 			};
 
@@ -400,7 +400,7 @@ Phase: 1
 			});
 			mockReadSwarmFileAsync.mockResolvedValue(evidenceContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// First call with absolute path
 			await hook(
@@ -436,11 +436,11 @@ Phase: 1
 			// Setup: readSwarmFileAsync returns null (file not found)
 			mockReadSwarmFileAsync.mockResolvedValue(null);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/evidence/retro-1/evidence.json',
+				path: `${TMP_PROJECT}/.swarm/evidence/retro-1/evidence.json`,
 				sessionID: 'sess-missing',
 			};
 
@@ -455,11 +455,11 @@ Phase: 1
 			// Setup: readSwarmFileAsync returns invalid JSON
 			mockReadSwarmFileAsync.mockResolvedValue('{ invalid json }');
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/evidence/retro-1/evidence.json',
+				path: `${TMP_PROJECT}/.swarm/evidence/retro-1/evidence.json`,
 				sessionID: 'sess-bad-json',
 			};
 
@@ -479,11 +479,11 @@ Phase: 1
 			});
 			mockReadSwarmFileAsync.mockResolvedValue(evidenceContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/evidence/retro-1/evidence.json',
+				path: `${TMP_PROJECT}/.swarm/evidence/retro-1/evidence.json`,
 				sessionID: 'sess-no-lessons',
 			};
 
@@ -503,11 +503,11 @@ Phase: 1
 			});
 			mockReadSwarmFileAsync.mockResolvedValue(evidenceContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/evidence/retro-1/evidence.json',
+				path: `${TMP_PROJECT}/.swarm/evidence/retro-1/evidence.json`,
 				sessionID: 'sess-empty-entries',
 			};
 
@@ -529,11 +529,11 @@ Phase: 1
 			});
 			mockReadSwarmFileAsync.mockResolvedValueOnce(evidenceContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/evidence/retro-5/evidence.json',
+				path: `${TMP_PROJECT}/.swarm/evidence/retro-5/evidence.json`,
 				sessionID: 'sess-metadata',
 			};
 			await hook(input, {});
@@ -571,11 +571,11 @@ Phase: 1
 			});
 			mockReadSwarmFileAsync.mockResolvedValueOnce(evidenceContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/evidence/retro-2/evidence.json',
+				path: `${TMP_PROJECT}/.swarm/evidence/retro-2/evidence.json`,
 				sessionID: 'sess-no-project',
 			};
 			await hook(input, {});
@@ -605,11 +605,11 @@ Phase: 1
 			});
 			mockReadSwarmFileAsync.mockResolvedValueOnce(evidenceContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/evidence/retro-1/evidence.json',
+				path: `${TMP_PROJECT}/.swarm/evidence/retro-1/evidence.json`,
 				sessionID: 'sess-no-phase',
 			};
 			await hook(input, {});
@@ -648,12 +648,12 @@ Phase: 1
 			});
 			mockReadSwarmFileAsync.mockResolvedValueOnce(evidenceContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// Input: no sessionID provided
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/evidence/retro-1/evidence.json',
+				path: `${TMP_PROJECT}/.swarm/evidence/retro-1/evidence.json`,
 			};
 			await hook(input, {});
 
@@ -670,12 +670,12 @@ Phase: 1
 			});
 			mockReadSwarmFileAsync.mockResolvedValue(evidenceContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// First call with sessionID 'session-1'
 			const input1 = {
 				toolName: 'write',
-				path: '/project/.swarm/evidence/retro-1/evidence.json',
+				path: `${TMP_PROJECT}/.swarm/evidence/retro-1/evidence.json`,
 				sessionID: 'session-1',
 			};
 			await hook(input1, {});
@@ -683,7 +683,7 @@ Phase: 1
 			// Second call with a different session ID still targets the same entry.
 			const input2 = {
 				toolName: 'write',
-				path: '/project/.swarm/evidence/retro-1/evidence.json',
+				path: `${TMP_PROJECT}/.swarm/evidence/retro-1/evidence.json`,
 				sessionID: 'session-2',
 			};
 			await hook(input2, {});
@@ -703,7 +703,7 @@ Phase: 1
 			});
 			mockReadSwarmFileAsync.mockResolvedValueOnce(evidenceContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// Input: Windows-style path with backslashes
 			const input = {
@@ -715,7 +715,7 @@ Phase: 1
 
 			// Expected: path normalized and file read correctly
 			expect(mockReadSwarmFileAsync).toHaveBeenCalledWith(
-				'/project',
+				TMP_PROJECT,
 				'evidence/retro-1/evidence.json',
 			);
 			expect(mockTransactKnowledge).toHaveBeenCalledTimes(1);
@@ -737,12 +737,12 @@ Phase: 1
 				.mockResolvedValueOnce(evidenceContent)
 				.mockResolvedValueOnce(patchedEvidenceContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// Test 'edit' operation
 			const editInput = {
 				toolName: 'edit',
-				path: '/project/.swarm/evidence/retro-1/evidence.json',
+				path: `${TMP_PROJECT}/.swarm/evidence/retro-1/evidence.json`,
 				sessionID: 'sess-edit',
 			};
 			await hook(editInput, {});
@@ -750,7 +750,7 @@ Phase: 1
 			// Test 'apply_patch' operation
 			const patchInput = {
 				toolName: 'apply_patch',
-				file: '/project/.swarm/evidence/retro-1/evidence.json',
+				file: `${TMP_PROJECT}/.swarm/evidence/retro-1/evidence.json`,
 				sessionID: 'sess-patch',
 			};
 			await hook(patchInput, {});

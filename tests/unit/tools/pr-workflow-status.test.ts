@@ -7,6 +7,7 @@ import {
 	_internals,
 	pr_workflow_status,
 } from '../../../src/tools/pr-workflow-status';
+import { disableSkillContractCopy } from '../../helpers/skill-contract-copy.js';
 import {
 	HEAD_SHA,
 	SESSION_ID,
@@ -71,6 +72,8 @@ function installDefaultGitStub(): void {
 		return null;
 	};
 }
+
+disableSkillContractCopy();
 
 beforeEach(() => {
 	setupPrWorkflowGateFixtures();

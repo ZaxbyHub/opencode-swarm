@@ -19,6 +19,9 @@ import {
 	savePlan,
 	updateTaskStatus,
 } from '../../src/plan/manager';
+import { unwritablePath } from '../helpers/file-temp-root';
+
+const BLOCKED = unwritablePath('plan-manager-blocked-');
 
 // ============================================================================
 // Test Helpers
@@ -718,15 +721,9 @@ describe('ADVERSARIAL: Failure injection around auto-heal', () => {
 	test('savePlan handles invalid paths gracefully', async () => {
 		const plan = createTestPlan();
 
-		// Try saving to an invalid path - behavior varies by platform
-		try {
-			const result = await savePlan('/nonexistent/path', plan);
-			// On Windows, this might succeed (drive root)
-			expect(result === undefined || result !== undefined).toBe(true);
-		} catch (error) {
-			// On Unix, should throw
-			expect(error).toBeDefined();
-		}
+		await expect(savePlan(BLOCKED, plan)).rejects.toThrow(
+			'Cannot verify project root',
+		);
 	});
 
 	test('updateTaskStatus handles missing task gracefully', async () => {

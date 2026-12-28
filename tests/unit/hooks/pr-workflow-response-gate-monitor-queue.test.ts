@@ -13,12 +13,14 @@ import {
 	_internals as responseGateInternals,
 } from '../../../src/hooks/pr-workflow-response-gate.js';
 import { writeAuthoritativePrWorkflowState } from '../../helpers/pr-workflow-state-authority.js';
+import { disableSkillContractCopy } from '../../helpers/skill-contract-copy.js';
 
 let directory = '';
 const originalClaim = responseGateInternals.claimPrFeedbackMonitorEvents;
 const originalReadQueue = responseGateInternals.readPrFeedbackMonitorQueue;
 const originalReadGateState = responseGateInternals.readPrWorkflowGateState;
 
+disableSkillContractCopy();
 beforeEach(() => {
 	directory = realpathSync(
 		mkdtempSync(path.join(os.tmpdir(), 'pr-response-monitor-')),

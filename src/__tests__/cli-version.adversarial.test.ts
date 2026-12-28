@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'bun:test';
 import { spawn } from 'node:child_process';
 import * as path from 'node:path';
+import { cliChildEnv } from '../../tests/helpers/cli-child-env';
 
 describe('ADVERSARIAL: --version flag attack vectors', () => {
 	async function runCli(args: string[]): Promise<{
@@ -17,6 +18,7 @@ describe('ADVERSARIAL: --version flag attack vectors', () => {
 				'bun',
 				[path.join(import.meta.dir, '../cli/index.ts'), ...args],
 				{
+					env: cliChildEnv(),
 					stdio: ['ignore', 'pipe', 'pipe'],
 					timeout: 5000,
 				},

@@ -10,6 +10,7 @@ import {
 } from '../../../src/config/constants';
 import { loadPluginConfig } from '../../../src/config/loader';
 import { CONFIG_SCHEMA_REF } from '../../../src/config/project-init';
+import { cliChildEnv } from '../../helpers/cli-child-env';
 
 const CLI_PATH = join(import.meta.dir, '../../../src/cli/index.ts');
 
@@ -26,7 +27,7 @@ async function runCLI(
 	cwd?: string,
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
 	const proc = Bun.spawn([process.execPath, 'run', CLI_PATH, ...args], {
-		env: { ...process.env, ...env },
+		env: cliChildEnv(env),
 		cwd: cwd,
 		stdout: 'pipe',
 		stderr: 'pipe',

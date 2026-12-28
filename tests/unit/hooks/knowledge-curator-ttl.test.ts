@@ -12,6 +12,7 @@ import {
 	spyOn,
 	test,
 } from 'bun:test';
+import { fileTempRoot } from '../../helpers/file-temp-root';
 import {
 	createCuratorBeforeEach,
 	createCuratorMocks,
@@ -20,10 +21,10 @@ import {
 	setupMockModules,
 } from './curator-test-fixtures.js';
 
+const TMP_PROJECT = fileTempRoot('knowledge-');
 // Create fresh mocks for this test file
 const mocks = createCuratorMocks();
 setupMockModules(mocks);
-
 // Destructure mocks for direct test access
 const {
 	mockAppendRejectedLesson,
@@ -45,7 +46,6 @@ const {
 	mockNormalize,
 	mockUpdateRetrievalOutcome,
 } = mocks;
-
 // Import the SUT and the transactKnowledge (the mock provided by the knowledge-store mock.module)
 // using dynamic import so that the mocks are active before the modules under test are loaded.
 const { createKnowledgeCuratorHook, curateAndStoreSwarm } = await import(
@@ -96,10 +96,10 @@ describe('knowledge-curator TTL eviction (seenRetroSections)', () => {
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
 			// Act: First call to hook adds entry to seenRetroSections
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-fresh',
 			};
 			await hook(input, {});
@@ -133,10 +133,10 @@ describe('knowledge-curator TTL eviction (seenRetroSections)', () => {
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
 			// Act: First call to hook adds entry to seenRetroSections
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-stale',
 			};
 			await hook(input, {});
@@ -169,10 +169,10 @@ describe('knowledge-curator TTL eviction (seenRetroSections)', () => {
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
 			// Act: First call to hook adds entry
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-recurate',
 			};
 			await hook(input, {});
@@ -217,14 +217,14 @@ describe('knowledge-curator TTL eviction (seenRetroSections)', () => {
 	describe('Multiple entries, selective eviction', () => {
 		test('Mix of fresh and stale entries — only stale ones removed', async () => {
 			// Create hook
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// Add first session entry (will become stale)
 			const planContent1 = makePlanContent(['Session 1 lesson']);
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent1);
 			const input1 = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-1',
 			};
 			await hook(input1, {});
@@ -237,7 +237,7 @@ describe('knowledge-curator TTL eviction (seenRetroSections)', () => {
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent2);
 			const input2 = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-2',
 			};
 			await hook(input2, {});
@@ -272,7 +272,7 @@ describe('knowledge-curator TTL eviction (seenRetroSections)', () => {
 		});
 
 		test('Multiple sessions with different ages — correct eviction per session', async () => {
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const planContent = makePlanContent(['Test lesson']);
 
 			// Add three sessions at different times
@@ -281,7 +281,7 @@ describe('knowledge-curator TTL eviction (seenRetroSections)', () => {
 			await hook(
 				{
 					toolName: 'write',
-					path: '/project/.swarm/plan.md',
+					path: `${TMP_PROJECT}/.swarm/plan.md`,
 					sessionID: 'sess-a',
 				},
 				{},
@@ -293,7 +293,7 @@ describe('knowledge-curator TTL eviction (seenRetroSections)', () => {
 			await hook(
 				{
 					toolName: 'write',
-					path: '/project/.swarm/plan.md',
+					path: `${TMP_PROJECT}/.swarm/plan.md`,
 					sessionID: 'sess-b',
 				},
 				{},
@@ -305,7 +305,7 @@ describe('knowledge-curator TTL eviction (seenRetroSections)', () => {
 			await hook(
 				{
 					toolName: 'write',
-					path: '/project/.swarm/plan.md',
+					path: `${TMP_PROJECT}/.swarm/plan.md`,
 					sessionID: 'sess-c',
 				},
 				{},
@@ -328,7 +328,7 @@ describe('knowledge-curator TTL eviction (seenRetroSections)', () => {
 			await hook(
 				{
 					toolName: 'write',
-					path: '/project/.swarm/plan.md',
+					path: `${TMP_PROJECT}/.swarm/plan.md`,
 					sessionID: 'sess-a',
 				},
 				{},
@@ -344,7 +344,7 @@ describe('knowledge-curator TTL eviction (seenRetroSections)', () => {
 			await hook(
 				{
 					toolName: 'write',
-					path: '/project/.swarm/plan.md',
+					path: `${TMP_PROJECT}/.swarm/plan.md`,
 					sessionID: 'sess-b',
 				},
 				{},
@@ -360,7 +360,7 @@ describe('knowledge-curator TTL eviction (seenRetroSections)', () => {
 			await hook(
 				{
 					toolName: 'write',
-					path: '/project/.swarm/plan.md',
+					path: `${TMP_PROJECT}/.swarm/plan.md`,
 					sessionID: 'sess-c',
 				},
 				{},
@@ -372,10 +372,10 @@ describe('knowledge-curator TTL eviction (seenRetroSections)', () => {
 	describe('Empty Map', () => {
 		test('Prune on empty Map does not throw', async () => {
 			// Create hook - no prior calls, so seenRetroSections is empty
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-empty',
 			};
 
@@ -392,7 +392,7 @@ describe('knowledge-curator TTL eviction (seenRetroSections)', () => {
 		});
 
 		test('Prune on empty Map multiple times is safe', async () => {
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const planContent = makePlanContent(['Test lesson']);
 
 			// Call hook multiple times with different session IDs
@@ -403,7 +403,7 @@ describe('knowledge-curator TTL eviction (seenRetroSections)', () => {
 
 				const input = {
 					toolName: 'write',
-					path: '/project/.swarm/plan.md',
+					path: `${TMP_PROJECT}/.swarm/plan.md`,
 					sessionID: `sess-multi-${i}`,
 				};
 
@@ -430,7 +430,7 @@ describe('knowledge-curator TTL eviction (seenRetroSections)', () => {
 			};
 
 			// Create hook
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// Act: First call to hook adds evidence entry
 			mockReadSwarmFileAsync.mockResolvedValueOnce(
@@ -438,7 +438,7 @@ describe('knowledge-curator TTL eviction (seenRetroSections)', () => {
 			);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/evidence/retro-123/evidence.json',
+				path: `${TMP_PROJECT}/.swarm/evidence/retro-123/evidence.json`,
 				sessionID: 'sess-evidence',
 			};
 			await hook(input, {});
@@ -489,10 +489,10 @@ describe('knowledge-curator TTL eviction (seenRetroSections)', () => {
 			const planContent = makePlanContent(['Boundary lesson']);
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-boundary',
 			};
 			await hook(input, {});
@@ -524,10 +524,10 @@ describe('knowledge-curator TTL eviction (seenRetroSections)', () => {
 			const planContent = makePlanContent(['Near-boundary lesson']);
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-near-boundary',
 			};
 			await hook(input, {});

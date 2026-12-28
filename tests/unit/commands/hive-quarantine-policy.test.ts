@@ -22,6 +22,9 @@ import {
 import type { GuardrailsConfig } from '../../../src/config/schema';
 import { createGuardrailsHooks } from '../../../src/hooks/guardrails';
 import { resetSwarmState, startAgentSession } from '../../../src/state';
+import { fileTempRoot } from '../../helpers/file-temp-root';
+
+const TEST_DIR = fileTempRoot('hive-quarantine-');
 
 const KEY = 'knowledge hive-quarantine';
 
@@ -46,7 +49,7 @@ function defaultConfig(): GuardrailsConfig {
 }
 
 async function expectShellBlocked(command: string): Promise<void> {
-	const hooks = createGuardrailsHooks('/tmp', undefined, defaultConfig());
+	const hooks = createGuardrailsHooks(TEST_DIR, undefined, defaultConfig());
 	await expect(
 		hooks.toolBefore(
 			{ tool: 'bash', sessionID: 'hq-session', callID: 'call-1' },
@@ -187,7 +190,7 @@ describe('knowledge hive-quarantine policy (issue #2033)', () => {
 	});
 
 	test('shell-bypass guardrail does not false-block legitimate variable and path commands', async () => {
-		const hooks = createGuardrailsHooks('/tmp', undefined, defaultConfig());
+		const hooks = createGuardrailsHooks(TEST_DIR, undefined, defaultConfig());
 		for (const command of [
 			'bunx opencode-swarm run status',
 			'CMD=status && bunx opencode-swarm run $CMD',
@@ -218,7 +221,7 @@ describe('knowledge hive-quarantine policy (issue #2033)', () => {
 		);
 		// Command substitution is unresolvable — the guard fails closed with the
 		// literal-subcommand demand rather than the human-only message.
-		const hooks = createGuardrailsHooks('/tmp', undefined, defaultConfig());
+		const hooks = createGuardrailsHooks(TEST_DIR, undefined, defaultConfig());
 		await expect(
 			hooks.toolBefore(
 				{ tool: 'bash', sessionID: 'hq-session', callID: 'c1' },
@@ -246,7 +249,7 @@ describe('knowledge hive-quarantine policy (issue #2033)', () => {
 	});
 
 	test('guardrail still allows legitimate quoted assignments and resolved allowed commands', async () => {
-		const hooks = createGuardrailsHooks('/tmp', undefined, defaultConfig());
+		const hooks = createGuardrailsHooks(TEST_DIR, undefined, defaultConfig());
 		for (const command of [
 			'FOO="a b" ./scripts/build.sh --fast',
 			"CMD='knowledge list' && bunx opencode-swarm run $CMD",
