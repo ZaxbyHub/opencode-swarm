@@ -5,12 +5,10 @@
  * - readMergedKnowledge basic merge (deduplication logic)
  * - readMergedKnowledge ranking (composite scoring)
  * - updateRetrievalOutcome (outcome tracking)
- */
-
-/**
+ *
  * MOCK ISOLATION NOTE: This file uses `mock.module('../../../src/hooks/knowledge-store.js')
- * which affects the module cache for the entire test process. `afterEach(mock.restore())`
- * is used at the top level to clean up after each test. When running this file
+ * which affects the module cache for the entire test process.
+ * `afterEach(mock.restore())` does not undo that. When running this file
  * together with other knowledge test files (e.g., knowledge-store-transactions.test.ts),
  * use the `--isolate` flag to prevent mock leakage:
  *
@@ -99,7 +97,6 @@ mock.module('../../../src/hooks/knowledge-store.js', async () => {
 		enforceKnowledgeCap: async () => {},
 		sweepAgedEntries: async () => {},
 		sweepStaleTodos: async () => {},
-		bumpKnowledgeConfidenceBatch: async () => {},
 	};
 });
 
@@ -121,6 +118,7 @@ mock.module('node:fs/promises', () => ({
 mock.module('proper-lockfile', () => ({
 	default: {
 		lock: mock(async () => mock(async () => {})),
+		lockSync: mock(() => mock(() => {})),
 	},
 }));
 
@@ -242,6 +240,8 @@ function makeConfig(overrides?: Partial<KnowledgeConfig>): KnowledgeConfig {
 		...overrides,
 	};
 }
+
+afterEach(() => mock.restore());
 
 // ============================================================================
 // Test Suite: readMergedKnowledge — basic merge

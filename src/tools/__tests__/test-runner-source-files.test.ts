@@ -45,16 +45,6 @@ const mockAnalyzeImpact =
 
 const originalAnalyzeImpact = _internals.analyzeImpact;
 
-// Mock Bun.spawn to prevent actual test execution for scope 'all' tests
-// This simulates a successful test run without actually running tests
-const mockBunSpawn = vi.fn();
-
-vi.mock('bun', () => ({
-	Bun: {
-		spawn: mockBunSpawn,
-	},
-}));
-
 // ============ Test Helpers ============
 
 function getExecute() {
@@ -66,6 +56,7 @@ function parseResult(result: string) {
 }
 
 function createPackageJson(cwd: string) {
+	fs.mkdirSync(path.join(cwd, '.opencode'));
 	const pkgPath = path.join(cwd, 'package.json');
 	fs.writeFileSync(
 		pkgPath,
@@ -130,7 +121,6 @@ describe('recordAndAnalyzeResults sourceFiles parameter behavior', () => {
 		mockAppendTestRun.mockReset().mockImplementation(() => {});
 		mockBatchAppendTestRuns.mockReset().mockImplementation(() => {});
 		mockGetAllHistory.mockReset().mockReturnValue([]);
-		mockBunSpawn.mockReset();
 
 		// Create temp directory - use os.tmpdir() for cross-platform compatibility
 		tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'test-runner-srcfiles-'));
@@ -252,27 +242,52 @@ describe('recordAndAnalyzeResults sourceFiles parameter behavior', () => {
 		expect(mockBatchAppendTestRuns).toHaveBeenCalled();
 	});
 
-	/**
-	 * Test 3: When scope is 'all' (no files provided), sourceFiles is undefined
-	 * and changedFiles falls back to testFiles (empty array in this case since testFiles is empty for scope 'all').
-	 *
-	 * Note: This test verifies backward compatibility - when no sourceFiles are provided,
-	 * the function correctly falls back to testFiles.
-	 *
-	 * SKIPPED: Bun.spawn mocking doesn't work reliably in bun:test. The test would
-	 * require actually running the full test suite which times out. The backward
-	 * compatibility behavior (falling back to testFiles when sourceFiles is undefined)
-	 * is verified by code inspection of recordAndAnalyzeResults:
-	 *
-	 *   const changedFiles = (
-	 *     sourceFiles && sourceFiles.length > 0 ? sourceFiles : testFiles
-	 *   ).map((f) => f.replace(/\\/g, '/'));
-	 *
-	 * When sourceFiles is undefined or empty, testFiles is used.
-	 */
-	test.skip('3. scope all (no sourceFiles) → changedFiles falls back to testFiles [SKIPPED: Bun.spawn mock unreliable]', () => {
-		// The logic is: sourceFiles && sourceFiles.length > 0 ? sourceFiles : testFiles
-		// When sourceFiles is undefined, testFiles is used (backward compatible)
+	test('3. scope all (no sourceFiles) → changedFiles falls back to testFiles', async () => {
+		// Bun's default reporter supplies totals, not per-case JSONL. Report the
+		// existing synchronous fixture's actual outcome so history is nonempty.
+		const fixture = path.join(tempDir, 'src', '__tests__', 'foo.test.ts');
+		fs.appendFileSync(
+			fixture,
+			`import { expect, test as run } from "bun:test";
+function test(name, body) {
+	run(name, () => {
+		let status = "fail";
+		try {
+			body();
+			status = "pass";
+		} finally {
+			console.log(JSON.stringify({ file: import.meta.path, name, status }));
+		}
+	});
+}
+`,
+		);
+		// Opt in only for the two-test fixture. Never launch discovery in the checkout.
+		const previous = process.env.SWARM_ALLOW_FULL_SUITE;
+		const spawn = _internals.bunSpawn;
+		_internals.bunSpawn = (command, options) => {
+			if (options?.cwd !== tempDir)
+				throw new Error('Unexpected suite directory');
+			return spawn(command, options);
+		};
+		let parsed: ReturnType<typeof parseResult>;
+		try {
+			process.env.SWARM_ALLOW_FULL_SUITE = '1';
+			parsed = parseResult(await execute({ scope: 'all' }, tempDir));
+		} finally {
+			_internals.bunSpawn = spawn;
+			if (previous === undefined) delete process.env.SWARM_ALLOW_FULL_SUITE;
+			else process.env.SWARM_ALLOW_FULL_SUITE = previous;
+		}
+		expect(parsed.success).toBe(true);
+		expect(parsed.totals.passed).toBe(2);
+		expect(mockBatchAppendTestRuns).toHaveBeenCalledTimes(1);
+		const [records, directory] = mockBatchAppendTestRuns.mock.calls[0];
+		expect(directory).toBe(tempDir);
+		expect(records.length).toBeGreaterThan(0);
+		for (const record of records) {
+			expect(record.changedFiles).toEqual([]);
+		}
 	});
 
 	/**

@@ -10,19 +10,20 @@
  *   - scope_violation    — bash/shell write targeting a path outside declared scope
  *   - file_write         — write tool targeting a path agent has no authority over
  *
- * sandbox_wrap / sandbox_skip are not deterministically unit-testable here
- * because they require a live platform executor (bwrap/nsjail) to be available,
- * and the sandbox probe is skipped when no executor is found. They are covered
- * by integration tests.
+ * Sandbox audit decisions use fixture executors; no commands run.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import * as fsSync from 'node:fs';
 import * as path from 'node:path';
-import type { GuardrailsConfig } from '../../../src/config/schema';
-import { createGuardrailsHooks } from '../../../src/hooks/guardrails';
-import { _resetMaintenanceCounters } from '../../../src/hooks/guardrails/shell-audit-store.js';
 import {
+	_internals,
+	createGuardrailsHooks,
+} from '../../../src/hooks/guardrails';
+import { _resetMaintenanceCounters } from '../../../src/hooks/guardrails/shell-audit-store.js';
+import { _resetSandboxWrapOutcomeState } from '../../../src/sandbox/skip-state';
+import {
+	ensureAgentSession,
 	getAgentSession,
 	resetSwarmState,
 	startAgentSession,
@@ -30,72 +31,13 @@ import {
 } from '../../../src/state';
 import { installActiveScopeBinding } from '../../helpers/active-scope-binding';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
-
-function defaultConfig(
-	overrides?: Partial<GuardrailsConfig>,
-): GuardrailsConfig {
-	return {
-		enabled: true,
-		max_tool_calls: 200,
-		max_duration_minutes: 30,
-		idle_timeout_minutes: 60,
-		max_repetitions: 10,
-		max_consecutive_errors: 5,
-		warning_threshold: 0.75,
-		profiles: undefined,
-		...overrides,
-	};
-}
-
-/** Build the toolBefore input shape. */
-function makeInput(
-	sessionID = 'test-session',
-	tool = 'read',
-	callID = 'call-1',
-) {
-	return { tool, sessionID, callID };
-}
-
-/**
- * Circuit-breaker-free config so gate limits don't interfere with individual
- * tool calls. Also explicitly enables shell_audit_log.
- * idle_timeout_minutes is set to 60 (not 0) to prevent the circuit breaker
- * from firing immediately on first call (0 >= 0 would trigger).
- */
-function nullConfig(): GuardrailsConfig {
-	return {
-		enabled: true,
-		max_tool_calls: 0,
-		max_duration_minutes: 0,
-		idle_timeout_minutes: 60,
-		max_repetitions: 999,
-		max_consecutive_errors: 999,
-		warning_threshold: 1.0,
-		shell_audit_log: true,
-		profiles: undefined,
-	};
-}
-
-/**
- * Read every JSON line from auditPath and parse into objects.
- * Returns an empty array if the file does not exist.
- */
-function readAuditLog(auditPath: string): Record<string, unknown>[] {
-	if (!fsSync.existsSync(auditPath)) return [];
-	return fsSync
-		.readFileSync(auditPath, 'utf-8')
-		.split('\n')
-		.filter((line) => line.trim().length > 0)
-		.map((line) => JSON.parse(line));
-}
-
-/** Count entries of a given type in the audit log. */
-function countEntriesByType(
-	entries: Record<string, unknown>[],
-	type: string,
-): number {
-	return entries.filter((e) => e.type === type).length;
-}
+import {
+	countEntriesByType,
+	defaultConfig,
+	makeInput,
+	nullConfig,
+	readAuditLog,
+} from './guardrail-capture-fixtures';
 
 async function waitForAuditEntries(
 	auditPath: string,
@@ -171,6 +113,8 @@ describe('guardrail decision-log capture (task 2.1)', () => {
 		// Temp dir for this test — the hook writes its audit file here
 		// (canonicalMkdtemp: FR-011 symlink-safe form.)
 		tempDir = canonicalMkdtemp('guardrail-capture-test-');
+		// Keep the scope store local even when TMPDIR is inside another project.
+		fsSync.mkdirSync(path.join(tempDir, '.git'));
 		// The hook always writes to .swarm/session/shell-audit.jsonl under the passed directory
 		auditPath = path.join(tempDir, '.swarm', 'session', 'shell-audit.jsonl');
 	});
@@ -491,15 +435,68 @@ describe('guardrail decision-log capture (task 2.1)', () => {
 	});
 
 	// -------------------------------------------------------------------------
-	// sandbox_wrap / sandbox_skip — not deterministically unit-testable here
+	// Exercise the real hook and JSONL writer without probing the host sandbox.
 	// -------------------------------------------------------------------------
 	describe('sandbox_wrap / sandbox_skip', () => {
-		it.todo(
-			'NOT UNIT-TESTABLE in this suite — requires a live platform executor ' +
-				'(bwrap/nsjail) to be available. The sandbox probe is skipped when ' +
-				'no executor is found, making this non-deterministic. Covered by ' +
-				'integration tests.',
-		);
+		const { getSandboxExecutor, assessSandboxEnforcement } = _internals;
+
+		afterEach(() => {
+			_internals.getSandboxExecutor = getSandboxExecutor;
+			_internals.assessSandboxEnforcement = assessSandboxEnforcement;
+			_resetSandboxWrapOutcomeState();
+		});
+
+		for (const type of ['sandbox_wrap', 'sandbox_skip'] as const) {
+			it(`records ${type} for the original shell command`, async () => {
+				const available = type === 'sandbox_wrap';
+				_internals.getSandboxExecutor = async () =>
+					available
+						? {
+								mechanism: 'bubblewrap',
+								isAvailable: () => true,
+								wrapCommand: (command) => `wrapped ${command}`,
+								getEnvOverrides: () => ({}),
+							}
+						: null;
+				_internals.assessSandboxEnforcement = async () =>
+					({
+						satisfied: available,
+						capability: {
+							identity: 'fixture',
+							mechanism: available ? 'bubblewrap' : 'none',
+						},
+						cacheKey: 'fixture',
+					}) as Awaited<ReturnType<typeof assessSandboxEnforcement>>;
+				const hooks = createGuardrailsHooks(tempDir, nullConfig());
+				const sessionID = `s-${type}`;
+				ensureAgentSession(sessionID, 'coder', tempDir);
+				swarmState.activeAgent.set(sessionID, 'coder');
+				fsSync.mkdirSync(path.join(tempDir, 'src'));
+				installActiveScopeBinding({
+					directory: tempDir,
+					childSessionId: sessionID,
+					taskId: '1.1',
+					files: ['src/'],
+				});
+				const command = 'echo hello';
+				const args = { command };
+				await hooks.toolBefore(makeInput(sessionID, 'bash', type), { args });
+				expect(args.command).toBe(
+					type === 'sandbox_wrap' ? `wrapped ${command}` : command,
+				);
+				await waitForAuditEntryType(auditPath, type);
+				const entry = readAuditLog(auditPath).find((row) => row.type === type);
+				expect(entry).toMatchObject({
+					sessionID,
+					agent: 'coder',
+					tool: 'bash',
+					command,
+					executorMechanism: type === 'sandbox_wrap' ? 'bubblewrap' : 'none',
+				});
+				if (type === 'sandbox_skip')
+					expect(entry?.skipReason).toBe('executor not available');
+			});
+		}
 	});
 
 	// -------------------------------------------------------------------------

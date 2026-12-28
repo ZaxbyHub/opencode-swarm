@@ -49,6 +49,19 @@ function recoveredLines(root: string): string[] {
 		.filter((l) => l.includes('"event":"evidence_lock_stale_recovered"'));
 }
 
+// Barrier: a sentinel emitted now orders after every earlier event on the
+// stream (identifier-free payload, same class as production emissions). The
+// lock's own break event is no barrier: it is emitted BEFORE the recovered
+// event, so its line can be on disk while the recovered line is still pending.
+async function flushTelemetry(root: string): Promise<void> {
+	emit('store_lock_stale_broken', { store: '__flush_probe', ageMs: 0 });
+	await waitUntil(
+		() => readTelemetryOrEmpty(root).includes('__flush_probe'),
+		10_000,
+		'sentinel flush',
+	);
+}
+
 describe('evidence lock — stale_recovered emit gate (feedback PRR-010/029)', () => {
 	test('presence: dead-owner recovery emits evidence_lock_stale_recovered on the primary path', async () => {
 		const dir = fx.scratch('ev-recover-');
@@ -69,14 +82,7 @@ describe('evidence lock — stale_recovered emit gate (feedback PRR-010/029)', (
 		);
 		expect(out).toBe('ok');
 
-		// Flush barrier: the break event orders after the recovered event on
-		// the same stream — once visible, the recovered line is too.
-		await waitUntil(
-			() =>
-				readTelemetryOrEmpty(dir).includes('"event":"store_lock_stale_broken"'),
-			10_000,
-			'break event flush',
-		);
+		await flushTelemetry(dir);
 		expect(recoveredLines(dir)).toHaveLength(1);
 	}, 20_000);
 
@@ -92,14 +98,7 @@ describe('evidence lock — stale_recovered emit gate (feedback PRR-010/029)', (
 			4000,
 		);
 		expect(out).toBe('ok');
-		// Force a flush with a sentinel break-store value (identifier-free
-		// operational payload — same class as production emissions).
-		emit('store_lock_stale_broken', { store: '__flush_probe', ageMs: 0 });
-		await waitUntil(
-			() => readTelemetryOrEmpty(dir).includes('__flush_probe'),
-			10_000,
-			'sentinel flush',
-		);
+		await flushTelemetry(dir);
 		expect(recoveredLines(dir)).toEqual([]);
 	}, 20_000);
 });

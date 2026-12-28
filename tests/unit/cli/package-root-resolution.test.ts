@@ -49,9 +49,13 @@ describe('CLI PACKAGE_ROOT resolution', () => {
 		expect(levels).toBe(2);
 	});
 
+	// Keep receipt titles independent of the checkout and OS separator.
 	it.each(
-		RUNTIME_MODULE_DIRS,
-	)('resolves to the real package root from %s', (moduleDir) => {
+		RUNTIME_MODULE_DIRS.map((moduleDir): [string, string] => [
+			path.relative(REPO_ROOT, moduleDir).split(path.sep).join('/'),
+			moduleDir,
+		]),
+	)('resolves to the real package root from %s', (_label, moduleDir) => {
 		const resolved = path.resolve(moduleDir, ...Array(levels).fill('..'));
 
 		expect(resolved).toBe(REPO_ROOT);

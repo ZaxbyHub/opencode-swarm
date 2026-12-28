@@ -144,8 +144,8 @@ describe('applyCuratorKnowledgeUpdates uncovered paths', () => {
 			defaultKnowledgeConfig,
 		);
 
-		// Unknown action → default case → entry unchanged → NOT added to appliedIds
-		// But the recommendation IS checked: rec.entry_id !== undefined && !appliedIds.has(rec.entry_id)
+		// Unknown action → default case → entry unchanged → NOT added to appliedRecs
+		// But the recommendation IS checked: rec.entry_id !== undefined && !appliedRecs.has(rec)
 		// → skipped++
 		expect(result.skipped).toBe(1);
 		expect(result.applied).toBe(0);
@@ -214,7 +214,7 @@ describe('applyCuratorKnowledgeUpdates uncovered paths', () => {
 	// Unknown action + valid action mixed batch
 	// -------------------------------------------------------------------------
 
-	it('mixed: one unknown action, one valid promote — only promote is applied', async () => {
+	it('mixed: one unknown action, one valid promote — neither is applied', async () => {
 		const entries: SwarmKnowledgeEntry[] = [
 			{
 				id: 'entry-1',
@@ -261,12 +261,11 @@ describe('applyCuratorKnowledgeUpdates uncovered paths', () => {
 			defaultKnowledgeConfig,
 		);
 
-		// First rec (unknown): skipped++
-		// Second rec (promote): applied++
-		// Order matters: first iteration finds rec for entry-1, applies promote
-		// Second iteration finds same rec (still entry-1), but appliedIds already has it → skipped++
-		// So final: applied=1 (first matched and applied), skipped=1 (second was duplicate)
-		expect(result.applied + result.skipped).toBeGreaterThan(0);
+		// The transaction takes one recommendation per entry: `find` selects the
+		// first, which has the unknown action, so the default case applies nothing.
+		// The promote is never considered. Neither is in appliedRecs, so both are
+		// counted as skipped.
+		expect(result).toEqual({ applied: 0, skipped: 2 });
 	});
 
 	// -------------------------------------------------------------------------

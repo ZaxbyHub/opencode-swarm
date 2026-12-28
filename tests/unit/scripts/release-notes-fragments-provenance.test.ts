@@ -45,6 +45,12 @@ describe('complete release provenance', () => {
 						},
 					],
 				}),
+				listFragments: () =>
+					['903', '999'].map((name) => ({
+						relativePath: `docs/releases/pending/${name}.md`,
+						regular: true,
+						size: content.length,
+					})),
 				readFragment: (_root: string, filePath: string) => ({
 					content: filePath.endsWith('/903.md') ? content : '# Other\n',
 					contentSha256: 'a'.repeat(64),

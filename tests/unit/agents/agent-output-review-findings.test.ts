@@ -194,6 +194,7 @@ describe('finding validation output', () => {
 
 	test.each([
 		[
+			'empty id',
 			{
 				finding_id: '',
 				disposition: 'CONFIRMED',
@@ -202,6 +203,7 @@ describe('finding validation output', () => {
 			},
 		],
 		[
+			'unknown disposition',
 			{
 				finding_id: 'id',
 				disposition: 'MAYBE',
@@ -210,6 +212,7 @@ describe('finding validation output', () => {
 			},
 		],
 		[
+			'invalid confidence',
 			{
 				finding_id: 'id',
 				disposition: 'UNVERIFIED',
@@ -218,6 +221,7 @@ describe('finding validation output', () => {
 			},
 		],
 		[
+			'empty evidence',
 			{
 				finding_id: 'id',
 				disposition: 'DISPROVED',
@@ -225,7 +229,7 @@ describe('finding validation output', () => {
 				evidence: '',
 			},
 		],
-	])('rejects malformed validation objects fail-open', (validations) => {
+	])('rejects malformed validation objects fail-open: %s', (_label, validations) => {
 		const result = extractFindingValidationsFromAgentOutput(
 			JSON.stringify({ validations }),
 		);

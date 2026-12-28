@@ -419,7 +419,7 @@ FR-001: MUST do something
 			).toBe(true);
 		});
 
-		test('captures missing section headers error', async () => {
+		test('reports validation errors for FR IDs without obligation keywords', async () => {
 			// Content with only ## Purpose and no other ## section headers fails validation
 			// Note: ## Purpose itself IS considered a section header by the regex /^##\s+[^#]/gm
 			// So we need content where Purpose itself fails the check (e.g., Purpose not matching the regex)

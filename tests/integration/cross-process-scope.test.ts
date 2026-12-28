@@ -22,6 +22,7 @@ import {
 	resolveScopeWithFallbacks,
 	writeScopeToDisk,
 } from '../../src/scope/scope-persistence';
+import { withFrozenClock } from '../helpers/test-clock.js';
 
 let tmpDir: string;
 
@@ -106,16 +107,15 @@ describe('1. Scope persistence across sessions', () => {
 
 describe('2. TTL expiry', () => {
 	test('scope expires after TTL and returns null', async () => {
-		// Write scope with a 50ms TTL (very short for testing)
 		await writeScopeToDisk(tmpDir, '1.1', ['src/a.ts'], 50);
-
-		// Immediately — still valid
-		expect(readScopeFromDisk(tmpDir, '1.1')).toEqual(['src/a.ts']);
-
-		// After TTL expires (wait 60ms > 50ms TTL)
-		await new Promise((r) => setTimeout(r, 60));
-
-		expect(readScopeFromDisk(tmpDir, '1.1')).toBeNull();
+		const f = path.join(tmpDir, '.swarm/scopes/scope-1.1.json');
+		const { declaredAt, expiresAt } = JSON.parse(fs.readFileSync(f, 'utf8'));
+		expect(expiresAt - declaredAt).toBe(50);
+		// Pin the reader's clock: a slow host must not outrun the 50ms TTL.
+		const readAt = (fixedNow: number) =>
+			withFrozenClock(() => readScopeFromDisk(tmpDir, '1.1'), { fixedNow });
+		expect(readAt(expiresAt - 1)).toEqual(['src/a.ts']);
+		expect(readAt(expiresAt)).toBeNull();
 	});
 
 	test('TTL of zero is treated as already expired', async () => {

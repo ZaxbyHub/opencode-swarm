@@ -274,6 +274,11 @@ async function realpathQuiet(target: string): Promise<string | null> {
 	}
 }
 
+/** Names the cause that the hive transaction gave for its abort, if any. */
+function withDiagnostics(text: string, diagnostics: string[]): string {
+	return `${[text, ...diagnostics].join(': ')}.`;
+}
+
 /** Best-effort recursive removal used to clean orphaned backup dirs (CC-m3). */
 async function rmQuiet(target: string): Promise<void> {
 	try {
@@ -791,7 +796,7 @@ export async function commitHiveQuarantine(input: {
 			code,
 			error: detail?.detail
 				? `Aborted without mutation: ${detail.detail}.`
-				: 'Aborted without mutation.',
+				: withDiagnostics('Aborted without mutation', txn.diagnostics),
 		};
 	}
 
@@ -1187,7 +1192,10 @@ async function restoreFromBackup(
 		return {
 			ok: false,
 			code: 'transaction_failed',
-			error: 'Rollback transaction failed without mutation.',
+			error: withDiagnostics(
+				'Rollback transaction failed without mutation',
+				txn.diagnostics,
+			),
 		};
 	}
 	if (!txn.committed && txn.return.abort) {

@@ -29,8 +29,8 @@ import {
 	writeFile,
 } from 'node:fs/promises';
 import * as path from 'node:path';
-import lockfile from 'proper-lockfile';
 import { validateSwarmPath } from '../hooks/utils.js';
+import { lockfile } from '../utils/safe-lockfile.js';
 
 export const SYNONYM_MAP_FILENAME = 'synonym-map.json';
 

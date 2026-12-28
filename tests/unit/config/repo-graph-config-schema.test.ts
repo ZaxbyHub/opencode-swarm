@@ -90,7 +90,7 @@ describe('RepoGraphConfigSchema freshness policy (issue #1986)', () => {
 		['max_files', 99],
 		['max_files', 100_001],
 		['max_files', 100.5],
-	] as const)('rejects out-of-policy %s=%s', (key, value) => {
+	] as const)('rejects out-of-policy %s=%d', (key, value) => {
 		expect(() => RepoGraphConfigSchema.parse({ [key]: value })).toThrow();
 	});
 });

@@ -13,12 +13,13 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	realpathSync,
+	rmdirSync,
 	rmSync,
-	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { withDirectoryAlias } from '../../../tests/helpers/directory-alias.js';
 import { canonicalMkdtemp } from '../../../tests/helpers/tmpdir.js';
 import { loadDatabaseCtor } from '../../db/sqlite-loader';
 import { addEdge, buildWorkspaceGraphAsync, upsertNode } from './builder';
@@ -439,41 +440,41 @@ describe('workspaceRoot binding (closure rule step 5)', () => {
 		expectEquivalent(loadFull(ws), sub, ['src/a.ts'], 2);
 	});
 
-	// Windows `symlinkSync` on directories creates junctions and can require
-	// elevation, so this is declared-skipped there rather than silently passing.
-	// CI (ubuntu / macos) is the real evidence for this case.
-	test.skipIf(process.platform === 'win32')(
-		'a workspace reached through a symlink yields the realpathed root',
-		async () => {
-			const real = makeWorkspace();
-			const linkParent = canonicalMkdtemp('repo-mem-link-');
-			workspaces.push(linkParent);
-			const link = path.join(linkParent, 'linked');
-			symlinkSync(real, link, 'dir');
+	test('a workspace reached through a symlink yields the realpathed root', async () => {
+		const real = makeWorkspace();
+		const linkParent = canonicalMkdtemp('repo-mem-link-');
+		const link = path.join(linkParent, 'linked');
+		try {
+			await withDirectoryAlias(real, link, async () => {
+				// Saved through the SYMLINK path, so graph_meta.workspace_root is the
+				// un-realpathed spelling.
+				const graph = fixtureGraph(
+					link,
+					['src/a.ts', 'src/b.ts'],
+					[['src/b.ts', 'src/a.ts']],
+				);
+				await saveGraph(link, graph);
 
-			// Saved through the SYMLINK path, so graph_meta.workspace_root is the
-			// un-realpathed spelling.
-			const graph = fixtureGraph(
-				link,
-				['src/a.ts', 'src/b.ts'],
-				[['src/b.ts', 'src/a.ts']],
-			);
-			await saveGraph(link, graph);
+				// Read through the REAL path: the binding check realpaths both sides and
+				// matches, and the returned root is the active realpath.
+				const sub = loadSubgraphForFiles(real, ['src/a.ts'], 2) as RepoGraph;
+				expect(sub).not.toBeNull();
+				expect(sub.workspaceRoot).toBe(real);
+				expect(sub.workspaceRoot).not.toBe(graph.workspaceRoot);
 
-			// Read through the REAL path: the binding check realpaths both sides and
-			// matches, and the returned root is the active realpath.
-			const sub = loadSubgraphForFiles(real, ['src/a.ts'], 2) as RepoGraph;
-			expect(sub).not.toBeNull();
-			expect(sub.workspaceRoot).toBe(real);
-			expect(sub.workspaceRoot).not.toBe(graph.workspaceRoot);
-
-			// The observable consequence: LocalizationBlock.target is derived from
-			// graphRoot(graph), so an un-rebound root would produce a different
-			// string than every loadGraph consumer sees.
-			resetQueryCache();
-			const local = getLocalizationContext(sub, path.join(real, 'src', 'a.ts'));
-			expect(local.target).toBe('src/a.ts');
-			expectEquivalent(loadFull(real), sub, ['src/a.ts'], 2);
-		},
-	);
+				// The observable consequence: LocalizationBlock.target is derived from
+				// graphRoot(graph), so an un-rebound root would produce a different
+				// string than every loadGraph consumer sees.
+				resetQueryCache();
+				const local = getLocalizationContext(
+					sub,
+					path.join(real, 'src', 'a.ts'),
+				);
+				expect(local.target).toBe('src/a.ts');
+				expectEquivalent(loadFull(real), sub, ['src/a.ts'], 2);
+			});
+		} finally {
+			rmdirSync(linkParent);
+		}
+	});
 });

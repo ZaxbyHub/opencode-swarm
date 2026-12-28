@@ -189,6 +189,80 @@ describe('#2958 schema matrix (sqlite memory_items)', () => {
 	});
 });
 
+describe('a destination database without a table of the source', () => {
+	const dbFile = (dir: string): string =>
+		path.join(dir, '.swarm', 'memory', 'memory.db');
+	function tablesOf(dir: string): string[] {
+		const Db = loadDatabaseCtor();
+		const db = new Db(dbFile(dir));
+		try {
+			return db
+				.query<{ name: string }, []>(
+					"SELECT name FROM sqlite_master WHERE type = 'table'",
+				)
+				.all()
+				.map((row) => row.name);
+		} finally {
+			db.close();
+		}
+	}
+	const builds: Array<[string, (dir: string) => void, string[]]> = [
+		[
+			'an empty file',
+			(dir) => {
+				fs.mkdirSync(path.dirname(dbFile(dir)), { recursive: true });
+				fs.writeFileSync(dbFile(dir), '');
+			},
+			[],
+		],
+		[
+			'another table only',
+			(dir) => buildProposalsDb(dir, 'P1', 'pending'),
+			['memory_proposals'],
+		],
+	];
+
+	test.each(
+		builds,
+	)('without memory_items the migration fails: %s', async (_, build, tables) => {
+		const destDir = path.join(tmpDir, 'dest');
+		const srcDir = path.join(tmpDir, 'src');
+		build(destDir);
+		buildItemsDb(srcDir, false, { id: 'M', updatedAt: T1, payload: 'v1' });
+		await expect(
+			migrateMemoryFamily(localRoot(destDir), localRoot(srcDir)),
+		).rejects.toThrow(/no memory_items table.*run the command again/);
+		expect(tablesOf(destDir)).toEqual(tables);
+		expect(readDestItem(srcDir)?.record_json).toBe('v1');
+	});
+
+	test.each([
+		'memory_proposals',
+		'memory_reward_events',
+	])('without %s the table is counted and no collision is reported', async (table) => {
+		const destDir = path.join(tmpDir, 'dest');
+		const srcDir = path.join(tmpDir, 'src');
+		buildItemsDb(destDir, false, { id: 'N', updatedAt: T1, payload: 'v1' });
+		buildItemsDb(srcDir, false, { id: 'M', updatedAt: T1, payload: 'v1' });
+		const Db = loadDatabaseCtor();
+		const source = new Db(dbFile(srcDir));
+		try {
+			source.run(`CREATE TABLE ${table} (id TEXT PRIMARY KEY);`);
+			source.run(`INSERT INTO ${table} VALUES ('row');`);
+		} finally {
+			source.close();
+		}
+		const result = await migrateMemoryFamily(
+			localRoot(destDir),
+			localRoot(srcDir),
+		);
+		expect(result.audit).toEqual([]);
+		expect(
+			result.perMember.find((m) => m.filename === 'memory.db'),
+		).toMatchObject({ merged: 1, skipped: 1 });
+	});
+});
+
 describe('#2958 outcome-events control (fail-closed, unchanged)', () => {
 	test('same-id different-payload outcome events still throw', () => {
 		const dest = [

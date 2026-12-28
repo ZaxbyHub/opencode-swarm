@@ -20,6 +20,7 @@ export {
 	deleteCoordinationImports,
 	deleteCoordinationState,
 	deleteCoordinationStateWithinTransaction,
+	findCoordinationStateByNamespacePrefix,
 	getCoordinationLease,
 	getCoordinationState,
 	importCoordinationOnce,

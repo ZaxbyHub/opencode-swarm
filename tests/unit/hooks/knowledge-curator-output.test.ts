@@ -81,7 +81,6 @@ mock.module('../../../src/hooks/knowledge-store.js', () => ({
 	enforceKnowledgeCap: mockEnforceKnowledgeCap,
 	sweepAgedEntries: async () => {},
 	sweepStaleTodos: async () => {},
-	bumpKnowledgeConfidenceBatch: async () => {},
 	// #2038: wholesale mock, so a new export must be listed or import throws.
 	bumpKnowledgeConfidenceBatchResult: async () => ({
 		applied: 0,

@@ -25,9 +25,12 @@ import {
 // 2026-09-12 passed-on-retry flake (CI run 34670762927, macos-latest
 // unit-shard 1) failed the race test with "Expected length: 1 / Received
 // length: 0" — BOTH racing Task calls rejected. The recovered attempt-1
-// stderr lives in that run's repository-validation artifact. This spec pins
-// the production semantics that make that outcome a fail-closed transient,
-// NOT an atomicity violation:
+// stderr lives in that run's repository-validation artifact. A product defect
+// that gives the same signature was later found and reproduced: a winner that
+// failed after it consumed the declaration
+// (pr-feedback-scope-shadow-projection-race.test.ts). Its link to this CI run is
+// inferred, not proven.
+// This spec pins the semantics of a real pre-consumption transient:
 //   - a pre-consumption transient rejecting both racing calls leaves the
 //     declaration UNCONSUMED (non-destructive) — the next attempt races a
 //     clean declaration;
@@ -36,6 +39,40 @@ import {
 //     and consumedByCallId names the fulfilled call.
 const SENTINEL =
 	'race-transient-2973 injected pre-consume transient (beforePrFeedbackScopeConsume)';
+
+// Emit only known labels, never arbitrary codes, messages or call IDs.
+function raceErrorCode(reason: unknown): string {
+	try {
+		const code = (reason as { code?: unknown } | null)?.code;
+		const message = reason instanceof Error ? reason.message : reason;
+		if (
+			typeof message === 'string' &&
+			message.includes('already consumed by another Task call')
+		) {
+			return 'ALREADY_CONSUMED';
+		}
+		for (const label of [
+			'EACCES',
+			'EBUSY',
+			'EEXIST',
+			'EMFILE',
+			'ENOENT',
+			'EPERM',
+			'ETIMEDOUT',
+			'SQLITE_BUSY',
+			'SCOPE_NOT_DECLARED',
+		]) {
+			if (
+				code === label ||
+				(typeof message === 'string' && message.startsWith(`${label}:`))
+			)
+				return label;
+		}
+	} catch {
+		// A throwing accessor must not mask the original assertion.
+	}
+	return 'UNKNOWN';
+}
 
 async function settleFeedbackVerification(): Promise<void> {
 	await activatePrWorkflow(tempDir, SESSION_ID, 'PR_FEEDBACK');
@@ -99,10 +136,9 @@ describe('PR_FEEDBACK scope race under an injected pre-consume transient (#2973)
 				),
 			);
 
-		// Leg 1 — controlled reproduction of the 2026-09-12 failure shape:
-		// the seam fires once per racing call BEFORE any consumption; throwing
-		// on the first two invocations rejects BOTH calls pre-consume. The real
-		// incident was an un-retried race; leg 2 below covers recovery separately.
+		// Leg 1 — the seam fires once per racing call BEFORE any consumption;
+		// throwing on the first two invocations rejects BOTH calls pre-consume.
+		// Leg 2 below covers recovery separately.
 		let seamInvocations = 0;
 		delegationInternals.beforePrFeedbackScopeConsume = async () => {
 			seamInvocations += 1;
@@ -139,6 +175,33 @@ describe('PR_FEEDBACK scope race under an injected pre-consume transient (#2973)
 		const cleanCallIds = ['clean-race-a', 'clean-race-b'];
 		const cleanResults = await raceTaskCalls(cleanCallIds);
 		const fulfilled = cleanResults.filter((r) => r.status === 'fulfilled');
+		if (fulfilled.length === 0) {
+			// Both calls settled. Only probe the failing path; a missing declaration
+			// or failed read is not evidence of a pre-consume rejection.
+			let consumption = 'missing';
+			try {
+				const scope = await resolvePrFeedbackScopeDeclaration(
+					tempDir,
+					SESSION_ID,
+					'9.9',
+				);
+				if (scope) {
+					const owner = scope.consumedByCallId;
+					if (owner === undefined) consumption = 'unconsumed';
+					else if (owner === cleanCallIds[0]) consumption = 'consumed-a';
+					else if (owner === cleanCallIds[1]) consumption = 'consumed-b';
+					else consumption = 'consumed-other';
+				}
+			} catch (error) {
+				consumption = `read-failed:${raceErrorCode(error)}`;
+			}
+			const codes = cleanResults.map((r) =>
+				r.status === 'rejected' ? raceErrorCode(r.reason) : 'FULFILLED',
+			);
+			console.error(
+				`[2973] clean race a=${codes[0]} b=${codes[1]} consumption=${consumption}`,
+			);
+		}
 		expect(fulfilled).toHaveLength(1);
 		const winnerIndex = cleanResults.findIndex((r) => r.status === 'fulfilled');
 		const loserReason =

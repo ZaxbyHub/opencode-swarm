@@ -152,7 +152,6 @@ describe('knowledge_recall tool verification tests (FR-A1)', () => {
 			enforceKnowledgeCap: async () => {},
 			sweepAgedEntries: async () => {},
 			sweepStaleTodos: async () => {},
-			bumpKnowledgeConfidenceBatch: async () => {},
 		}));
 	});
 

@@ -205,7 +205,6 @@ export function setupMockModules(mocks: ReturnType<typeof createCuratorMocks>) {
 		enforceKnowledgeCap: async () => {},
 		sweepAgedEntries: async () => {},
 		sweepStaleTodos: async () => {},
-		bumpKnowledgeConfidenceBatch: async () => {},
 		resolveSwarmRetractionsPath: () => '',
 		resolveHiveRejectedPath: () => '',
 		readRejectedLessons: async () => [],
