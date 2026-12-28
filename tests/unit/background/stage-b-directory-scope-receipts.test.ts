@@ -190,7 +190,7 @@ describe('receipts handoff identity reconciliation — regression: case-divergen
 				ok: false,
 				consumed: false,
 				reason:
-					'background coder scope handoff could not be reconstructed exactly',
+					'background coder scope handoff could not be reconstructed exactly (routed file identities are ambiguous or differ)',
 			});
 			expect(getModifiedFilesForTask(parentSession(), '1.22')).toEqual([]);
 		}
@@ -249,7 +249,7 @@ describe('receipts handoff shared checkout — regression: directory/file declar
 			ok: false,
 			consumed: false,
 			reason:
-				'background coder scope handoff could not be reconstructed exactly',
+				'background coder scope handoff could not be reconstructed exactly (declared scope overlaps another background generation)',
 		});
 		// No mutation credit may be recorded for the ambiguous task.
 		expect(getModifiedFilesForTask(parentSession(), '1.19')).toEqual([]);

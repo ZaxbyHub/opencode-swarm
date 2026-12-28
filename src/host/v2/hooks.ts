@@ -378,6 +378,9 @@ async function onV2ToolBefore(
 				handler(
 					{
 						tool: isSubagent ? 'task' : event.tool,
+						// Preserve the native tool identity across the Task alias. This
+						// belongs to the hook envelope, never to the host's arguments.
+						...(isSubagent ? { v2NativeSubagent: true } : {}),
 						sessionID: event.sessionID,
 						callID: event.id,
 						agent: normalizeV2AgentRef(event.agent),

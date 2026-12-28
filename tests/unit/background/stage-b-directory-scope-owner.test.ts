@@ -192,7 +192,7 @@ describe('distinct owner identity reconciliation — regression: case-divergent 
 				ok: false,
 				consumed: false,
 				reason:
-					'background coder scope handoff could not be reconstructed exactly',
+					'background coder scope handoff could not be reconstructed exactly (outside-scope change has no distinct background owner)',
 			});
 			expect(getModifiedFilesForTask(parentSession(), '1.23')).toEqual([]);
 		}
@@ -266,7 +266,7 @@ describe('distinct owner identity reconciliation — regression: case-divergent 
 				ok: false,
 				consumed: false,
 				reason:
-					'background coder scope handoff could not be reconstructed exactly',
+					'background coder scope handoff could not be reconstructed exactly (outside-scope change has no distinct background owner)',
 			});
 			expect(getModifiedFilesForTask(parentSession(), '1.25')).toEqual([]);
 		}
@@ -332,7 +332,7 @@ describe('distinct owner identity reconciliation — ambiguity fails closed (F-0
 				ok: false,
 				consumed: false,
 				reason:
-					'background coder scope handoff could not be reconstructed exactly',
+					'background coder scope handoff could not be reconstructed exactly (outside-scope change has no distinct background owner)',
 			});
 			expect(getModifiedFilesForTask(parentSession(), '1.27')).toEqual([]);
 		} else {

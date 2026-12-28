@@ -5398,6 +5398,10 @@ async function initializeOpenCodeSwarm(
 						directory: bootstrapRoot,
 						tool: input.tool,
 						args: toolBeforeArgs,
+						asyncSubagent:
+							v2AsyncSubagentResultHost &&
+							backgroundSubagentsEnabled &&
+							input.v2NativeSubagent === true,
 						parentSessionID: input.sessionID,
 						callID: input.callID,
 						maxBytes: autoReviewConfig.max_diff_kb * 1024,
