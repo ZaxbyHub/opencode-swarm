@@ -1065,14 +1065,18 @@ jobs:
       # quarantines even when this job failed (issue #1782). if-no-files-found:
       # ignore — an empty annotation file (no flakes/failures) is normal.
       - name: Upload flake annotations
+        id: upload-flake
         if: always() && needs.detect-release.outputs.is-release != 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: flake-annotations-unit-${{ matrix.os }}-shard-${{ matrix.shard }}
           path: flake-annotations-unit-${{ matrix.os }}-shard-${{ matrix.shard }}.txt
           if-no-files-found: ignore
       - name: Upload repository validation reports
+        id: upload-validation
         if: always() && needs.detect-release.outputs.is-release != 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: repository-validation-unit-${{ matrix.os }}-${{ matrix.shard }}
@@ -1082,12 +1086,49 @@ jobs:
             .swarm/repository-validation/unit-shard-${{ matrix.shard }}-expected-files.txt
           if-no-files-found: error
       - name: Upload native Bun identities
+        id: upload-identities
         if: always() && needs.detect-release.outputs.is-release != 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-bun-unit-${{ matrix.os }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-bun/*.identity
           if-no-files-found: error
+      # A transient artifact-service or DNS error must not fail a cell whose
+      # tests passed. Each upload above may fail; the retries below may not, so
+      # an upload that keeps failing still fails the cell. `overwrite` replaces
+      # anything a failed attempt left under the same name.
+      - name: Wait before retrying uploads
+        if: always() && needs.detect-release.outputs.is-release != 'true' && (steps.upload-flake.outcome == 'failure' || steps.upload-validation.outcome == 'failure' || steps.upload-identities.outcome == 'failure')
+        shell: bash
+        run: sleep 30
+      - name: Retry flake annotations upload
+        if: always() && needs.detect-release.outputs.is-release != 'true' && steps.upload-flake.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flake-annotations-unit-${{ matrix.os }}-shard-${{ matrix.shard }}
+          path: flake-annotations-unit-${{ matrix.os }}-shard-${{ matrix.shard }}.txt
+          if-no-files-found: ignore
+          overwrite: true
+      - name: Retry repository validation upload
+        if: always() && needs.detect-release.outputs.is-release != 'true' && steps.upload-validation.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repository-validation-unit-${{ matrix.os }}-${{ matrix.shard }}
+          path: |
+            .swarm/repository-validation/unit-shard-${{ matrix.shard }}-*.json
+            .swarm/repository-validation/unit-inventory.txt
+            .swarm/repository-validation/unit-shard-${{ matrix.shard }}-expected-files.txt
+          if-no-files-found: error
+          overwrite: true
+      - name: Retry native Bun identities upload
+        if: always() && needs.detect-release.outputs.is-release != 'true' && steps.upload-identities.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-bun-unit-${{ matrix.os }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-bun/*.identity
+          if-no-files-found: error
+          overwrite: true
       # NOTE: the coverage gate used to run here as an extra step on
       # `unit (ubuntu-latest, 1)`, which made that one cell execute the entire
       # unit suite twice (sharded run + full-suite coverage run) inside the 40m
@@ -1319,7 +1360,9 @@ jobs:
           # shards and enforces the threshold once (issue #2341).
           bash scripts/ci/run-coverage-gate.sh
       - name: Upload shard coverage report
+        id: upload-coverage
         if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
 
         with:
@@ -1340,13 +1383,38 @@ jobs:
       # merge-multiple: true, so same-named files from different shards would
       # collide on extraction.
       - name: Upload coverage flake annotations
+        id: upload-coverage-flake
         if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
 
         with:
           name: flake-annotations-coverage-shard-${{ matrix.shard }}
           path: flake-annotations-coverage-shard-${{ matrix.shard }}.txt
           if-no-files-found: ignore
+      # Same single retry as the unit job's uploads: the retries may not fail.
+      - name: Wait before retrying uploads
+        if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && (steps.upload-coverage.outcome == 'failure' || steps.upload-coverage-flake.outcome == 'failure')
+        shell: bash
+        run: sleep 30
+      - name: Retry shard coverage report upload
+        if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && steps.upload-coverage.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-shard-${{ matrix.shard }}
+          path: |
+            coverage/lcov.info
+            coverage-output.txt
+          if-no-files-found: ignore
+          overwrite: true
+      - name: Retry coverage flake annotations upload
+        if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && steps.upload-coverage-flake.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flake-annotations-coverage-shard-${{ matrix.shard }}
+          path: flake-annotations-coverage-shard-${{ matrix.shard }}.txt
+          if-no-files-found: ignore
+          overwrite: true
 
   # The coverage gate's single required check (ruleset 17809658): merges every
   # coverage-shard lcov report and enforces the threshold ONCE over the union
@@ -1498,6 +1566,9 @@ jobs:
       # fires again it is a genuine merge-ran-but-no-file event.
       - name: Upload coverage report
         if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && steps.merge-coverage.outcome != 'skipped'
+        # Nothing downloads coverage-report; a failed upload must not fail the
+        # required `coverage` check.
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
 
         with:

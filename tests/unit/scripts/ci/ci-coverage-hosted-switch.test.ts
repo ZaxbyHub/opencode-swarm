@@ -149,6 +149,18 @@ describe('coverage-shard runner switch (COVERAGE_HOSTED)', () => {
 			['Coverage gate enforcement', WORK_GUARD],
 			['Upload shard coverage report', `always() && ${WORK_GUARD}`],
 			['Upload coverage flake annotations', `always() && ${WORK_GUARD}`],
+			[
+				'Wait before retrying uploads',
+				`always() && ${WORK_GUARD} && (steps.upload-coverage.outcome == 'failure' || steps.upload-coverage-flake.outcome == 'failure')`,
+			],
+			[
+				'Retry shard coverage report upload',
+				`always() && ${WORK_GUARD} && steps.upload-coverage.outcome == 'failure'`,
+			],
+			[
+				'Retry coverage flake annotations upload',
+				`always() && ${WORK_GUARD} && steps.upload-coverage-flake.outcome == 'failure'`,
+			],
 		]);
 	});
 });
