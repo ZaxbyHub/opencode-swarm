@@ -34,6 +34,7 @@ import {
 	SqliteLedgerStaleWriterError,
 } from './ledger-sqlite';
 import { normalizeExecutionProfileForHash } from './planning-profile';
+import { LEDGER_LOCK_PATH, removeResetMarkerUnderLock } from './reset-marker';
 import { derivePlanId, derivePlanIdentityHash } from './utils';
 
 /**
@@ -173,13 +174,6 @@ function resolvePlanEpochIdentity(
  * Ledger file name
  */
 const LEDGER_FILENAME = 'plan-ledger.jsonl';
-
-/**
- * Relative path used as the project-scoped lock key for ledger append writes.
- * Must match the real runtime ledger path so every append caller coordinates
- * on the same proper-lockfile sentinel.
- */
-const LEDGER_LOCK_PATH = path.join('.swarm', LEDGER_FILENAME);
 
 /**
  * Plan JSON file name
@@ -1389,6 +1383,7 @@ export async function appendLedgerEvent(
 		'plan-ledger',
 		'append-ledger-event',
 		async () => {
+			removeResetMarkerUnderLock(directory);
 			const ledgerPath = getLedgerPath(directory);
 			if (
 				options?.expectedLedgerHash !== undefined &&
@@ -1894,29 +1889,43 @@ export async function replaceTruncatedLedgerWithRecoveryRoot(
 	);
 }
 
-/** Clear authoritative plan-ledger rows after the reset command has archived them. */
+/**
+ * Clear authoritative plan-ledger rows after reset has archived them. A close
+ * that keeps the database gives its archived copy; then the ledger stays, and
+ * the result is false, if it has something that the copy does not have.
+ */
 export async function clearPlanLedgerForReset(
 	directory: string,
-): Promise<void> {
+	archiveFile?: string,
+): Promise<boolean> {
 	assertProjectRoot(directory);
 	// The reset command has completed its archive first. Serialize the database
 	// clear and portable-export removal with readers/writers so an old JSONL file
 	// cannot be re-imported between those two destructive steps.
-	await withEvidenceLock(
+	return withEvidenceLock(
 		directory,
 		LEDGER_LOCK_PATH,
 		'plan-ledger',
 		'reset-plan-ledger',
 		async () => {
 			const marker = path.join(directory, '.swarm', 'plan-ledger.resetting');
+			if (archiveFile && fs.existsSync(getLedgerPath(directory))) {
+				// A save can have reached only the JSONL file until now. Bring it into
+				// the rows, because the rows are compared with the copy.
+				fs.rmSync(marker, { force: true });
+				const file = coordinateLedger(directory);
+				const rowCount = sqliteEventsAsLedger(directory).lines.length;
+				if (file.truncated || file.lines.length !== rowCount) return false;
+			}
 			fs.writeFileSync(marker, 'resetting\n', 'utf8');
 			try {
-				clearSqliteLedger(directory);
+				if (!clearSqliteLedger(directory, archiveFile)) return false;
 				try {
 					fs.unlinkSync(getLedgerPath(directory));
 				} catch (error) {
 					if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
 				}
+				return true;
 			} finally {
 				try {
 					fs.unlinkSync(marker);

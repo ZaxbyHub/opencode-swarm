@@ -27,6 +27,13 @@ export const closeReceiptLifecycleInternals = {
 export const _internals = {
 	closeSnapshotCoordinationInitialization:
 		undefined as unknown as typeof import('../../session/snapshot-coordination-init.js').closeSnapshotCoordinationInitialization,
+	// Issue #4204: writes the delegation ledger from the rows, then runs the
+	// given database removal under the delegation store lock.
+	removeDatabaseAfterDelegationRefresh:
+		undefined as unknown as typeof import('../../background/pending-delegations.js').removeDatabaseAfterDelegationRefresh,
+	// Issue #4204: the closed plan must not come back from a kept swarm.db.
+	clearPlanLedgerForReset:
+		undefined as unknown as typeof import('../../plan/ledger.js').clearPlanLedgerForReset,
 	closeRepoMemory:
 		undefined as unknown as typeof import('../../tools/repo-graph/indexed-storage.js').closeRepoMemory,
 	unlinkActiveStateFileWithRetry:

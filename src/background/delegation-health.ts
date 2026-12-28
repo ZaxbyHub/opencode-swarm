@@ -34,6 +34,37 @@ export const BACKGROUND_DELEGATIONS_HEALTH_FILE =
  */
 export const MAX_RECOVERY_LEDGER_BYTES = 4 * 1024 * 1024;
 
+/**
+ * The same bound for a ledger that is a projection of the database rows (issue
+ * #4204): one line for each row, replaced as a whole, and no history. It passes
+ * 4 MiB when the records that must stay do not fit in one checkpoint, and after
+ * `/swarm close` it is the only copy that recovery can read.
+ */
+export const MAX_RECOVERY_PROJECTION_BYTES = 64 * 1024 * 1024;
+
+/** Suffix of the empty file that marks a store file as such a projection. */
+export const PROJECTION_MARKER_SUFFIX = '.sqlite-projection';
+
+/**
+ * Byte bound of strict recovery for the ledger as it stands now (stat only).
+ * Beside a manifest the ledger can be a rolled tail, so there the marker does
+ * not count.
+ */
+export function recoveryLedgerLimitBytes(
+	directory: string,
+	limitBytes: number = MAX_RECOVERY_LEDGER_BYTES,
+): number {
+	const ledger = validateSwarmPath(directory, 'background-delegations.jsonl');
+	const manifest = validateSwarmPath(
+		directory,
+		'background-delegations.manifest.json',
+	);
+	return fs.existsSync(`${ledger}${PROJECTION_MARKER_SUFFIX}`) &&
+		!fs.existsSync(manifest)
+		? MAX_RECOVERY_PROJECTION_BYTES
+		: limitBytes;
+}
+
 export type DelegationLedgerPressureBand =
 	| 'ok'
 	| 'nominal'
@@ -417,7 +448,10 @@ export function writeDelegationHealthArtifact(
 		checkpoint:
 			update.checkpoint === undefined ? base.checkpoint : update.checkpoint,
 		recovery: update.recovery === undefined ? base.recovery : update.recovery,
-		lastUncertainty: update.lastUncertainty ?? base.lastUncertainty,
+		lastUncertainty:
+			update.lastUncertainty === undefined
+				? base.lastUncertainty
+				: update.lastUncertainty,
 		lastCoordinationSkip:
 			update.lastCoordinationSkip === undefined
 				? (base.lastCoordinationSkip ?? null)
@@ -610,7 +644,10 @@ export function collectDelegationLedgerHealth(
 	// Keep the live byte figure honest even if the artifact is stale. A rolled
 	// tail counts toward the bound; an unrolled legacy ledger is the whole
 	// history (band reflects pre-checkpoint reality either way).
-	const limitBytes = options.ledgerLimitBytes;
+	const limitBytes = recoveryLedgerLimitBytes(
+		directory,
+		options.ledgerLimitBytes,
+	);
 	const pressurePct = Math.min(
 		100,
 		Math.round((ledgerBytes / limitBytes) * 1000) / 10,
@@ -624,7 +661,7 @@ export function collectDelegationLedgerHealth(
 					? 'nominal'
 					: 'ok';
 
-	// Learning-health recovery-ledger pressure feed (#2044): raise near the 4 MiB
+	// Learning-health recovery-ledger pressure feed (#2044): raise near the
 	// recovery bound (pressure ≥ 0.8 or compact-overdue/fail-closed bands),
 	// clear below 0.7 (hysteresis). Recovery-observation uncertainty surfaces as
 	// a closed reason code. Never throws; this collector stays synchronous.

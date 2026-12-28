@@ -12,6 +12,7 @@ import {
 	clearLegacyCoderSettlementTransferPending,
 	compactBackgroundDelegations,
 	findByCorrelationId,
+	markTerminalCloseoutStepCompleted,
 	recordDelegationIngestionResult,
 	recordPendingDelegation,
 } from '../../../src/background/pending-delegations';
@@ -27,6 +28,7 @@ import {
 	releaseCoderDispatchOwnership,
 } from '../../../src/workflow/coder-settlement';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
+import { raiseSnapshotGitLimit } from './_git-snapshot-limit';
 
 const TASK_ID = '4.2';
 const CALL_ID = 'handoff-refusal-call';
@@ -65,8 +67,10 @@ describe('#3409 background handoff refusal fences', () => {
 	let directory = '';
 	let worktreePath = '';
 	let cleanup = (): void => {};
+	let restoreGitLimit = (): void => {};
 
 	beforeEach(() => {
+		restoreGitLimit = raiseSnapshotGitLimit();
 		resetSwarmState();
 		const safe = createSafeTestDir('bg-handoff-refusal-3409-');
 		directory = safe.dir;
@@ -90,6 +94,7 @@ describe('#3409 background handoff refusal fences', () => {
 	});
 
 	afterEach(() => {
+		restoreGitLimit();
 		observerInternals.transferCoderSettlementToBackground = realTransfer;
 		observerInternals.markLegacyCoderSettlementTransferPending =
 			realMarkTransferPending;
@@ -369,6 +374,19 @@ describe('#3409 background handoff refusal fences', () => {
 					'parent',
 					prepared.messages,
 				);
+			// The recovery proof needs a compacted record: finish the closeout
+			// first, because a record with a pending step keeps its bodies.
+			const pendingCloseout = findByCorrelationId(directory, CORRELATION_ID);
+			for (const step of ['parent_advisory', 'ingestion_commit'] as const) {
+				expect(
+					await markTerminalCloseoutStepCompleted(
+						directory,
+						CORRELATION_ID,
+						pendingCloseout!.terminalResult!.eventId,
+						step,
+					),
+				).toBe(true);
+			}
 			const compacted = await compactBackgroundDelegations(directory, {
 				force: true,
 			});
