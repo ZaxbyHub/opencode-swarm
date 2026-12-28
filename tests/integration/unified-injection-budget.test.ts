@@ -19,6 +19,7 @@ import type {
 	MessageWithParts,
 	PluginConfig,
 } from '../../src/config';
+import { _internals as healthInternals } from '../../src/health/learning-health.js';
 import {
 	createKnowledgeInjectorHook,
 	drainKnowledgeInjectionWrites,
@@ -155,6 +156,11 @@ function countTokens(text: string | number): number {
 	return Math.ceil(len * 0.33);
 }
 
+// The model-limit lookup of a hook starts a learning-health write that the
+// drain does not track.
+const realWriteArtifact = healthInternals.writeArtifact;
+const pendingWrites: Promise<void>[] = [];
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -171,11 +177,18 @@ describe('Unified injection budget integration (FR-002)', () => {
 		fs.writeFileSync(path.join(swarmDir, 'context.md'), '# Context\n');
 		fs.writeFileSync(path.join(swarmDir, 'knowledge.jsonl'), KNOWLEDGE_JSONL);
 		resetSwarmState();
+		healthInternals.writeArtifact = (directory, contents) => {
+			const write = realWriteArtifact(directory, contents);
+			pendingWrites.push(write);
+			return write;
+		};
 	});
 
 	afterEach(async () => {
 		// The hook does not await its bookkeeping writes; they use this folder.
 		await drainKnowledgeInjectionWrites(tempDir);
+		await Promise.allSettled(pendingWrites.splice(0));
+		healthInternals.writeArtifact = realWriteArtifact;
 		safeRmRecursive(tempDir);
 		clearTurnLedger('test-session');
 	});
