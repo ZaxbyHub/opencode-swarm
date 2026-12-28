@@ -26,7 +26,6 @@
  *    trace id the fallback fails closed.
  */
 import { afterEach, describe, expect, it } from 'bun:test';
-import * as fs from 'node:fs';
 import { collectLaneDelegateAcks } from '../../../src/hooks/delegate-ack-collector.js';
 import {
 	type KnowledgeEvent,
@@ -36,7 +35,7 @@ import {
 	commitDisplayedMembership,
 	queryLiveMemberships,
 } from '../../../src/hooks/knowledge-receipt-ledger.js';
-import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
+import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir.js';
 
 const CHILD_SESSION_ID = 'ses_child_subagent_tool';
 const PARENT_SESSION_ID = 'ses_dd4d1b5f8ffe';
@@ -60,7 +59,7 @@ const fixture = (): string => {
 
 afterEach(() => {
 	for (const dir of cleanups.splice(0)) {
-		fs.rmSync(dir, { recursive: true, force: true });
+		removeTreeWithRetry(dir);
 	}
 });
 
