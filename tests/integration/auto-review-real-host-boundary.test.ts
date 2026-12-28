@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { findByCorrelationId } from '../../src/background/pending-delegations';
 import { resolveAutoReviewConfig } from '../../src/config/schema';
 import { _internals } from '../../src/hooks/auto-review';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import OpenCodeSwarm, { overrideIndexInternalsForTest } from '../../src/index';
 import { resetSwarmState } from '../../src/state';
 import { writeApprovedPlan } from '../helpers/approved-plan';
@@ -33,7 +34,8 @@ describe('issue #1675 — task auto-review uses the real tool-after boundary', (
 		resetSwarmState();
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(directory);
 		_internals.runAutoReview = originalRunAutoReview;
 		restoreIndexInternals();
 		resetSwarmState();

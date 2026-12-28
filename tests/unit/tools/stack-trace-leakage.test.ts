@@ -1,19 +1,6 @@
 /**
- * Phase 4 verification tests: Stack Trace Leakage Hotfix
- *
- * KEY BEHAVIORS TO VERIFY:
- * 1. update_task_status catch block returns only error.message, not stack frames
- * 2. A thrown Error from a wrapped tool (via createSwarmTool) returns sanitized JSON with only the message
- * 3. Sanitized error text does NOT contain: 'at execute', 'src/tool/registry.ts', 'src/session/prompt.ts', 'dist/index.js'
- * 4. createSwarmTool wrapper catches errors that the inner tool doesn't catch
- * 5. save-plan catch block returns sanitized error (test by mocking scenario where plan save throws)
- * 6. Non-Error throwables (e.g., throw 'string') are handled by the String(error) fallback without leaking stack
- *
- * STACK TRACE PATTERNS TO DETECT (all must be absent in sanitized output):
- * - 'at execute' — internal Bun/execution stack frame
- * - 'src/tool/registry.ts' — internal tool registry
- * - 'src/session/prompt.ts' — internal prompt handling
- * - 'dist/index.js' — compiled bundle path
+ * Tool error output must carry the message only: no stack frames ('at execute')
+ * and no internal paths (the patterns below), for Error and non-Error throws.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
@@ -22,7 +9,17 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ToolContext } from '@opencode-ai/plugin';
 import { closeProjectDb } from '../../../src/db/project-db';
+import { fileTempRoot, unwritablePath } from '../../helpers/file-temp-root';
+import { createIsolatedTestEnv } from '../../helpers/isolated-test-env';
 
+const BLOCKED = unwritablePath('stack-trace-blocked-');
+const FAKE_DIR = fileTempRoot('stack-trace-dir-');
+// Some tools write to the app-data folder.
+let isolated: ReturnType<typeof createIsolatedTestEnv>;
+beforeEach(() => {
+	isolated = createIsolatedTestEnv();
+});
+afterEach(() => isolated.cleanup());
 // ========== STACK TRACE LEAKAGE PATTERNS ==========
 const STACK_TRACE_PATTERNS = [
 	'at execute',
@@ -63,10 +60,7 @@ describe('createSwarmTool error sanitization', () => {
 			},
 		});
 
-		const result = await throwingTool.execute(
-			{},
-			createToolContext('/fake/dir'),
-		);
+		const result = await throwingTool.execute({}, createToolContext(FAKE_DIR));
 
 		const parsed = JSON.parse(result);
 
@@ -103,10 +97,7 @@ describe('createSwarmTool error sanitization', () => {
 			},
 		});
 
-		const result = await throwingTool.execute(
-			{},
-			createToolContext('/fake/dir'),
-		);
+		const result = await throwingTool.execute({}, createToolContext(FAKE_DIR));
 		const parsed = JSON.parse(result);
 
 		expect(parsed.errors[0]).toBe('Database connection failed');
@@ -127,10 +118,7 @@ describe('createSwarmTool error sanitization', () => {
 			},
 		});
 
-		const result = await unhandledTool.execute(
-			{},
-			createToolContext('/fake/dir'),
-		);
+		const result = await unhandledTool.execute({}, createToolContext(FAKE_DIR));
 		const parsed = JSON.parse(result);
 
 		expect(parsed.success).toBe(false);
@@ -155,7 +143,7 @@ describe('createSwarmTool error sanitization', () => {
 
 		const result = await stringThrowTool.execute(
 			{},
-			createToolContext('/fake/dir'),
+			createToolContext(FAKE_DIR),
 		);
 		const parsed = JSON.parse(result);
 
@@ -175,10 +163,7 @@ describe('createSwarmTool error sanitization', () => {
 			},
 		});
 
-		const result = await emptyMsgTool.execute(
-			{},
-			createToolContext('/fake/dir'),
-		);
+		const result = await emptyMsgTool.execute({}, createToolContext(FAKE_DIR));
 		const parsed = JSON.parse(result);
 
 		expect(parsed.success).toBe(false);
@@ -201,7 +186,7 @@ describe('createSwarmTool error sanitization', () => {
 
 		const result = await undefinedMsgTool.execute(
 			{},
-			createToolContext('/fake/dir'),
+			createToolContext(FAKE_DIR),
 		);
 		const parsed = JSON.parse(result);
 
@@ -212,7 +197,6 @@ describe('createSwarmTool error sanitization', () => {
 		expect(parsed.errors[0]).toBeNull();
 	});
 });
-
 // ========== GROUP 2: update_task_status error sanitization ==========
 describe('update_task_status error sanitization', () => {
 	let tempDir: string;
@@ -274,7 +258,6 @@ describe('update_task_status error sanitization', () => {
 		const session = ensureAgentSession('test-session', 'test-agent');
 		session.taskWorkflowStates.set('1.1', 'tests_run');
 		session.currentTaskId = '1.1';
-
 		// Remove plan.json to trigger error
 		fs.rmSync(path.join(tempDir, '.swarm', 'plan.json'));
 
@@ -523,7 +506,7 @@ describe('curator_analyze error sanitization', () => {
 
 		const result = await curator_analyze.execute(
 			{ phase: -1 },
-			createToolContext('/fake/dir'),
+			createToolContext(FAKE_DIR),
 		);
 		const parsed = JSON.parse(result);
 
@@ -541,14 +524,14 @@ describe('curator_analyze error sanitization', () => {
 
 		const result = await curator_analyze.execute(
 			{ phase: 1 },
-			createToolContext('/nonexistent/path'),
+			createToolContext(BLOCKED),
 		);
 		const parsed = JSON.parse(result);
+		const text = parsed.error ?? parsed.phase_digest?.summary;
 
-		if (parsed.error) {
-			const leak = findStackTraceLeak(parsed.error);
-			expect(leak).toBeNull();
-		}
+		expect(text).toContain('failed');
+		expect(findStackTraceLeak(text)).toBeNull();
+		expect(text).not.toMatch(/\n\s+at /);
 	});
 });
 
@@ -562,7 +545,7 @@ describe('phase_complete safeWarn sanitization (indirect)', () => {
 		// Call with valid phase but no sessionID - triggers error path
 		const result = await phase_complete.execute(
 			{ phase: 1, sessionID: undefined },
-			createToolContext('/fake/dir'),
+			createToolContext(FAKE_DIR),
 		);
 
 		let parsed;
@@ -595,7 +578,7 @@ describe('phase_complete safeWarn sanitization (indirect)', () => {
 
 // ========== GROUP 6: evidence/manager error sanitization ==========
 describe('evidence/manager error sanitization', () => {
-	test('loadEvidence catch block sanitizes errors in warn calls', async () => {
+	test('loadEvidence returns a fixed message for invalid JSON', async () => {
 		const { loadEvidence } = await import('../../../src/evidence/manager');
 
 		const tmpDir = fs.realpathSync(
@@ -603,34 +586,19 @@ describe('evidence/manager error sanitization', () => {
 		);
 
 		try {
-			// Create a malformed evidence file
-			fs.mkdirSync(path.join(tmpDir, 'evidence', '1.1'), { recursive: true });
+			const evidenceDir = path.join(tmpDir, '.swarm', 'evidence', '1.1');
+			fs.mkdirSync(evidenceDir, { recursive: true });
 			fs.writeFileSync(
-				path.join(tmpDir, 'evidence', '1.1', 'evidence.json'),
+				path.join(evidenceDir, 'evidence.json'),
 				'{ invalid json }',
 			);
 
-			const originalWarn = console.warn;
-			const warnCalls: string[] = [];
-			console.warn = (...args: any[]) => {
-				warnCalls.push(args.join(' '));
-			};
+			const result = await loadEvidence(tmpDir, '1.1');
 
-			try {
-				const result = await loadEvidence(tmpDir, '1.1');
-
-				// Should return invalid_schema or not_found depending on how JSON parse fails
-				expect(result.status).toMatch(/invalid_schema|not_found/);
-
-				// Any warn calls should be sanitized
-				for (const call of warnCalls) {
-					expect(call).not.toContain('at ');
-					expect(call).not.toContain('src/evidence/manager');
-					expect(call).not.toContain('dist/index.js');
-				}
-			} finally {
-				console.warn = originalWarn;
-			}
+			expect(result).toEqual({
+				status: 'invalid_schema',
+				errors: ['Invalid JSON'],
+			});
 		} finally {
 			fs.rmSync(tmpDir, { recursive: true, force: true });
 		}
@@ -661,75 +629,81 @@ describe('commands error sanitization', () => {
 		}
 	});
 
-	test('promote command returns only error.message in catch blocks', async () => {
+	test('promote command returns a validator rejection without a stack', async () => {
 		const { handlePromoteCommand } = await import(
 			'../../../src/commands/promote'
 		);
 
-		// Call with invalid text that fails validation
-		const result = await handlePromoteCommand('/fake/dir', [
-			'[invalid placeholder]',
+		const result = await handlePromoteCommand(FAKE_DIR, ['x']);
+
+		expect(result).toBe(
+			'Lesson rejected by validator: lesson too short (min 15 chars)',
+		);
+	});
+
+	test('promote command returns only error.message from its catch blocks', async () => {
+		const { handlePromoteCommand } = await import(
+			'../../../src/commands/promote'
+		);
+		const { resolveHiveKnowledgePath } = await import(
+			'../../../src/knowledge/hive-paths'
+		);
+
+		const fromSwarm = await handlePromoteCommand(FAKE_DIR, [
+			'--from-swarm',
+			'no-such-id',
+		]);
+		// A folder where the hive store file belongs makes the direct path throw.
+		fs.mkdirSync(resolveHiveKnowledgePath(), { recursive: true });
+		const direct = await handlePromoteCommand(FAKE_DIR, [
+			'a lesson that is long enough to pass the validator',
 		]);
 
-		// If it returns an error message, it should be sanitized
-		if (result.includes('rejected') || result.includes('Failed')) {
-			expect(result).not.toContain('at ');
-			expect(result).not.toContain('src/commands/promote');
-		}
+		expect(fromSwarm).toBe(
+			'Lesson no-such-id not found in .swarm/knowledge.jsonl',
+		);
+		expect(direct).toContain('EISDIR');
+		expect(direct).not.toMatch(/\n\s+at /);
 	});
 
 	test('curate command returns only error.message in catch block', async () => {
-		const { handleCurateCommand } = await import(
+		const { handleCurateCommand, _internals } = await import(
 			'../../../src/commands/curate'
 		);
+		const original = _internals.checkHivePromotions;
+		_internals.checkHivePromotions = async () => {
+			throw new Error('hive store unavailable');
+		};
 
-		// Call with directory that causes an error
-		const result = await handleCurateCommand(
-			'/nonexistent/path/that/does/not/exist',
-			[],
-		);
+		try {
+			const result = await handleCurateCommand(FAKE_DIR, []);
 
-		// If it returns an error, it should be sanitized
-		if (result.includes('failed') || result.includes('Failed')) {
-			expect(result).not.toContain('at ');
-			expect(result).not.toContain('src/commands/curate');
-			expect(result).not.toContain('stack');
+			expect(result).toBe('❌ Curation failed: hive store unavailable');
+		} finally {
+			_internals.checkHivePromotions = original;
 		}
 	});
 
-	test('dark-matter command uses sanitized console.warn', async () => {
+	test('dark-matter command returns only error.message from its catch block', async () => {
 		const { handleDarkMatterCommand } = await import(
 			'../../../src/commands/dark-matter'
 		);
-
-		const tmpDir = fs.realpathSync(
-			fs.mkdtempSync(path.join(os.tmpdir(), 'dark-matter-sanitize-test-')),
+		const { _internals } = await import(
+			'../../../src/tools/co-change-analyzer'
 		);
+		const original = _internals.detectDarkMatter;
+		_internals.detectDarkMatter = async () => {
+			throw new Error('git unavailable');
+		};
 
 		try {
-			// Create a minimal git repo to trigger dark matter detection
-			fs.mkdirSync(path.join(tmpDir, '.git'), { recursive: true });
+			const result = await handleDarkMatterCommand(FAKE_DIR, []);
 
-			const originalWarn = console.warn;
-			const warnCalls: string[] = [];
-			console.warn = (...args: any[]) => {
-				warnCalls.push(args.join(' '));
-			};
-
-			try {
-				await handleDarkMatterCommand(tmpDir, []);
-
-				// Any warn calls should be sanitized
-				for (const call of warnCalls) {
-					expect(call).not.toContain('at ');
-					expect(call).not.toContain('src/commands/dark-matter');
-					expect(call).not.toContain('dist/index.js');
-				}
-			} finally {
-				console.warn = originalWarn;
-			}
+			expect(result).toBe(
+				'## Dark Matter Analysis Failed\n\nError analyzing git history: git unavailable\n\nEnsure this is a git repository with commit history.',
+			);
 		} finally {
-			fs.rmSync(tmpDir, { recursive: true, force: true });
+			_internals.detectDarkMatter = original;
 		}
 	});
 });
@@ -791,7 +765,7 @@ describe('adversarial error handling', () => {
 
 		const result = await largeErrorTool.execute(
 			{},
-			createToolContext('/fake/dir'),
+			createToolContext(FAKE_DIR),
 		);
 		const parsed = JSON.parse(result);
 
@@ -814,10 +788,7 @@ describe('adversarial error handling', () => {
 			},
 		});
 
-		const result = await circularTool.execute(
-			{},
-			createToolContext('/fake/dir'),
-		);
+		const result = await circularTool.execute({}, createToolContext(FAKE_DIR));
 		const parsed = JSON.parse(result);
 
 		expect(parsed.success).toBe(false);
@@ -835,10 +806,7 @@ describe('adversarial error handling', () => {
 			},
 		});
 
-		const result = await nullThrowTool.execute(
-			{},
-			createToolContext('/fake/dir'),
-		);
+		const result = await nullThrowTool.execute({}, createToolContext(FAKE_DIR));
 		const parsed = JSON.parse(result);
 
 		expect(parsed.success).toBe(false);
@@ -858,7 +826,7 @@ describe('adversarial error handling', () => {
 
 		const result = await undefinedThrowTool.execute(
 			{},
-			createToolContext('/fake/dir'),
+			createToolContext(FAKE_DIR),
 		);
 		const parsed = JSON.parse(result);
 
@@ -879,7 +847,7 @@ describe('adversarial error handling', () => {
 
 		const result = await numberThrowTool.execute(
 			{},
-			createToolContext('/fake/dir'),
+			createToolContext(FAKE_DIR),
 		);
 		const parsed = JSON.parse(result);
 
@@ -900,7 +868,7 @@ describe('adversarial error handling', () => {
 
 		const result = await objectThrowTool.execute(
 			{},
-			createToolContext('/fake/dir'),
+			createToolContext(FAKE_DIR),
 		);
 		const parsed = JSON.parse(result);
 

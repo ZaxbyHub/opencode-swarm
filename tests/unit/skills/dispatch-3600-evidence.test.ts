@@ -260,7 +260,7 @@ test('receipt validation rejects missing and mismatched proof', () => {
 	expect(mismatch.output).toContain('C1 passed');
 }, 30_000);
 
-test('checkpoint emits a runner that copies all frozen inputs and replays each base leg', () => {
+test('checkpoint omits a NEW-SURFACE frozen copy so its base leg sees the missing driver', () => {
 	const { checkpoint, git, read, run, write } = fixture();
 	write('feature.txt', 'head\n');
 	git('commit', '-qam', 'head');

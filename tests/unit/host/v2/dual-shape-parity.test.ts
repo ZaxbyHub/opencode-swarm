@@ -14,7 +14,7 @@
  * src/host/v2/types.ts provenance header).
  */
 
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import {
 	existsSync,
@@ -34,6 +34,7 @@ import type {
 	V2ToolInfo,
 } from '../../../../src/host/v2/types';
 import { TOOL_NAMES } from '../../../../src/tools/tool-metadata';
+import { createIsolatedTestEnv } from '../../../helpers/isolated-test-env';
 import { canonicalMkdtemp } from '../../../helpers/tmpdir';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..', '..', '..');
@@ -196,6 +197,10 @@ function makeMockV2Context(directory: string): {
 	return { ctx, captured };
 }
 
+// Plugin start writes a version check to the cache folder.
+const isolated = createIsolatedTestEnv();
+afterAll(() => isolated.cleanup());
+
 describe('v2 dual-shape entrypoint (issue #3004)', () => {
 	test('bundle default export carries the full dual shape id+server+setup', async () => {
 		const mod = (await import(pathToFileURL(ensureBundle()).href)) as {
@@ -220,7 +225,7 @@ describe('v2 dual-shape entrypoint (issue #3004)', () => {
 			mkdirSync(join(directory, '.opencode'), { recursive: true });
 			writeFileSync(
 				join(directory, '.opencode', 'opencode-swarm.json'),
-				'{"memory":{"enabled":true}}',
+				'{"version_check":false,"memory":{"enabled":true}}',
 			);
 			const mod = (await import(pathToFileURL(ensureBundle()).href)) as {
 				default?: { setup?: (ctx: unknown) => Promise<unknown> };
@@ -287,6 +292,12 @@ describe('v2 dual-shape entrypoint (issue #3004)', () => {
 	test('setup registers lifecycle hooks and returns a resolvable cleanup', async () => {
 		const directory = canonicalMkdtemp('swarm-v2-life-');
 		try {
+			// A late version check would write after the env is restored.
+			mkdirSync(join(directory, '.opencode'), { recursive: true });
+			writeFileSync(
+				join(directory, '.opencode', 'opencode-swarm.json'),
+				'{"version_check":false}',
+			);
 			const mod = (await import(pathToFileURL(ensureBundle()).href)) as {
 				default?: { setup?: (ctx: unknown) => Promise<() => Promise<void>> };
 			};

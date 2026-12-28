@@ -4,7 +4,7 @@ description: Run a graph-guided, tool-augmented PR review using context packing,
 disable-model-invocation: true
 metadata:
   audience: swarm-plugin
-  swarm-contract-digest: "e1b0dd5714c2"
+  swarm-contract-digest: "5cb15d20723e"
 ---
 
 # /swarm-pr-review
@@ -1372,7 +1372,7 @@ Before final output:
 - distinguish confirmed from plausible-but-unverified,
 - include disproved agent/tool claims,
 - keep final comments actionable,
-- persist the per-lane cost/yield ledger (`scripts/cost-yield-ledger.sh` over the harness-recovered lane rows; see `references/lane-cost-recovery.md`) to the run artifacts and state the paired per-finding cost aggregate in the synthesis (#3605 AC4).
+- persist the per-lane cost/yield ledger (`scripts/cost-yield-ledger.sh` over the harness-recovered lane rows; see `references/lane-cost-recovery.md`) to the run artifacts and state the paired per-finding cost aggregate, with any excluded-row count, in the synthesis (#3605 AC4).
 
 ### Finding ID format
 

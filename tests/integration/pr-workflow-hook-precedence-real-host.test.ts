@@ -7,8 +7,10 @@ import {
 	findByCorrelationId,
 	recordPendingDelegation,
 } from '../../src/background/pending-delegations.js';
+import { awaitBundledSkillsMaterialization } from '../../src/config/bundled-skills.js';
 import { transitionTaskWorkflowEvidence } from '../../src/gate-evidence.js';
 import { getPendingCoderScope } from '../../src/hooks/delegation-gate.js';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import {
 	_test_exports,
 	activatePrWorkflow,
@@ -57,6 +59,12 @@ describe('PR workflow gate has authoritative real-host Task precedence', () => {
 		cleanupIsolatedEnv = createIsolatedTestEnv().cleanup;
 		directory = createKnowledgeProject();
 		plugin = await bootKnowledgeHost(directory);
+		// Plugin start copies the bundled skills after server() resolves. Join
+		// that copy so it cannot still be writing when teardown deletes the folder.
+		// A 'failed' copy has settled too.
+		expect(['ready', 'failed']).toContain(
+			await awaitBundledSkillsMaterialization(directory, 15_000),
+		);
 		_test_exports.resolveCurrentGitHead = () => HEAD_SHA;
 		_test_exports.resolveCurrentGitHeadAsync = async () => HEAD_SHA;
 		_test_exports.resolvePrWorkflowRevisionDigest = () => REVISION_DIGEST;
@@ -75,9 +83,10 @@ describe('PR workflow gate has authoritative real-host Task precedence', () => {
 		_test_exports.resolveRemoteRefsContainingHeadAsync = async () => [
 			'refs/remotes/origin/pr-head',
 		];
-	});
+	}, 120_000);
 
-	afterEach(() => {
+	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(directory);
 		_test_exports.resetTrackedStateCache();
 		_test_exports.resolveCurrentGitHead = originalResolveCurrentGitHead;
 		_test_exports.resolveCurrentGitHeadAsync =

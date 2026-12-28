@@ -21,6 +21,7 @@ import {
 	isCommandFailure,
 } from '../../../src/commands/registry.js';
 import { DEFAULT_QA_GATES } from '../../../src/db/qa-gate-profile.js';
+import { cliChildEnv } from '../../helpers/cli-child-env';
 import { canonicalTmpDir as canonicalProjectTempRoot } from '../../helpers/tmpdir.js';
 
 function makeContext(directory: string, args: string[] = []): CommandContext {
@@ -152,6 +153,7 @@ describe('issue #2633 CLI acceptance checks', () => {
 			[path.join(repoRoot, 'src', 'cli', 'index.ts'), 'ci', '--json'],
 			{
 				cwd: repoRoot,
+				env: cliChildEnv(),
 				encoding: 'utf8',
 				stdio: ['ignore', 'pipe', 'pipe'],
 				timeout: 15_000,
@@ -192,6 +194,7 @@ describe('issue #2633 CLI acceptance checks', () => {
 				[path.join(repoRoot, 'src/cli/index.ts'), ...args],
 				{
 					cwd: repoRoot,
+					env: cliChildEnv(),
 					encoding: 'utf8',
 					input: undefined,
 					stdio: ['ignore', 'pipe', 'pipe'],
@@ -285,6 +288,7 @@ if (red.length === 0) process.exit(1);
 			['--smol', '-e', mutation],
 			{
 				cwd: sourceRoot,
+				env: cliChildEnv(),
 				encoding: 'utf8',
 				input: undefined,
 				stdio: ['ignore', 'pipe', 'pipe'],

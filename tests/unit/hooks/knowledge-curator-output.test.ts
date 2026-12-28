@@ -32,11 +32,12 @@ import {
 	recordPhaseAgentDispatch,
 	resetSwarmState,
 } from '../../../src/state';
+import { fileTempRoot } from '../../helpers/file-temp-root';
 
+const TMP_PROJECT = fileTempRoot('knowledge-');
 // =============================================================================
 // Mock modules using bun:test native mock.module
 // =============================================================================
-
 // Mock knowledge-store module
 const mockTransactKnowledge = mock(
 	async <T>(
@@ -88,7 +89,6 @@ mock.module('../../../src/hooks/knowledge-store.js', () => ({
 	}),
 	computeOutcomeSignal: () => 0,
 }));
-
 // Mock knowledge-validator module
 const mockValidateLesson = mock(() => ({
 	valid: true,
@@ -166,10 +166,10 @@ describe('curateAndStoreSwarm return value verification (Task 3.1)', () => {
 
 		// Set default mock return values
 		mockResolveSwarmKnowledgePath.mockReturnValue(
-			'/project/.swarm/knowledge.jsonl',
+			`${TMP_PROJECT}/.swarm/knowledge.jsonl`,
 		);
 		mockResolveSwarmRejectedPath.mockReturnValue(
-			'/project/.swarm/rejected.jsonl',
+			`${TMP_PROJECT}/.swarm/rejected.jsonl`,
 		);
 		mockReadKnowledge.mockResolvedValue([]);
 		mockAppendRejectedLesson.mockResolvedValue(undefined);
@@ -197,7 +197,7 @@ describe('curateAndStoreSwarm return value verification (Task 3.1)', () => {
 			[],
 			'test-project',
 			{ phase_number: 1 },
-			'/project',
+			TMP_PROJECT,
 			defaultConfig,
 		);
 
@@ -235,7 +235,7 @@ describe('curateAndStoreSwarm return value verification (Task 3.1)', () => {
 			lessons,
 			'test-project',
 			{ phase_number: 1 },
-			'/project',
+			TMP_PROJECT,
 			defaultConfig,
 		);
 
@@ -274,7 +274,7 @@ describe('curateAndStoreSwarm return value verification (Task 3.1)', () => {
 			lessons,
 			'test-project',
 			{ phase_number: 1 },
-			'/project',
+			TMP_PROJECT,
 			defaultConfig,
 		);
 
@@ -320,7 +320,7 @@ describe('curateAndStoreSwarm return value verification (Task 3.1)', () => {
 			lessons,
 			'test-project',
 			{ phase_number: 1 },
-			'/project',
+			TMP_PROJECT,
 			defaultConfig,
 		);
 
@@ -387,7 +387,7 @@ describe('curateAndStoreSwarm return value verification (Task 3.1)', () => {
 			lessons,
 			'test-project',
 			{ phase_number: 1 },
-			'/project',
+			TMP_PROJECT,
 			defaultConfig,
 		);
 
@@ -414,7 +414,7 @@ describe('curateAndStoreSwarm return value verification (Task 3.1)', () => {
 			lessons,
 			'test-project',
 			{ phase_number: 1 },
-			'/project',
+			TMP_PROJECT,
 			defaultConfig,
 		);
 
@@ -450,7 +450,7 @@ describe('curateAndStoreSwarm return value verification (Task 3.1)', () => {
 			lessons,
 			'test-project',
 			{ phase_number: 1 },
-			'/project',
+			TMP_PROJECT,
 			defaultConfig,
 		);
 
@@ -468,7 +468,7 @@ describe('curateAndStoreSwarm return value verification (Task 3.1)', () => {
 			['Test lesson'],
 			'test-project',
 			{ phase_number: 1 },
-			'/project',
+			TMP_PROJECT,
 			defaultConfig,
 		);
 

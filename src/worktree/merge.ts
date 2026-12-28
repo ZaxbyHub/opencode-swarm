@@ -18,6 +18,7 @@ import {
 	recoveryReadErrored,
 } from '../turbo/lean/recovery';
 import { log } from '../utils';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
 import { type BunCompatSubprocess, bunSpawn } from '../utils/bun-compat';
 import {
 	isSpawnCwdMissing,
@@ -218,6 +219,7 @@ async function runGit(
 			stdout: 'pipe' as const,
 			stderr: 'pipe' as const,
 			env: { ...process.env, LC_ALL: 'C' },
+			envOverrides: agentChildEnvOverrides(),
 		});
 		// The Bun path reports process-creation failure synchronously (now as a
 		// value, not a throw); the Node path reports it asynchronously via the

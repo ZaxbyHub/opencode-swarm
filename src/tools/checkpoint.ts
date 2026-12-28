@@ -34,6 +34,8 @@ import { tryAcquireLock } from '../parallel/file-locks.js';
 import { readLedgerEvents } from '../plan/ledger.js';
 import { loadPlan } from '../plan/manager.js';
 import { derivePlanId, derivePlanIdentityHash } from '../plan/utils.js';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
+import { mergeEnvForChild } from '../utils/bun-compat.js';
 import {
 	GitBinaryMissingError,
 	GitSpawnCwdError,
@@ -580,6 +582,7 @@ function runGitBounded(
 				stdio: ['ignore', 'pipe', 'pipe'],
 				windowsHide: true,
 				maxBuffer: GIT_MAX_BUFFER_BYTES,
+				env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
 			},
 		);
 

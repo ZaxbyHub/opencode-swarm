@@ -18,6 +18,9 @@ import {
 	type CurationAuthorizationInput,
 	type CurationContext,
 } from '../../../src/knowledge/curation-policy.js';
+import { fileTempRoot } from '../../helpers/file-temp-root';
+
+const DIRECTORY = fileTempRoot('config-mismatch-');
 
 const baseConfig = (): KnowledgeConfig => KnowledgeConfigSchema.parse({});
 
@@ -32,7 +35,7 @@ const ownedEntry = (): CurationTargetEntry => ({
 const baseInput = (
 	overrides: Partial<CurationAuthorizationInput> = {},
 ): CurationAuthorizationInput => ({
-	directory: '/fake/dir',
+	directory: DIRECTORY,
 	action: 'archive',
 	entryId: 'entry-1',
 	evidenceScope: 'local-session',

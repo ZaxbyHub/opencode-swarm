@@ -12,6 +12,7 @@ import {
 	clearLegacyCoderSettlementTransferPending,
 	compactBackgroundDelegations,
 	findByCorrelationId,
+	markTerminalCloseoutStepCompleted,
 	recordDelegationIngestionResult,
 	recordPendingDelegation,
 } from '../../../src/background/pending-delegations';
@@ -26,6 +27,7 @@ import {
 	releaseCoderDispatchOwnership,
 } from '../../../src/workflow/coder-settlement';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
+import { raiseSnapshotGitLimit } from './_git-snapshot-limit';
 import { registerSettledWriteFailureReplayTest } from './completion-observer-worktree-handoff-replay-case';
 
 const TASK_ID = '4.2';
@@ -65,8 +67,10 @@ describe('#3409 background worktree settlement handoff ordering', () => {
 	let directory = '';
 	let worktreePath = '';
 	let cleanup = (): void => {};
+	let restoreGitLimit = (): void => {};
 
 	beforeEach(() => {
+		restoreGitLimit = raiseSnapshotGitLimit();
 		resetSwarmState();
 		const safe = createSafeTestDir('bg-worktree-handoff-3409-');
 		directory = safe.dir;
@@ -90,6 +94,7 @@ describe('#3409 background worktree settlement handoff ordering', () => {
 	});
 
 	afterEach(() => {
+		restoreGitLimit();
 		observerInternals.transferCoderSettlementToBackground = realTransfer;
 		observerInternals.sleep = realSleep;
 		observerInternals.updateCoderSettlement = realUpdateCoderSettlement;
@@ -427,6 +432,19 @@ describe('#3409 background worktree settlement handoff ordering', () => {
 		const prepared = await cleanupObserver.prepareAdvisories('parent');
 		if (prepared)
 			await cleanupObserver.ackObservedAdvisories('parent', prepared.messages);
+		// The recovery proof needs a compacted record: finish the closeout
+		// first, because a record with a pending step keeps its bodies.
+		const pendingCloseout = findByCorrelationId(directory, CORRELATION_ID);
+		for (const step of ['parent_advisory', 'ingestion_commit'] as const) {
+			expect(
+				await markTerminalCloseoutStepCompleted(
+					directory,
+					CORRELATION_ID,
+					pendingCloseout!.terminalResult!.eventId,
+					step,
+				),
+			).toBe(true);
+		}
 		await compactBackgroundDelegations(directory, { force: true });
 		const summary = findByCorrelationId(directory, CORRELATION_ID);
 		expect(summary).toBeDefined();

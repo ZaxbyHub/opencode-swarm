@@ -16,11 +16,13 @@ import {
 	createPrWorkflowResponseGate,
 	_internals as responseGateInternals,
 } from '../../../src/hooks/pr-workflow-response-gate.js';
+import { disableSkillContractCopy } from '../../helpers/skill-contract-copy.js';
 
 let directory = '';
 const originalReadPrWorkflowGateState =
 	responseGateInternals.readPrWorkflowGateState;
 
+disableSkillContractCopy();
 beforeEach(() => {
 	directory = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'pr-cancel-')));
 	responseGateInternals.readPrWorkflowGateState =

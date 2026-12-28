@@ -215,11 +215,16 @@ import { createKnowledgeCuratorHook } from './hooks/knowledge-curator.js';
 import {
 	bumpKnowledgeGeneration,
 	createKnowledgeInjectorHook,
+	drainKnowledgeInjectionWrites,
 } from './hooks/knowledge-injector.js';
 import { materializeSystemGuidanceInPlace } from './hooks/messages-transform.js';
 import { microReflectorAfter } from './hooks/micro-reflector.js';
 import { maybeEmitNonArchitectAdvisory } from './hooks/non-architect-advisory.js';
-import { isTaskToolId, normalizeToolName } from './hooks/normalize-tool-name';
+import {
+	isTaskToolId,
+	normalizeToolName,
+	normalizeToolNameLowerCase,
+} from './hooks/normalize-tool-name';
 import {
 	loadPlanTaskIdContext,
 	toTaskIdPlanContextOptions,
@@ -381,6 +386,12 @@ import { reconcilePrWorkflowCheckoutReceipts } from './tools/prepare-pr-workflow
 import { createTrainingCaptureObserver } from './training/capture.js';
 import { error, log, sanitizeDiagnosticScope, warn } from './utils';
 import { pushAdvisory } from './utils/advisory-queue';
+import {
+	AGENT_SHELL_ENV,
+	type AgentShellCall,
+	agentShellCallKey,
+	HUMAN_ONLY_OVERRIDE_ENV,
+} from './utils/agent-shell-marker';
 import { setGitBinaryOverride } from './utils/git-executable';
 import {
 	ENSURE_SWARM_GIT_EXCLUDED_OUTER_TIMEOUT_MS,
@@ -418,6 +429,13 @@ const MAX_TRACKED_HEARTBEAT_SESSIONS = 500;
 /** One-shot bridge suppression for the messages transform immediately after compaction. */
 const _architectCompactionPending = new Map<string, true>();
 const MAX_TRACKED_ARCHITECT_COMPACTIONS = 500;
+/**
+ * Agent shell calls that have not ended: (callID, session) key to callID. A
+ * human's own `!cmd` also fires `shell.env`, but its callID is never here. No
+ * time limit, as a permission prompt can wait; the cap bounds calls not ended.
+ */
+const _agentShellCalls = new Map<string, string>();
+const MAX_TRACKED_AGENT_SHELL_CALLS = 1024;
 // Session-deletion is a user-visible host event. Receipt reconciliation keeps
 // its own checkout lock and may outlive this budget; the short event-level
 // deadline prevents slow Git/stash inventory from delaying host delivery while
@@ -445,6 +463,15 @@ export function capSessionMap<K, V>(
 		if (oldest === undefined || oldest === justInserted) break;
 		map.delete(oldest);
 	}
+}
+
+/** Remember `call` when its tool runs a shell command. */
+function trackAgentShellCall(call: AgentShellCall): void {
+	const { tool, callID } = call;
+	if (typeof tool !== 'string' || typeof callID !== 'string' || !callID) return;
+	if (!/^(bash|shell)$/.test(normalizeToolNameLowerCase(tool))) return;
+	_agentShellCalls.set(agentShellCallKey(call), callID);
+	capSessionMap(_agentShellCalls, MAX_TRACKED_AGENT_SHELL_CALLS);
 }
 
 // ---------------------------------------------------------------------------
@@ -742,6 +769,8 @@ const PACKAGE_ROOT = path.resolve(
 // pathological filesystems (antivirus interception, NFS stalls) — on timeout we
 // fail open and the command-path sync remains a backstop.
 const SYNC_BUNDLED_SKILLS_TIMEOUT_MS = 2_000;
+/** Longest time dispose waits for knowledge-injection bookkeeping. */
+const KNOWLEDGE_WRITES_DISPOSE_TIMEOUT_MS = 2_000;
 /** Issue #2104: hard budget for the deferred post-init background maintenance pass. */
 const BACKGROUND_MAINTENANCE_INIT_TIMEOUT_MS = 10_000;
 
@@ -1466,7 +1495,7 @@ async function initializeOpenCodeSwarm(
 	//   - loadPluginConfigWithMetaAsync does only `stat`+`readFile`+pure
 	//     computation; writes nothing other `init` steps read.
 	//   - ensureSwarmGitExcluded's `quiet` option is currently void-discarded
-	//     (`src/utils/gitignore-warning.ts:223-224`), so passing `{ quiet: false }`
+	//     (`src/utils/gitignore-warning.ts`), so passing `{ quiet: false }`
 	//     is behavior-identical to the prior `{ quiet: config.quiet }`.
 	//   - `_swarmGitExcludedChecked` deduplication is sync check-and-set before
 	//     any `await`, so parallel invocation cannot double-spawn git.
@@ -1517,7 +1546,7 @@ async function initializeOpenCodeSwarm(
 		bootstrapStateWritesEnabled && hasGitMarkerAncestor(bootstrapRoot)
 			? withTimeout(
 					// `quiet` defaults to false; the option is currently void-discarded in
-					// `ensureSwarmGitExcluded` (src/utils/gitignore-warning.ts:223-224), so
+					// `ensureSwarmGitExcluded` (src/utils/gitignore-warning.ts), so
 					// dropping `{ quiet: config.quiet }` is behavior-identical AND lets us
 					// parallelize without waiting on the config read.
 					ensureSwarmGitExcludedForInit(bootstrapRoot),
@@ -4132,6 +4161,8 @@ async function initializeOpenCodeSwarm(
 		return Promise.resolve();
 	};
 
+	let knowledgeWritesDrain: Promise<void> | undefined;
+
 	return {
 		name: 'opencode-swarm',
 		// Issue #4129: explicit agent model pins for the v2 registration snapshot
@@ -4200,6 +4231,27 @@ async function initializeOpenCodeSwarm(
 					error: err instanceof Error ? err.message : String(err),
 				});
 			}
+			// Last: while snapshot coordination is closing, a new instance of this
+			// root cannot start. The tracked writes use files only; an injection run
+			// still in flight can reopen the DB (loadPlan), as it could before.
+			// Kept after a timeout only, so a repeated dispose does not wait for a
+			// hung write again but does wait for work that is new since a success.
+			knowledgeWritesDrain ??= withTimeoutSignal(
+				(signal) => drainKnowledgeInjectionWrites(bootstrapRoot, signal),
+				KNOWLEDGE_WRITES_DISPOSE_TIMEOUT_MS,
+				new Error(
+					`knowledge bookkeeping still running after ${KNOWLEDGE_WRITES_DISPOSE_TIMEOUT_MS}ms`,
+				),
+			)
+				.then(() => {
+					knowledgeWritesDrain = undefined;
+				})
+				.catch((err: unknown) => {
+					log('dispose knowledge-write drain failed (non-fatal)', {
+						error: err instanceof Error ? err.message : String(err),
+					});
+				});
+			await knowledgeWritesDrain;
 		},
 
 		// Register all agents
@@ -4985,6 +5037,7 @@ async function initializeOpenCodeSwarm(
 		// Track tool usage + guardrails
 		// biome-ignore lint/suspicious/noExplicitAny: Plugin API requires generic hook wrappers
 		'tool.execute.before': (async (input: any, output: any) => {
+			trackAgentShellCall(input);
 			if (process.env.DEBUG_SWARM)
 				// biome-ignore lint/suspicious/noConsole: DEBUG_SWARM diagnostic output — only fires when explicitly enabled
 				console.error(
@@ -5441,6 +5494,8 @@ async function initializeOpenCodeSwarm(
 					);
 				}
 			} catch (err) {
+				// A denied call never reaches tool.execute.after.
+				_agentShellCalls.delete(agentShellCallKey(input));
 				// A fail-closed gate denied this call. Count the denial, record it as
 				// a trajectory failure, and APPEND escalating guidance to the message
 				// the agent reads — then rethrow the SAME object so the host still
@@ -5544,6 +5599,7 @@ async function initializeOpenCodeSwarm(
 		// Track tool usage + guardrails (after)
 		// biome-ignore lint/suspicious/noExplicitAny: Plugin API requires generic hook wrappers
 		'tool.execute.after': (async (input: any, output: any) => {
+			_agentShellCalls.delete(agentShellCallKey(input));
 			const _dbg = !!process.env.DEBUG_SWARM;
 			const _toolName = normalizeToolName(input.tool) ?? input.tool;
 			if (_dbg)
@@ -6269,6 +6325,19 @@ async function initializeOpenCodeSwarm(
 				console.error(`[DIAG] toolAfter COMPLETE tool=${_toolName}`);
 			// biome-ignore lint/suspicious/noExplicitAny: Plugin API requires generic hook wrappers
 		}) as any,
+
+		// Mark agent shell calls, so that the CLI refuses human-only commands
+		// from them. The host merges `output.env` over its own environment, so
+		// blanking is the only way to drop an inherited override. OpenCode 2
+		// has no such hook; there the CLI reads the host's own session variable.
+		'shell.env': async (
+			input: { callID?: string },
+			output: { env: Record<string, string> },
+		): Promise<void> => {
+			if (![..._agentShellCalls.values()].includes(input.callID ?? '')) return;
+			output.env[AGENT_SHELL_ENV] = '1';
+			output.env[HUMAN_ONLY_OVERRIDE_ENV] = '';
+		},
 
 		// Track agent delegations and active agent
 		// biome-ignore lint/suspicious/noExplicitAny: Plugin API requires generic hook wrappers

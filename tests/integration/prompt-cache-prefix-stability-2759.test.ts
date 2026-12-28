@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { rmSync } from 'node:fs';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import {
 	buildRealtimeLearningNudge,
 	recordRealtimeLearningToolCall,
@@ -89,7 +90,10 @@ beforeAll(async () => {
 	);
 });
 
-afterAll(() => {
+afterAll(async () => {
+	await drainKnowledgeInjectionWrites(hostDirectory);
+	await drainKnowledgeInjectionWrites(nudgeHostDirectory);
+	await drainKnowledgeInjectionWrites(disabledEnhancerHostDirectory);
 	resetSwarmState();
 	resetRealtimeLearningNudgeState();
 	try {

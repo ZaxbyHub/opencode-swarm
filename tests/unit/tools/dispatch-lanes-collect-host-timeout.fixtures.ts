@@ -40,9 +40,9 @@ export function createCollectLaneTimeoutFixture(
 	// `{ deterministicClock: false }`. Under the pinned default the deadline
 	// NEVER advances, so such a scenario would poll forever instead of
 	// degrading on the real clock. Current silent inheritors of the pin:
-	// collect-transport-recovery, collect-wait-budget,
-	// transport-validator-timeout, collect-nondestructive-observer,
-	// collect-pending-identities.
+	// collect-wait-budget, collect-nondestructive-observer,
+	// collect-pending-identities. collect-transport-recovery and
+	// transport-validator-timeout pin again in beforeEach.
 	const pinCollectionClock = () => {
 		_internals.now = () => DETERMINISTIC_COLLECTION_EPOCH;
 	};

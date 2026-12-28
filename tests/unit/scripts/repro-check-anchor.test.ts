@@ -111,7 +111,7 @@ function anchor(repo: string): string {
 	expect(lines).toHaveLength(1);
 	const receipt = lines[0] ?? '';
 	expect(receipt).toMatch(
-		/^issue-tracer-checkpoint-v1 slug=issue-2566 manifest=[0-9a-f]{40} semantics=[0-9a-f]{40} tree=[0-9a-f]{40}$/,
+		/^issue-tracer-checkpoint-v1 slug=issue-2566 manifest=[0-9a-f]{40} semantics=[0-9a-f]{40} tree=[0-9a-f]{40} copies=[0-9a-f]{40}$/,
 	);
 	return receipt;
 }

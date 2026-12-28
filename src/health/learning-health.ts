@@ -166,7 +166,7 @@ const HEALTH_SOURCES_TABLE: Record<HealthSourceId, HealthSourceRegistration> = {
 		alarms: ['archive_activity_mismatch'],
 	},
 	delegation_ledger: {
-		producer: 'src/background/delegation-health.ts:622',
+		producer: 'src/background/delegation-health.ts:659',
 		readers: [
 			'src/services/status-service.ts',
 			'src/services/diagnose-service.ts',
@@ -1452,7 +1452,7 @@ export function observeCloseArchive(input: {
 
 /**
  * Observe one delegation-ledger health collection. Raises at pressure ≥ 0.8
- * (near the 4 MiB recovery bound) or on the compact-overdue / fail-closed
+ * (near the recovery bound) or on the compact-overdue / fail-closed
  * bands; clears below 0.7 (hysteresis). `uncertain` surfaces recovery
  * observation failures as closed reason codes.
  */

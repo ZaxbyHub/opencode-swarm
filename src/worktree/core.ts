@@ -24,6 +24,7 @@ import { LOCK_TIMEOUT_MS } from '../parallel/file-locks';
 import { clearLiveLaneOwner } from '../parallel/lane-owners';
 import { advisoryWarn } from '../services/warning-buffer';
 import { log } from '../utils';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
 import {
 	renameSyncWithRetry,
 	unlinkSyncWithRetry,
@@ -362,6 +363,7 @@ async function runGit(
 			stdout: 'pipe' as const,
 			stderr: 'pipe' as const,
 			env: { ...process.env, LC_ALL: 'C' },
+			envOverrides: agentChildEnvOverrides(),
 		});
 	} catch (error) {
 		return {
@@ -469,6 +471,7 @@ export async function checkPathBudget(
 				stdout: 'pipe' as const,
 				stderr: 'ignore' as const,
 				env: { ...process.env, LC_ALL: 'C' },
+				envOverrides: agentChildEnvOverrides(),
 			},
 		);
 	} catch {
@@ -1833,6 +1836,7 @@ async function runLandedGit(args: string[], cwd: string): Promise<GitResult> {
 			stdout: 'pipe' as const,
 			stderr: 'pipe' as const,
 			env: { ...process.env, LC_ALL: 'C' },
+			envOverrides: agentChildEnvOverrides(),
 		});
 	} catch (error) {
 		throw new Error(

@@ -13,6 +13,7 @@ import {
 	executePhaseComplete,
 	phaseCompleteReceiptInternals,
 } from '../../../src/tools/phase-complete';
+import { createIsolatedTestEnv } from '../../helpers/isolated-test-env';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 
 /**
@@ -134,12 +135,14 @@ function writeFixture(directory: string): Plan {
 	return plan;
 }
 
+let isolated: ReturnType<typeof createIsolatedTestEnv>;
 describe('phase_complete stale-cursor docs gate (issue #2702)', () => {
 	let directory: string;
 	let cleanup: () => void;
 	let savedXdgConfigHome: string | undefined;
 
 	beforeEach(() => {
+		isolated = createIsolatedTestEnv();
 		({ dir: directory, cleanup } = createSafeTestDir('phase-complete-stale-'));
 		// Prevent the user's global opencode config from being merged into the
 		// fixture — same rationale as the docs-participation-recovery fixture.
@@ -159,6 +162,8 @@ describe('phase_complete stale-cursor docs gate (issue #2702)', () => {
 			process.env.XDG_CONFIG_HOME = savedXdgConfigHome;
 		}
 		cleanup();
+		// Last: it restores the values from before this test.
+		isolated.cleanup();
 	});
 
 	test('cursor-mistagged docs receipt unblocks phase 3 and is normalized to it', async () => {

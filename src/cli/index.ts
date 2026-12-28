@@ -26,6 +26,10 @@ import { DEFAULT_AGENT_CONFIGS } from '../config/constants.js';
 import { CONFIG_SCHEMA_REF } from '../config/project-init.js';
 import { safeRealpathSync } from '../tools/repo-graph/safe-realpath.js';
 import {
+	HUMAN_ONLY_OVERRIDE_ENV,
+	isAgentShell,
+} from '../utils/agent-shell-marker.js';
+import {
 	renameSyncWithRetry,
 	unlinkSyncWithRetry,
 } from '../utils/atomic-write.js';
@@ -2103,6 +2107,8 @@ export async function run(args: string[]): Promise<number> {
 	// shell-guardrail bypass (e.g. variable indirection) still meets a second
 	// gate at the entry point (issue #2033 PR review, CC-2). Scripts that
 	// genuinely need this path opt in with SWARM_ALLOW_HUMAN_ONLY_CLI=1.
+	// A process that carries an agent mark is refused first, whatever the TTY
+	// or the opt-in say: an agent can allocate a pty and set the variable.
 	let policy = (resolved.entry as { toolPolicy?: string }).toolPolicy;
 	if (!policy) {
 		// resolveCommand dereferences pure (handler-less) aliases to their
@@ -2119,10 +2125,19 @@ export async function run(args: string[]): Promise<number> {
 			policy = target?.toolPolicy;
 		}
 	}
+	const operatorOnly = policy === 'human-only' || policy === 'restricted';
+	if (operatorOnly && isAgentShell(process.env)) {
+		console.error(
+			`Refusing to run human-only command '${resolved.key}' from an agent shell. ` +
+				'Run it yourself in a separate terminal, one that no agent started: ' +
+				'a host that was started from an agent shell passes the agent mark on to every command it runs, your own `!` commands included.',
+		);
+		return 1;
+	}
 	if (
-		(policy === 'human-only' || policy === 'restricted') &&
+		operatorOnly &&
 		!process.stdout.isTTY &&
-		process.env.SWARM_ALLOW_HUMAN_ONLY_CLI !== '1'
+		process.env[HUMAN_ONLY_OVERRIDE_ENV] !== '1'
 	) {
 		console.error(
 			`Refusing to run human-only command '${resolved.key}' from a non-interactive shell. ` +

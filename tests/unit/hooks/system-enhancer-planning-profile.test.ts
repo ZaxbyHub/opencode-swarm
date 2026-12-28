@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ExecutionProfile, Plan } from '../../../src/config/plan-schema';
+import { drainKnowledgeInjectionWrites } from '../../../src/hooks/knowledge-injector';
 import {
 	isGuidanceCarrier,
 	isRenderableGuidance,
@@ -70,7 +71,8 @@ describe('system-enhancer planning-profile runtime injection', () => {
 		await writeFile(join(directory, '.swarm', 'context.md'), '# Context\n');
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(directory);
 		resetSwarmState();
 		resetStartupLedgerCheck();
 		try {

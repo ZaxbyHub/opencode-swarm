@@ -11,6 +11,7 @@ import {
 	phaseCompleteReceiptInternals,
 } from '../../../src/tools/phase-complete';
 import type { GateResult } from '../../../src/tools/phase-complete/gates/types';
+import { createIsolatedTestEnv } from '../../helpers/isolated-test-env';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 import { writeRetroBundle } from './_phase-complete-test-helpers';
 
@@ -47,10 +48,12 @@ function inventory(root: string): string[] {
 	return found.sort();
 }
 
+let isolated: ReturnType<typeof createIsolatedTestEnv>;
 describe('phase_complete aggregate observational preflight', () => {
 	let directory: string;
 
 	beforeEach(() => {
+		isolated = createIsolatedTestEnv();
 		resetSwarmState();
 		directory = canonicalMkdtemp('phase-aggregate-preflight-');
 		fs.mkdirSync(path.join(directory, '.swarm', 'evidence'), {
@@ -76,12 +79,16 @@ describe('phase_complete aggregate observational preflight', () => {
 	});
 
 	afterEach(() => {
-		Object.assign(phaseCompletePreflightInternals, original);
-		Object.assign(phaseCompleteReceiptInternals, originalReceipts);
-		Object.assign(phaseCompleteCommitInternals, originalCommit);
-		resetSwarmState();
-		closeProjectDb(directory);
-		fs.rmSync(directory, { recursive: true, force: true }); // #2480
+		try {
+			Object.assign(phaseCompletePreflightInternals, original);
+			Object.assign(phaseCompleteReceiptInternals, originalReceipts);
+			Object.assign(phaseCompleteCommitInternals, originalCommit);
+			resetSwarmState();
+			closeProjectDb(directory);
+			fs.rmSync(directory, { recursive: true, force: true }); // #2480
+		} finally {
+			isolated.cleanup();
+		}
 	});
 
 	test('public tool returns all blockers and performs no writes or review dispatch', async () => {

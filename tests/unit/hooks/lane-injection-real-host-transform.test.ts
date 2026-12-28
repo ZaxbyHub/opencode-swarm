@@ -23,6 +23,7 @@ import {
 	createKnowledgeInjectorHook,
 	DELEGATE_DIRECTIVE_BLOCK_TAG,
 	DELEGATE_INJECT_HARD_CHAR_CAP,
+	drainKnowledgeInjectionWrites,
 	_internals as injectorInternals,
 } from '../../../src/hooks/knowledge-injector.js';
 import type { RankedEntry } from '../../../src/hooks/knowledge-reader.js';
@@ -164,7 +165,8 @@ describe('lane injection via the real messages.transform hook (issue #2045)', ()
 		swarmState.activeAgent.set(SESSION_ID, 'reviewer');
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(dir);
 		injectorInternals.searchKnowledge = realSearch;
 		swarmState.activeAgent.delete(SESSION_ID);
 		if (prevHome === undefined) delete process.env.HOME;

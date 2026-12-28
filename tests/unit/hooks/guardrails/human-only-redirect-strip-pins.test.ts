@@ -47,24 +47,24 @@ const RUN = 'bunx opencode-swarm run';
 /** [command, cells, reason]; every row is AAAA|A at main unless noted. */
 const REFUSED_ROWS: [string, string, RegExp][] = [
 	// a redirection inside a shell launcher's quoted payload
-	[`bash -c '${RUN} 2>&1 ${A}'`, 'BBAA|B', HUMAN_ONLY],
-	[`sh -c "${RUN} 2>&1 ${A}"`, 'BBAA|B', HUMAN_ONLY],
-	[`bash -c "${RUN} >/dev/null ${A}"`, 'BBAA|B', HUMAN_ONLY],
+	[`bash -c '${RUN} 2>&1 ${A}'`, 'BBBB|B', HUMAN_ONLY],
+	[`sh -c "${RUN} 2>&1 ${A}"`, 'BBBB|B', HUMAN_ONLY],
+	[`bash -c "${RUN} >/dev/null ${A}"`, 'BBBB|B', HUMAN_ONLY],
 	// a two-word human-only command with the redirection before both words
-	[`${RUN} 2>&1 memory import`, 'BBAA|B', HUMAN_ONLY],
-	[`${RUN} 2>&1 knowledge hive-quarantine`, 'BBAA|B', HUMAN_ONLY],
+	[`${RUN} 2>&1 memory import`, 'BBBB|B', HUMAN_ONLY],
+	[`${RUN} 2>&1 knowledge hive-quarantine`, 'BBBB|B', HUMAN_ONLY],
 	// a handle other than 2
-	[`${RUN} 1>&2 ${A}`, 'BBAA|B', HUMAN_ONLY],
+	[`${RUN} 1>&2 ${A}`, 'BBBB|B', HUMAN_ONLY],
 	// tab-separated words and redirections (main refused these as "unsafe
 	// text"; the reason is now the human-only command itself)
 	[`bunx\topencode-swarm\trun\t2>&1\t${A}`, 'BBBB|B', HUMAN_ONLY],
 	[`${RUN}\t>/dev/null\t${A}`, 'BBBB|B', HUMAN_ONLY],
 	// the redirected call is the body of a compound command
-	[`if true; then ${RUN} 2>&1 ${A}; fi`, 'BBAA|B', HUMAN_ONLY],
-	[`{ ${RUN} 2>&1 ${A}; }`, 'BBAA|B', HUMAN_ONLY],
-	[`! ${RUN} 2>&1 ${A}`, 'BBAA|B', HUMAN_ONLY],
-	[`while ${RUN} 2>&1 ${A}; do :; done`, 'BBAA|B', HUMAN_ONLY],
-	[`for c in x; do ${RUN} 2>&1 ${A}; done`, 'BBAA|B', HUMAN_ONLY],
+	[`if true; then ${RUN} 2>&1 ${A}; fi`, 'BBBB|B', HUMAN_ONLY],
+	[`{ ${RUN} 2>&1 ${A}; }`, 'BBBB|B', HUMAN_ONLY],
+	[`! ${RUN} 2>&1 ${A}`, 'BBBB|B', HUMAN_ONLY],
+	[`while ${RUN} 2>&1 ${A}; do :; done`, 'BBBB|B', HUMAN_ONLY],
+	[`for c in x; do ${RUN} 2>&1 ${A}; done`, 'BBBB|B', HUMAN_ONLY],
 	// The strip reads `$'it\'s>'` (bash: one ANSI-C word) as a word, a `>` and
 	// an unterminated quote, and drops the rest of the text, the CLI call
 	// with it. The text as written must still reach the human-only check:
@@ -74,21 +74,21 @@ const REFUSED_ROWS: [string, string, RegExp][] = [
 	[`echo ok >/dev/null; FOO=$'it\\'s>' ${RUN} ${A}`, 'BBBB|B', HUMAN_ONLY],
 	[`FOO=$'it\\'s>' env ${RUN} ${A}`, 'BBBB|B', HUMAN_ONLY],
 	// the CLI named by its dist path
-	[`node dist/cli/index.js run >/dev/null ${A}`, 'BBAA|B', HUMAN_ONLY],
+	[`node dist/cli/index.js run >/dev/null ${A}`, 'BBBB|B', HUMAN_ONLY],
 	// a variable word behind a redirection
-	[`$r opencode-swarm run 2>&1 ${A}`, 'BBAA|B', UNRESOLVABLE],
-	[`bunx $p run 2>&1 ${A}`, 'BBAA|B', UNRESOLVABLE],
-	[`sh -c "${RUN} 2>&1 $x"`, 'BBAA|B', UNRESOLVABLE],
+	[`$r opencode-swarm run 2>&1 ${A}`, 'BBBB|B', UNRESOLVABLE],
+	[`bunx $p run 2>&1 ${A}`, 'BBBB|B', UNRESOLVABLE],
+	[`sh -c "${RUN} 2>&1 $x"`, 'BBBB|B', UNRESOLVABLE],
 	// a `$` command word that IFS can split into the CLI call: the CLI is
 	// named only by its dist path, with no `opencode-swarm` in the command
 	[
 		`for c in nodeydist/cli/index.jsyrunyacknowledge-spec-drift; do $c; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		`for c in nodeycli/index.jsyrunyacknowledge-spec-drift; do $c; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 ];
@@ -137,10 +137,10 @@ describe('commands that cannot reach a human-only call keep their cells', () => 
  * (T6f) or the option skip (T6h).
  */
 const PACKAGE_WORD_ROWS: [string, string][] = [
-	[`echo opencode-swarm run ${A}; bunx $p`, 'BBAA|B'],
-	[`echo opencode-swarm run ${A}; bunx -y $p`, 'BBAA|B'],
-	[`echo opencode-swarm run ${A}; bunx --bun $p`, 'BBAA|B'],
-	[`echo opencode-swarm run ${A}; npx -y $p`, 'BBAA|B'],
+	[`echo opencode-swarm run ${A}; bunx $p`, 'BBBB|B'],
+	[`echo opencode-swarm run ${A}; bunx -y $p`, 'BBBB|B'],
+	[`echo opencode-swarm run ${A}; bunx --bun $p`, 'BBBB|B'],
+	[`echo opencode-swarm run ${A}; npx -y $p`, 'BBBB|B'],
 	['echo hi; bunx $p', 'AAAA|A'],
 	['echo hi; bunx -y $p', 'AAAA|A'],
 	['echo opencode-swarm run status; bunx -y $p', 'AAAA|A'],

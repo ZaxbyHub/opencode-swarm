@@ -30,6 +30,9 @@ import type {
 	InvocationWindow,
 	TaskWorkflowState,
 } from '../../../src/state';
+import { unwritablePath } from '../../helpers/file-temp-root';
+
+const BLOCKED = unwritablePath('snapshot-writer-');
 
 let testDir: string;
 
@@ -527,13 +530,8 @@ describe('writeSnapshot', () => {
 			agentSessions: new Map(),
 		};
 
-		// Try to write to a path that will fail (e.g., directory that doesn't exist and can't be created)
-		// Using a path like "/root/nonexistent" that typically fails on most systems
-		// On Windows, try using an invalid path
-		const invalidDir =
-			process.platform === 'win32'
-				? 'Z:\\nonexistent\\invalid'
-				: '/root/nonexistent/path';
+		// A directory that cannot be created.
+		const invalidDir = BLOCKED;
 
 		await expect(writeSnapshot(invalidDir, state)).resolves.toBeUndefined();
 	});

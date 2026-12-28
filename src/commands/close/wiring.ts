@@ -1,5 +1,6 @@
 import * as fsSync from 'node:fs';
 import { promises as fs } from 'node:fs';
+import { removeDatabaseAfterDelegationRefresh } from '../../background/pending-delegations.js';
 import { loadPluginConfigWithMeta } from '../../config';
 import { finalizeContextTelemetry } from '../../context-map/telemetry.js';
 import { finalizeCoreEventsForClose } from '../../events/core-events.js';
@@ -13,6 +14,7 @@ import {
 	recordPhaseCloseIntent,
 } from '../../hooks/knowledge-receipt-ledger.js';
 import { runFinalizeRewardSweep } from '../../memory/finalize-reward-sweep';
+import { clearPlanLedgerForReset } from '../../plan/ledger.js';
 import { closeSnapshotCoordinationInitialization } from '../../session/snapshot-coordination-init.js';
 import {
 	endAgentSession,
@@ -32,6 +34,8 @@ export function wireCloseInternals(): void {
 	});
 	Object.assign(_internals, {
 		closeSnapshotCoordinationInitialization,
+		removeDatabaseAfterDelegationRefresh,
+		clearPlanLedgerForReset,
 		closeRepoMemory,
 		unlink: fs.unlink,
 		unlinkSidecarSync: fsSync.unlinkSync,

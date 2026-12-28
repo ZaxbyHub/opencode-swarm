@@ -19,6 +19,7 @@
  * background-maintenance-scope-binding-renewal-fences.test.ts.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import * as path from 'node:path';
 import {
 	_noteChildSessionEventAtForTesting,
 	_resetChildActivityForTesting,
@@ -34,9 +35,11 @@ import {
 	MAX_SCOPE_BINDING_AGE_MS,
 } from '../../../src/scope/scope-binding';
 import {
+	flushScopeBindingMaintenance,
 	renewClaimedScopeBindingForDelegation,
 	resolveAuthorizedScopeBindingDetailed,
 } from '../../../src/scope/scope-persistence';
+import { lockfile } from '../../../src/utils/safe-lockfile';
 import { safeRmRecursive } from '../../helpers/safe-test-dir.js';
 import {
 	authoritativeRow,
@@ -198,15 +201,32 @@ describe('dispatch-liveness scope-binding renewal (field class 2.23/3.18)', () =
 			const claimed = await seedClaimedBinding(dir, plan);
 			const reservationId = await seedLiveRound(dir);
 			await seedPendingRecord(dir, reservationId);
-			patchDurableBinding(dir, claimed.generationId, { lifecycleState });
-			await maintainAt(NOW + 20 * MINUTE);
-			const row = authoritativeRow(dir, claimed.generationId);
-			expect(row?.lifecycleState).toBe(lifecycleState);
-			expect(row?.revision).toBe(claimed.revision);
-			expect(row?.expiresAt).toBe(claimed.expiresAt);
-			expect(renewalReasons(dir, reservationId)).toEqual([
-				'no claimed binding for this dispatch',
-			]);
+			// Maintenance collects a non-live row that has no deny-ledger entry,
+			// which is what the patch creates. Drain the pass that declaration
+			// scheduled, then hold the pruner's lock so later passes collect nothing.
+			// Move the clock first: a lock stamped before the jump looks stale to
+			// the pruner, which would take it over.
+			await flushScopeBindingMaintenance(dir);
+			const renewalAt = NOW + 20 * MINUTE;
+			clock.set(renewalAt);
+			const release = await lockfile.lock(
+				path.join(dir, '.swarm', 'scopes', 'maintenance.lock-target'),
+				{ realpath: false },
+			);
+			try {
+				patchDurableBinding(dir, claimed.generationId, { lifecycleState });
+				await maintainAt(renewalAt);
+				await flushScopeBindingMaintenance(dir);
+				const row = authoritativeRow(dir, claimed.generationId);
+				expect(row?.lifecycleState).toBe(lifecycleState);
+				expect(row?.revision).toBe(claimed.revision);
+				expect(row?.expiresAt).toBe(claimed.expiresAt);
+				expect(renewalReasons(dir, reservationId)).toEqual([
+					'no claimed binding for this dispatch',
+				]);
+			} finally {
+				await release();
+			}
 			// Fresh project for the next lifecycle state.
 			clearScopeBindings();
 			_resetChildActivityForTesting();

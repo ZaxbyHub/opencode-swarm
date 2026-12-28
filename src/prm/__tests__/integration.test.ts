@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { fileTempRoot } from '../../../tests/helpers/file-temp-root';
 import { _internals, createPrmHook } from '../index';
 import type { PatternMatch, TrajectoryEntry } from '../types';
 import { createTickingDetectPatterns, episodeAt } from './helpers/episodes';
@@ -9,6 +10,8 @@ import {
 	createMockSession,
 	setupEscalatingRepetitionMocks,
 } from './helpers/fixtures';
+
+const TMP_ROOT = fileTempRoot('drive-root-');
 
 // Original function references saved once at module load for save/restore
 const originalGetAgentSession = _internals.getAgentSession;
@@ -173,8 +176,7 @@ function createStuckOnTestTrajectory(): TrajectoryEntry[] {
 
 describe('PRM Integration Tests', () => {
 	const sessionId = 'integration-test-session';
-	const directory = '/test/project';
-
+	const directory = `${TMP_ROOT}/project`;
 	// Telemetry mock functions — replaced in beforeEach so each test gets fresh counters
 	let mockPrmPatternDetected: ReturnType<typeof mock>;
 	let mockPrmCourseCorrectionInjected: ReturnType<typeof mock>;
@@ -193,7 +195,6 @@ describe('PRM Integration Tests', () => {
 		_internals.cleanupOldTrajectoryFiles = originalCleanupOldTrajectoryFiles;
 		_internals.recordReplayEntry = originalRecordReplayEntry;
 		_internals.startReplayRecording = originalStartReplayRecording;
-
 		// Create fresh telemetry mocks for each test
 		mockPrmPatternDetected = mock(() => {});
 		mockPrmCourseCorrectionInjected = mock(() => {});
@@ -262,7 +263,6 @@ describe('PRM Integration Tests', () => {
 				category: 'coordination_error',
 				stepRange: [1, 3],
 			});
-
 			// Use a mock for detectPatterns so we can assert call args
 			const mockDetectPatterns = mock(() => ({
 				matches: [match],

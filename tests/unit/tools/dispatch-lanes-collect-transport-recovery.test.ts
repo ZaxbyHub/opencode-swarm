@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { findByCorrelationId } from '../../../src/background/pending-delegations';
 import { _test_exports as gateInternals } from '../../../src/hooks/pr-workflow-gate';
 import {
@@ -15,10 +15,17 @@ const {
 	baseOps,
 	cleanupTempDirs,
 	makeTempDir,
+	pinCollectionClock,
 	recordPending,
 	restoreInternals,
 	withTestDeadline,
 } = createCollectLaneTimeoutFixture();
+
+// restoreInternals() puts the real clock back, so every test pins it again.
+// Without this a runner stall starves a lane of its collection budget.
+beforeEach(() => {
+	pinCollectionClock();
+});
 
 afterEach(async () => {
 	restoreInternals();

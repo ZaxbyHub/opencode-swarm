@@ -21,6 +21,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Plan } from '../../src/config/plan-schema';
 import { _internals as severeInternals } from '../../src/full-auto/severe-result';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import OpenCodeSwarm from '../../src/index';
 import { resetTaskModelRoutingStateForTests } from '../../src/models/task-model-routing';
 import { resetSwarmState } from '../../src/state';
@@ -179,7 +180,8 @@ describe('index task-model routing — underscore agents (issue #2960)', () => {
 		directory = makeProject();
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(directory);
 		if (previousXdgConfigHome === undefined) {
 			delete process.env.XDG_CONFIG_HOME;
 		} else {

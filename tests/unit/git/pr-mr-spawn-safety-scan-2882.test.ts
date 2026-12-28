@@ -59,8 +59,11 @@ describe('glab/forge runner spawn-safety scan (#2882 AC8)', () => {
 		expect(body).toContain('function settle(fn: () => void)');
 	});
 
-	test('env overlay is opt-in only — no env key without an overlay (gh inheritance unchanged)', () => {
+	test('a caller env overlay is opt-in; every child gets the agent-shell overrides', () => {
 		const body = runnerBody();
+		expect(body).toContain(
+			'env: mergeEnvForChild(undefined, agentChildEnvOverrides())',
+		);
 		expect(body).toContain('if (opts?.env) {');
 		expect(body).toContain('mergeEnvForChild');
 	});

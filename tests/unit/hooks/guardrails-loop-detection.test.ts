@@ -6,8 +6,11 @@ import {
 	resetSwarmState,
 	swarmState,
 } from '../../../src/state';
+import { fileTempRoot } from '../../helpers/file-temp-root';
 
-const TEST_DIR = '/test/project';
+const TMP_ROOT = fileTempRoot('drive-root-');
+
+const TEST_DIR = `${TMP_ROOT}/project`;
 
 const defaultConfig: GuardrailsConfig = {
 	enabled: true,

@@ -49,6 +49,9 @@ export function canonicalMkdtemp(
 	return fs.realpathSync(rawDir);
 }
 
+// Some test files leave `existsSync` mocked until the process ends.
+const nativeExistsSync = fs.existsSync;
+
 const RM_SYNC_ATTEMPTS = 4;
 const RM_SYNC_RETRY_WAIT_MS = 25;
 const SURVIVORS_LISTED = 20;
@@ -72,9 +75,18 @@ const sleepSync = (ms: number): void => {
 /**
  * What is left in `dir`, top levels first, for the error message only. Most of
  * `.git` left points to an entry that vanished during the delete; one new file
- * points to a late writer. Never throws, and does not follow links.
+ * points to a late writer. Never throws, and does not follow links. A test can
+ * leave `fs.readdirSync` mocked, so the result of a read is not trusted.
  */
 function describeSurvivors(dir: string): string {
+	try {
+		return listSurvivors(dir);
+	} catch {
+		return 'entries left: unknown';
+	}
+}
+
+function listSurvivors(dir: string): string {
 	const listed: string[] = [];
 	const pending = [''];
 	let total = 0;
@@ -89,10 +101,18 @@ function describeSurvivors(dir: string): string {
 			unreadable++;
 			continue;
 		}
+		if (!Array.isArray(entries)) {
+			unreadable++;
+			continue;
+		}
 		for (const entry of entries) {
 			if (++total > SURVIVORS_WALKED) break walk;
-			const isDir = entry.isDirectory() && !entry.isSymbolicLink();
-			const relative = `${parent}${entry.name}${isDir ? '/' : ''}`;
+			// A stubbed read can return plain names.
+			const plain = typeof entry === 'string';
+			const isDir =
+				!plain && entry.isDirectory?.() === true && !entry.isSymbolicLink?.();
+			const name = plain ? entry : entry.name;
+			const relative = `${parent}${name}${isDir ? '/' : ''}`;
 			if (listed.length < SURVIVORS_LISTED) listed.push(relative);
 			if (isDir) pending.push(relative);
 		}
@@ -122,7 +142,7 @@ export function removeTreeWithRetry(dir: string): void {
 		}
 	}
 	if (lastError !== undefined) throw lastError;
-	if (fs.existsSync(dir)) {
+	if (nativeExistsSync(dir)) {
 		throw new Error(
 			`temp store still present after removal: ${dir} (${describeSurvivors(dir)})`,
 		);

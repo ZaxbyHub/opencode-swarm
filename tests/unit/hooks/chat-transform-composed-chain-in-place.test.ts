@@ -24,6 +24,7 @@
  * `original` is untouched and `output.messages` points at a discarded clone.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { drainKnowledgeInjectionWrites } from '../../../src/hooks/knowledge-injector';
 import { resetSwarmState } from '../../../src/state';
 import {
 	bootKnowledgeHost,
@@ -72,7 +73,8 @@ describe('composed experimental.chat.messages.transform mutates the host array i
 		directory = createKnowledgeProject();
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(directory);
 		resetSwarmState();
 		try {
 			safeRmRecursive(directory);

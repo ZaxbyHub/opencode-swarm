@@ -61,14 +61,14 @@ describe('diagnose-service adversarial tests', () => {
 			expect(result.checks).toBeInstanceOf(Array);
 		});
 
-		it('should handle Windows absolute path (C:\\Windows\\System32)', async () => {
+		it('should handle an existing nested Windows-style directory', async () => {
 			if (process.platform !== 'win32') {
 				return; // Skip on non-Windows
 			}
 
-			const maliciousPath = 'C:\\Windows\\System32';
+			const maliciousPath = path.join(testDir, 'Windows', 'System32');
+			fs.mkdirSync(maliciousPath, { recursive: true });
 
-			// Should not crash or throw
 			const result = await getDiagnoseData(maliciousPath);
 			expect(result).toBeDefined();
 			expect(result.checks).toBeInstanceOf(Array);

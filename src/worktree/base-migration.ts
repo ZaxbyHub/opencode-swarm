@@ -27,6 +27,7 @@ import * as path from 'node:path';
 import { SWARM_WORKTREE_DIR_NAME } from '../config/constants';
 import { resolveWorktreeRepoOwnership } from '../config/lane-context';
 import type { LiveLaneOwnerEntry } from '../parallel/lane-owners';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
 import { type BunCompatSpawnOptions, bunSpawn } from '../utils/bun-compat';
 import { canonicalRootKeyFresh } from '../utils/canonical-root';
 import { resolveGitExecutable } from '../utils/git-executable.js';
@@ -117,6 +118,7 @@ async function gitWorktreeMove(
 				stderr: 'pipe',
 				timeout: GIT_MOVE_TIMEOUT_MS,
 				killProcessTree: true,
+				envOverrides: agentChildEnvOverrides(),
 			} satisfies BunCompatSpawnOptions,
 		);
 		const code = await proc.exited;

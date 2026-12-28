@@ -25,7 +25,10 @@
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import type { GuardrailsConfig } from '../../../../src/config/schema';
 import { createGuardrailsHooks } from '../../../../src/hooks/guardrails';
-import { dcCollectSegmentOccurrences } from '../../../../src/hooks/guardrails/destructive-command';
+import {
+	dcCollectSegmentOccurrences,
+	dcStripOneWrapper,
+} from '../../../../src/hooks/guardrails/destructive-command';
 import {
 	recordObservedHostShell,
 	resetObservedHostShell,
@@ -50,6 +53,26 @@ function switchless(switches: number): string {
 function collect(command: string): void {
 	dcCollectSegmentOccurrences(command, process.cwd());
 }
+
+describe('one wrapper is taken off in linear time', () => {
+	const texts: [string, (n: number) => string][] = [
+		['cmd /c with blanks', (n) => `cmd /c "push${' '.repeat(n)}x"`],
+		[
+			'Invoke-Command with many script blocks',
+			(n) => `Invoke-Command ${'-ScriptBlock {'.repeat(n / 10)}`,
+		],
+		['Invoke-Command with blanks', (n) => `Invoke-Command${' '.repeat(n)}x}`],
+	];
+	for (const [name, text] of texts) {
+		test(name, async () => {
+			const { ratio } = await measureLinearRatio(
+				(n) => dcStripOneWrapper(text(n)),
+				{ start: 1_000, max: 1_000_000 },
+			);
+			expect(ratio).toBeLessThan(LINEAR_RATIO_LIMIT);
+		}, 240_000);
+	}
+});
 
 describe('a long cmd.exe switch run', () => {
 	test('is read to its payload', () => {

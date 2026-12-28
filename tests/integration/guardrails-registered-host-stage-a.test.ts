@@ -15,6 +15,7 @@ import {
 	readTaskEvidence,
 	transitionTaskWorkflowEvidence,
 } from '../../src/gate-evidence';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import OpenCodeSwarmPlugin from '../../src/index';
 import { ensureAgentSession, resetSwarmState } from '../../src/state';
 import { resetTelemetryForTesting } from '../../src/telemetry';
@@ -103,7 +104,8 @@ beforeEach(() => {
 	process.env.XDG_CONFIG_HOME = hermeticConfigHome;
 });
 
-afterEach(() => {
+afterEach(async () => {
+	await drainKnowledgeInjectionWrites(directory);
 	if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
 	else process.env.XDG_CONFIG_HOME = prevXdg;
 	resetSwarmState();

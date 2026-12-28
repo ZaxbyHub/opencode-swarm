@@ -182,7 +182,7 @@ describe('trace-check.sh later phases', () => {
 		fs.rmSync(path.join(dir, 'repro/checkpoint.manifest'));
 		result = run(worktree, ['phase', '2.5', '--slug', 'issue-1']);
 		expect(result.out).toContain('FAIL checkpoint-manifest');
-	}, 60_000);
+	}, 120_000); // was 60_000; worst completed case 62963 ms
 
 	test('phase 2.5 normalizes CRLF tables and rejects malformed/control cells before diagnostics', () => {
 		const worktree = repo();

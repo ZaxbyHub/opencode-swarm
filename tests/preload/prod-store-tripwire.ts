@@ -10,7 +10,9 @@
  * afterEach that re-arms the fs guards after every test, and ONE afterAll bookend that
  * verifies the real stores are unchanged and that the checkout did not drift. They
  * share a single afterAll because a throw in a preload afterAll skips the next one:
- * both checks always run, and every failure is reported. Bun 1.3.14's mock.restore() does NOT strip
+ * both checks always run, and every failure is reported. `project-db-cleanup.ts`
+ * registers its own `afterAll` first; a throw or a timeout there skips this one,
+ * so that hook has a long explicit timeout. Bun 1.3.14's mock.restore() does NOT strip
  * mock.module registrations (pinned by test), but if a future runtime changes that,
  * the re-arm keeps the guards active; the afterAll gives every suite a drift check
  * without growing individual over-cap test files (FR-006 line ratchet).

@@ -1,10 +1,17 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'child_process';
+import { mkdtempSync, rmSync } from 'fs';
+import os from 'os';
 import { fileURLToPath } from 'url';
 import path from 'path';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'cli.js');
+
+// `list` creates a missing config under the home folder.
+const HOME_DIR = mkdtempSync(path.join(os.tmpdir(), 'swarm-model-home-'));
+const CHILD_ENV = { ...process.env, HOME: HOME_DIR, USERPROFILE: HOME_DIR };
+after(() => rmSync(HOME_DIR, { recursive: true, force: true }));
 
 // Run cli.js as a child process. `keepStdinOpen` leaves the child's stdin pipe
 // open (never .end()) so that a regressed eager-readline build — which holds
@@ -14,7 +21,7 @@ const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src',
 function run(args, { env, keepStdinOpen = false, timeoutMs = 5000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [CLI, ...args], {
-      env: env ?? process.env,
+      env: env ?? CHILD_ENV,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let stdout = '';

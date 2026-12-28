@@ -2,7 +2,7 @@
 
 This skill is distributed as ONE canonical source with thin per-agent adapters. This reference documents where each of the five supported agents discovers the skill, how user-level installs can shadow the project copy, and how to reconcile a stale copy against the canonical version stamp.
 
-The canonical `SKILL.md` frontmatter is the source of truth for the skill content version. The canonical skill and both project adapter shims carry `metadata.version: 3.2.0`. The ledger protocol documented in `phase-0-setup.md` is `3.2.0`. When two resolvable copies disagree on `metadata.version`, the lower one is stale and must be reconciled.
+The canonical `SKILL.md` frontmatter is the source of truth for the skill content version. The canonical skill and both project adapter shims carry `metadata.version: 3.2.1`. The ledger protocol documented in `phase-0-setup.md` is `3.2.0`. When two resolvable copies disagree on `metadata.version`, the lower one is stale and must be reconciled.
 
 ## Discovery per agent (project-level)
 
@@ -102,6 +102,10 @@ Downgrade the traces first, then revert. A revert that lands first makes the pre
 
 The cost is loss of enforcement of the round archive, the computed progress label, the consult and grant rules, the plan freeze, and the NEW-SURFACE revert probe for every downgraded trace. The text rules in `critic-gate.md` are reverted with the change, so a downgraded trace is judged again by the older rules; do not reuse a round count or grant window from the `3.2.0` text without recording it in the ledger.
 
+## Rollback of skill 3.2.1
+
+Older scripts report a `3.2.1` replay driver as stale when an undeclared frozen file exists at base, and refuse a receipt with `copies=`. After a revert, amend an affected check to regenerate its driver, then obtain a new reviewed anchor. No `state.md` edit is needed.
+
 ## Host plan-critic prompts
 
 A host-level plan-critic agent prompt (for example a user-level agent definition outside this repository) is not versioned with this skill. This repository cannot change it. Until the host prompt carries the two lines below, its own older blocking rule can compete with the check-adequacy bar, and the plan critic gets both only from the dispatch template in `references/critic-gate.md`, which carries them on every dispatch even when the host prompt is stale. A host plan-critic prompt must carry these two lines exactly:
@@ -111,7 +115,7 @@ Check adequacy: a finding on a check's adequacy is BLOCKING only when the check 
 progress: closed=<list> narrowed=<list> widened=<list> reopened=<list> new=<list> new_on_unchanged=<list> open=<n> blocking_checks=<list>
 ```
 
-The second line is the round-2-and-later `progress:` line; `<list>` is comma-separated IDs with no spaces or the word `none`, and `blocking_checks` names the acceptance check ids that have an open BLOCKING finding this round. Owner actions after merge (tracked in the PR body): apply those lines to the host plan-critic agent prompt, and reconcile each user-level `issue-tracer` copy to `3.2.0` with the reconcile procedure above. `trace-check.sh handshake` already reports a stale user-level skill copy.
+The second line is the round-2-and-later `progress:` line; `<list>` is comma-separated IDs with no spaces or the word `none`, and `blocking_checks` names the acceptance check ids that have an open BLOCKING finding this round. Owner actions after merge (tracked in the PR body): apply those lines to the host plan-critic agent prompt, and reconcile each user-level `issue-tracer` copy to the canonical `metadata.version` with the reconcile procedure above. `trace-check.sh handshake` already reports a stale user-level skill copy.
 
 ## Handshake semantics (automated, advisory)
 

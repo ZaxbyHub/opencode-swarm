@@ -12,7 +12,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { readKnowledgeEvents } from '../../src/hooks/knowledge-events.js';
-import { injectForDelegate } from '../../src/hooks/knowledge-injector.js';
+import {
+	drainKnowledgeInjectionWrites,
+	injectForDelegate,
+} from '../../src/hooks/knowledge-injector.js';
 import type { KnowledgeConfig } from '../../src/hooks/knowledge-types.js';
 import { rebuildSynonymMap } from '../../src/services/synonym-map.js';
 import { safeRmRecursive } from '../helpers/safe-test-dir.js';
@@ -156,7 +159,9 @@ describe('injectForDelegate — per-agent + per-tool retrieval', () => {
 		fs.writeFileSync(path.join(swarmDir, 'knowledge.jsonl'), buildCorpus());
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		// The hook does not await its bookkeeping writes; they use this folder.
+		await drainKnowledgeInjectionWrites(tempDir);
 		safeRmRecursive(tempDir);
 	});
 
@@ -300,7 +305,9 @@ describe('injectForDelegate — upgraded retrieval flows through (Task 6.3)', ()
 		);
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		// The hook does not await its bookkeeping writes; they use this folder.
+		await drainKnowledgeInjectionWrites(tempDir);
 		safeRmRecursive(tempDir);
 	});
 

@@ -30,10 +30,8 @@ import { swarmState } from '../../../src/state';
 import { installKnowledgeReceiptAuthorityStub } from '../../helpers/knowledge-receipt-authority.js';
 
 const SESSION_ID = 'ki-test-session';
-
 // Mocks Setup
 // ============================================================================
-
 // The injector retrieves via the unified searchKnowledge service. This
 // mock-prefixed control handle stands in for the retrieval call so the
 // existing per-test `mockResolvedValue(...)` setups and call-count assertions
@@ -127,7 +125,9 @@ import { readRejectedLessons } from '../../../src/hooks/knowledge-store.js';
 import { readSwarmFileAsync } from '../../../src/hooks/utils.js';
 import { loadPlan } from '../../../src/plan/manager.js';
 import { getRunMemorySummary } from '../../../src/services/run-memory.js';
+import { fileTempRoot } from '../../helpers/file-temp-root';
 
+const TMP_PROJECT = fileTempRoot('knowledge-');
 // ============================================================================
 // Helper Factories
 // ============================================================================
@@ -251,7 +251,7 @@ describe('First-call injection', () => {
 			makeSwarmEntry('Use dependency injection for testability', 0.85),
 		];
 		mockRetrieve.mockResolvedValue(entries);
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		await hook({}, output);
@@ -290,7 +290,7 @@ describe('Cache re-inject', () => {
 			makeSwarmEntry('Use dependency injection for testability', 0.85),
 		];
 		mockRetrieve.mockResolvedValue(entries);
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// First call - injects and caches
@@ -327,7 +327,7 @@ describe('Second-call fetch and injection', () => {
 	});
 
 	it('Test 2: second call same phase triggers full knowledge fetch and injects', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// First call - init only
@@ -378,7 +378,7 @@ describe('Cache re-inject', () => {
 		const entries = [makeSwarmEntry('Cached lesson for re-inject', 0.85)];
 		mockRetrieve.mockResolvedValue(entries);
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// First call - injects and caches
@@ -421,7 +421,7 @@ describe('Phase change', () => {
 
 	it('Test 4: when plan.current_phase changes, cache is invalidated and knowledge is re-fetched', async () => {
 		// First, simulate phase 1 - call hook twice (init + inject)
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// First call - init (phase 1)
@@ -457,7 +457,7 @@ describe('Phase change', () => {
 		// that mockRetrieve gets called with the new phase info
 
 		// Create a fresh hook to simulate new architect call after phase change
-		const hook2 = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook2 = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output2 = makeOutput('architect');
 
 		// First call with new hook - init (phase 2)
@@ -495,7 +495,7 @@ describe('Non-orchestrator agents skipped', () => {
 	});
 
 	it('Test 5: agent named coder receives no injection', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('coder');
 
 		// First call - init
@@ -510,7 +510,7 @@ describe('Non-orchestrator agents skipped', () => {
 	});
 
 	it('Test 6: designer agent skipped', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('designer');
 
 		await hook({}, output);
@@ -523,7 +523,7 @@ describe('Non-orchestrator agents skipped', () => {
 	});
 
 	it('Test 6: security_reviewer agent skipped', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('security_reviewer');
 
 		await hook({}, output);
@@ -536,7 +536,7 @@ describe('Non-orchestrator agents skipped', () => {
 	});
 
 	it('Test 6: test_engineer agent skipped', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('test_engineer');
 
 		await hook({}, output);
@@ -549,7 +549,7 @@ describe('Non-orchestrator agents skipped', () => {
 	});
 
 	it('Test 6: explorer agent skipped', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('explorer');
 
 		await hook({}, output);
@@ -579,7 +579,7 @@ describe('Context budget exhaustion', () => {
 	});
 
 	it('Test 7: when headroom < 300 chars, no injection', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		// MODEL_LIMIT_CHARS ≈ 387,878. Need existingChars > 387,878 - 300 = ~387,578
 		const skipThreshold = Math.floor(128_000 / 0.33) - 200; // leaves ~200 chars headroom (<300)
 		const output = makeOutput('architect', skipThreshold);
@@ -593,7 +593,7 @@ describe('Context budget exhaustion', () => {
 	});
 
 	it('Test 7b: at 181k chars (old skip threshold), injection proceeds in moderate regime', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect', 181_000);
 
 		await hook({}, output);
@@ -606,7 +606,7 @@ describe('Context budget exhaustion', () => {
 	});
 
 	it('Test 7c: at 370k chars, injection proceeds in low regime', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect', 370_000);
 
 		await hook({}, output);
@@ -637,7 +637,7 @@ describe('Empty knowledge', () => {
 	});
 
 	it('Test 8: when mockRetrieve returns [], no injection block added', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// First call - init
@@ -669,7 +669,7 @@ describe('Tier labels', () => {
 	});
 
 	it('Test 9: hive entry gets [HIVE] label, swarm gets [SWARM]', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// First call - init
@@ -715,7 +715,7 @@ describe('Explicit [tier:status] prefixes', () => {
 	});
 
 	it('Test 9a: swarm entry with established status shows [swarm:established] prefix', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// Set up entries before call (first call now injects immediately)
@@ -736,7 +736,7 @@ describe('Explicit [tier:status] prefixes', () => {
 	});
 
 	it('Test 9b: hive entry with established status shows [H] prefix', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// Set up entries before call (first call now injects immediately)
@@ -759,7 +759,7 @@ describe('Explicit [tier:status] prefixes', () => {
 	});
 
 	it('Test 9c: entry with experimental status shows [tier:experimental] prefix', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// Set up entries before call (first call now injects immediately)
@@ -785,7 +785,7 @@ describe('Explicit [tier:status] prefixes', () => {
 	});
 
 	it('Test 9d: multiple entries each show correct [tier:status] prefix', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// Set up entries before call (first call now injects immediately)
@@ -827,7 +827,7 @@ describe('Explicit [tier:status] prefixes', () => {
 	});
 
 	it('Test 9e: tier:status prefix appears before lesson content on same line', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// Set up entries before call (first call now injects immediately)
@@ -874,7 +874,7 @@ describe('Compact format and confirmation indicators', () => {
 	});
 
 	it('Test 10: no star ratings in compact format', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		const entries = [makeSwarmEntry('High confidence lesson', 0.95)];
@@ -891,7 +891,7 @@ describe('Compact format and confirmation indicators', () => {
 	});
 
 	it('Test 10b: confirmed_by.length >= 3 shows ✓✓', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		const entry = makeSwarmEntry('Well confirmed lesson', 0.85);
@@ -924,7 +924,7 @@ describe('Compact format and confirmation indicators', () => {
 	});
 
 	it('Test 10c: confirmed_by.length = 1 shows single ✓', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		const entry = makeSwarmEntry('Once confirmed lesson', 0.85);
@@ -952,7 +952,7 @@ describe('Compact format and confirmation indicators', () => {
 	});
 
 	it('Test 10d: confirmed_by.length = 0 shows no confirmation indicator', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		const entry = makeSwarmEntry('Unconfirmed lesson', 0.85);
@@ -973,7 +973,7 @@ describe('Compact format and confirmation indicators', () => {
 
 	it('Test 10e: lesson > max_lesson_display_chars truncated with …', async () => {
 		const hook = createKnowledgeInjectorHook(
-			'/proj',
+			TMP_PROJECT,
 			makeConfig({ max_lesson_display_chars: 120 }),
 		);
 		const output = makeOutput('architect');
@@ -1039,7 +1039,7 @@ describe('Rejected pattern warnings', () => {
 		];
 		readRejectedLessons.mockResolvedValue(rejectedLessons);
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		await hook({}, output);
@@ -1092,7 +1092,7 @@ describe('Rejected pattern warnings', () => {
 		];
 		readRejectedLessons.mockResolvedValue(rejectedLessons);
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		await hook({}, output);
@@ -1114,7 +1114,7 @@ describe('Rejected pattern warnings', () => {
 			new Error('rejected store unreadable'),
 		);
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		await hook({}, output);
@@ -1147,7 +1147,7 @@ describe('Idempotency', () => {
 	});
 
 	it('Test 12: calling hook twice on same output with 📚 Lessons: already in messages causes no duplicate injection', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// First call - init
@@ -1185,7 +1185,7 @@ describe('No plan', () => {
 	});
 
 	it('Test 13: when loadPlan returns null, injection proceeds with default context', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// First call - now injects even without plan
@@ -1218,7 +1218,7 @@ describe('Unknown agent (undefined agentName)', () => {
 	});
 
 	it('Test 14: no system message with agent field, no injection', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = {
 			messages: [
 				{
@@ -1259,7 +1259,7 @@ describe('Prompt injection sanitization', () => {
 	});
 
 	it('Test 15: lesson with control chars, zero-width chars, triple-backticks, system: prefix are sanitized', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// Entry with injection attempts - system: at start of line to trigger the regex
@@ -1291,7 +1291,7 @@ describe('Prompt injection sanitization', () => {
 	});
 
 	it('Test 15: hive source_project also sanitized', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// Hive entry with injection in source_project - system: at start of line
@@ -1343,14 +1343,14 @@ describe('Run memory wiring', () => {
 		const entries = [makeSwarmEntry('Use null checks', 0.85)];
 		mockRetrieve.mockResolvedValue(entries);
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// Single call - injects immediately with run memory prepended
 		await hook({}, output);
 
 		// Verify getRunMemorySummary was called
-		expect(getRunMemorySummary).toHaveBeenCalledWith('/proj');
+		expect(getRunMemorySummary).toHaveBeenCalledWith(TMP_PROJECT);
 
 		// Find the knowledge message
 		const knowledgeMsg = output.messages.find((m) =>
@@ -1376,14 +1376,14 @@ describe('Run memory wiring', () => {
 		const entries = [makeSwarmEntry('Always validate inputs', 0.9)];
 		mockRetrieve.mockResolvedValue(entries);
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// Single call - run memory is null
 		await hook({}, output);
 
 		// Verify getRunMemorySummary was called
-		expect(getRunMemorySummary).toHaveBeenCalledWith('/proj');
+		expect(getRunMemorySummary).toHaveBeenCalledWith(TMP_PROJECT);
 
 		// Find the knowledge message
 		const knowledgeMsg = output.messages.find((m) =>
@@ -1412,7 +1412,7 @@ describe('Run memory wiring', () => {
 		const entries = [makeSwarmEntry('Test lesson', 0.8)];
 		mockRetrieve.mockResolvedValue(entries);
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// Single call
@@ -1474,7 +1474,7 @@ describe('Task 5.3: Drift injection when cachedInjectionText is null (no knowled
 			'<drift_report>Phase 1: MINOR_DRIFT (0.30) — Missing test coverage. Add more tests.</drift_report>',
 		);
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// First call - init
@@ -1484,7 +1484,7 @@ describe('Task 5.3: Drift injection when cachedInjectionText is null (no knowled
 		await hook({}, output);
 
 		// Verify readPriorDriftReports was called
-		expect(readPriorDriftReports).toHaveBeenCalledWith('/proj');
+		expect(readPriorDriftReports).toHaveBeenCalledWith(TMP_PROJECT);
 
 		// Verify buildDriftInjectionText was called
 		expect(buildDriftInjectionText).toHaveBeenCalled();
@@ -1501,7 +1501,7 @@ describe('Task 5.3: Drift injection when cachedInjectionText is null (no knowled
 		readPriorDriftReports.mockResolvedValue([]);
 		buildDriftInjectionText.mockReturnValue('');
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// First call - init
@@ -1511,7 +1511,7 @@ describe('Task 5.3: Drift injection when cachedInjectionText is null (no knowled
 		await hook({}, output);
 
 		// Verify readPriorDriftReports was called
-		expect(readPriorDriftReports).toHaveBeenCalledWith('/proj');
+		expect(readPriorDriftReports).toHaveBeenCalledWith(TMP_PROJECT);
 
 		// No drift injection should appear
 		const hasDriftInjection = output.messages.some((m) =>
@@ -1544,7 +1544,7 @@ describe('Task 5.3: Drift injection when cachedInjectionText is null (no knowled
 		const entries = [makeSwarmEntry('Knowledge lesson about testing', 0.85)];
 		mockRetrieve.mockResolvedValue(entries);
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// First call - init
@@ -1622,7 +1622,7 @@ describe('Drift-only injection idempotency', () => {
 			'<drift_report>Phase 1: MINOR_DRIFT (0.30) — Missing test coverage. Add more tests.</drift_report>',
 		);
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// First call - init (no injection, sets lastSeenPhase)
@@ -1665,7 +1665,7 @@ describe('Drift-only injection idempotency', () => {
 			'<drift_report>Phase 1: MINOR_DRIFT (0.30) — Missing test coverage. Add more tests.</drift_report>',
 		);
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// First call - init
@@ -1706,7 +1706,7 @@ describe('Drift-only injection idempotency', () => {
 			'<drift_report>Phase 1: MINOR_DRIFT (0.30) — test drift</drift_report>',
 		);
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		swarmState.activeAgent.set(SESSION_ID, 'architect');
 		const output = {
 			messages: [

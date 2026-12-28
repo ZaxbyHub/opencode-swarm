@@ -19,6 +19,7 @@
  *     adapter) blows BOTH reps and fails loudly.
  *   Test 3 — Registration engagement: the recording ctx must observe the
  *     agent, command, and tool registration surfaces touched.
+ *     Each rep prints when setup() touched each surface.
  *   Test 4 — Clean cleanup: the returned cleanup must resolve within
  *     BUDGET_MS (a hung dispose would wedge the host's plugin unload).
  *
@@ -30,9 +31,9 @@
  * pre-existing dist.
  *
  * Environment isolation mirrors repro-704 (HOME/USERPROFILE/XDG_CONFIG_HOME
- * scratch) so the run exercises repository defaults, not the invoking user's
- * global OpenCode config. The only child process this script launches is the
- * auto-build above (skipped when dist already exists).
+ * scratch), plus XDG_CACHE_HOME, so the run exercises repository defaults, not
+ * the invoking user's global OpenCode config. The only child process this
+ * script launches is the auto-build above (skipped when dist already exists).
  *
  * Clear tokens for CI greppability: `v2-setup: min=<n> ms (deadline=400ms)`,
  * `result=PASS` / `result=FAIL` (exit 0 / 1).
@@ -85,12 +86,15 @@ const MAX_CAPTURE = 400_000;
 const originalHome = process.env.HOME;
 const originalUserProfile = process.env.USERPROFILE;
 const originalXdgConfigHome = process.env.XDG_CONFIG_HOME;
+const originalXdgCacheHome = process.env.XDG_CACHE_HOME;
 const isolatedHome = mkdtempSync(join(tmpdir(), 'opencode-swarm-2910-home-'));
 const isolatedConfigHome = join(isolatedHome, '.config');
 mkdirSync(isolatedConfigHome, { recursive: true });
 process.env.HOME = isolatedHome;
 process.env.USERPROFILE = isolatedHome;
 process.env.XDG_CONFIG_HOME = isolatedConfigHome;
+// The plugin's version check writes under XDG_CACHE_HOME when it is set.
+process.env.XDG_CACHE_HOME = join(isolatedHome, '.cache');
 
 const tempDirs = [isolatedHome];
 process.once('exit', () => {
@@ -100,6 +104,8 @@ process.once('exit', () => {
 	else process.env.USERPROFILE = originalUserProfile;
 	if (originalXdgConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;
 	else process.env.XDG_CONFIG_HOME = originalXdgConfigHome;
+	if (originalXdgCacheHome === undefined) delete process.env.XDG_CACHE_HOME;
+	else process.env.XDG_CACHE_HOME = originalXdgCacheHome;
 	for (const dir of tempDirs.splice(0)) {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -253,8 +259,10 @@ function makeLargeWorkspace(fileCount = 500) {
 function makeRecordingCtx(directory) {
 	const touched = new Map(); // surface name -> call count
 	const registration = { dispose: async () => {} };
+	const phases = []; // [surface, performance.now()] in call order
 	const touch = (name) => {
 		touched.set(name, (touched.get(name) ?? 0) + 1);
+		phases.push([name, performance.now()]);
 	};
 	const asyncIterableDone = {
 		[Symbol.asyncIterator]() {
@@ -310,7 +318,35 @@ function makeRecordingCtx(directory) {
 			},
 		},
 		touched,
+		phases,
 	};
+}
+
+/** Per-phase times of one rep, in ms after its setup() call started. */
+function logPhases(rep, phases, start) {
+	const times = phases.map(([name, at]) => `${name}@${(at - start).toFixed(1)}`);
+	console.log(`v2-setup: rep=${rep} phases(ms): ${times.join(' ') || 'none'}`);
+}
+
+/**
+ * Settle with `promise`, or reject after `ms`. The timer stays referenced: an
+ * unref'd one lets Node exit 0 with no result when the promise never settles.
+ */
+async function within(promise, ms, what) {
+	let timer;
+	try {
+		return await Promise.race([
+			promise,
+			new Promise((_, rejectFn) => {
+				timer = setTimeout(
+					() => rejectFn(new Error(`${what} did not resolve within the race`)),
+					ms,
+				);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 function fail(message) {
@@ -357,21 +393,13 @@ async function main() {
 	const reps = [];
 	for (let rep = 1; rep <= TIMING_REPS; rep += 1) {
 		const workspace = makeLargeWorkspace(500);
-		const { ctx, touched } = makeRecordingCtx(workspace);
+		const { ctx, touched, phases } = makeRecordingCtx(workspace);
 		let cleanup;
 		const start = performance.now();
 		try {
-			cleanup = await Promise.race([
-				plugin.setup(ctx),
-				new Promise((resolveFn, rejectFn) => {
-					const timer = setTimeout(
-						() => rejectFn(new Error('setup() did not resolve within the race')),
-						SETUP_RACE_MS,
-					);
-					timer.unref?.();
-				}),
-			]);
+			cleanup = await within(plugin.setup(ctx), SETUP_RACE_MS, 'setup()');
 		} catch (err) {
+			logPhases(rep, phases, start);
 			console.error(
 				`v2-setup: rep=${rep} did not resolve within SETUP_RACE_MS=${SETUP_RACE_MS}ms`,
 			);
@@ -385,6 +413,7 @@ async function main() {
 		const elapsedMs = performance.now() - start;
 		reps.push({ rep, elapsedMs, touched, cleanup });
 		console.log(`v2-setup: rep=${rep} resolved in ${elapsedMs.toFixed(1)} ms`);
+		logPhases(rep, phases, start);
 	}
 	const minMs = Math.min(...reps.map((r) => r.elapsedMs));
 	console.log(
@@ -399,23 +428,16 @@ async function main() {
 	}
 
 	// Tests 3 + 4 use the LAST rep (the one still live); earlier reps are
-	// disposed best-effort now so only one registration set remains live.
+	// disposed now so only one registration set remains live.
 	const last = reps[reps.length - 1];
 	for (const early of reps.slice(0, -1)) {
 		if (typeof early.cleanup === 'function') {
 			try {
-				await Promise.race([
-					Promise.resolve(early.cleanup()),
-					new Promise((resolveFn, rejectFn) => {
-						const timer = setTimeout(
-							() => rejectFn(new Error('cleanup() did not resolve within the race')),
-							BUDGET_MS,
-						);
-						timer.unref?.();
-					}),
-				]);
-			} catch {
-				/* best effort — the budget assert below covers the live rep */
+				await within(Promise.resolve(early.cleanup()), BUDGET_MS, 'cleanup()');
+			} catch (err) {
+				fail(
+					`cleanup() rep ${early.rep}: ${err instanceof Error ? err.message : String(err)}`,
+				);
 			}
 		}
 	}
@@ -455,16 +477,7 @@ async function main() {
 	}
 	const cleanupStart = performance.now();
 	try {
-		await Promise.race([
-			Promise.resolve(cleanup()),
-			new Promise((resolveFn, rejectFn) => {
-				const timer = setTimeout(
-					() => rejectFn(new Error('cleanup() did not resolve within the race')),
-					BUDGET_MS,
-				);
-				timer.unref?.();
-			}),
-		]);
+		await within(Promise.resolve(cleanup()), BUDGET_MS, 'cleanup()');
 	} catch (err) {
 		fail(
 			`cleanup() did not resolve within BUDGET_MS=${BUDGET_MS}ms ` +
