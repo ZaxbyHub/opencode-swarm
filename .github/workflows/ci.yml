@@ -1065,8 +1065,8 @@ jobs:
       # quarantines even when this job failed (issue #1782). if-no-files-found:
       # ignore — an empty annotation file (no flakes/failures) is normal.
       - name: Upload flake annotations
-        id: upload-flake
         if: always() && needs.detect-release.outputs.is-release != 'true'
+        # Advisory evidence: a failed upload must not fail a required job.
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1095,21 +1095,13 @@ jobs:
           path: ${{ runner.temp }}/native-bun/*.identity
           if-no-files-found: error
       # A transient artifact-service or DNS error must not fail a cell whose
-      # tests passed. Each upload above may fail; the retries below may not, so
-      # an upload that keeps failing still fails the cell. `overwrite` replaces
-      # anything a failed attempt left under the same name.
+      # tests passed. A required upload above may fail once; its retry below
+      # may not, so a retry that still fails fails the cell. The retry sets
+      # `overwrite` so that a name left by the first attempt does not block it.
       - name: Wait before retrying uploads
-        if: always() && needs.detect-release.outputs.is-release != 'true' && (steps.upload-flake.outcome == 'failure' || steps.upload-validation.outcome == 'failure' || steps.upload-identities.outcome == 'failure')
+        if: always() && needs.detect-release.outputs.is-release != 'true' && (steps.upload-validation.outcome == 'failure' || steps.upload-identities.outcome == 'failure')
         shell: bash
         run: sleep 30
-      - name: Retry flake annotations upload
-        if: always() && needs.detect-release.outputs.is-release != 'true' && steps.upload-flake.outcome == 'failure'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: flake-annotations-unit-${{ matrix.os }}-shard-${{ matrix.shard }}
-          path: flake-annotations-unit-${{ matrix.os }}-shard-${{ matrix.shard }}.txt
-          if-no-files-found: ignore
-          overwrite: true
       - name: Retry repository validation upload
         if: always() && needs.detect-release.outputs.is-release != 'true' && steps.upload-validation.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1383,8 +1375,8 @@ jobs:
       # merge-multiple: true, so same-named files from different shards would
       # collide on extraction.
       - name: Upload coverage flake annotations
-        id: upload-coverage-flake
         if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        # Advisory evidence: a failed upload must not fail a required job.
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
 
@@ -1392,9 +1384,9 @@ jobs:
           name: flake-annotations-coverage-shard-${{ matrix.shard }}
           path: flake-annotations-coverage-shard-${{ matrix.shard }}.txt
           if-no-files-found: ignore
-      # Same single retry as the unit job's uploads: the retries may not fail.
+      # One retry, as in the unit job: the retry may not fail.
       - name: Wait before retrying uploads
-        if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && (steps.upload-coverage.outcome == 'failure' || steps.upload-coverage-flake.outcome == 'failure')
+        if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && steps.upload-coverage.outcome == 'failure'
         shell: bash
         run: sleep 30
       - name: Retry shard coverage report upload
@@ -1405,14 +1397,6 @@ jobs:
           path: |
             coverage/lcov.info
             coverage-output.txt
-          if-no-files-found: ignore
-          overwrite: true
-      - name: Retry coverage flake annotations upload
-        if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && steps.upload-coverage-flake.outcome == 'failure'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: flake-annotations-coverage-shard-${{ matrix.shard }}
-          path: flake-annotations-coverage-shard-${{ matrix.shard }}.txt
           if-no-files-found: ignore
           overwrite: true
 
@@ -1748,7 +1732,9 @@ jobs:
           fi
           exit $failed
       - name: Upload repository validation reports
+        id: upload-validation
         if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
 
         with:
@@ -1765,12 +1751,35 @@ jobs:
           path: flake-annotations-integration.txt
           if-no-files-found: ignore
       - name: Upload native Bun identities
+        id: upload-identities
         if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-bun-integration-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-bun/*.identity
           if-no-files-found: error
+      # One retry, as in the unit job: the retry may not fail.
+      - name: Wait before retrying uploads
+        if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && (steps.upload-validation.outcome == 'failure' || steps.upload-identities.outcome == 'failure')
+        shell: bash
+        run: sleep 30
+      - name: Retry repository validation upload
+        if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && steps.upload-validation.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repository-validation-integration
+          path: .swarm/repository-validation/integration-*.json
+          if-no-files-found: error
+          overwrite: true
+      - name: Retry native Bun identities upload
+        if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && steps.upload-identities.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-bun-integration-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-bun/*.identity
+          if-no-files-found: error
+          overwrite: true
 
   # Release-please PRs skip package-check (version bumps don't change the bundle).
   package-check:
@@ -1900,12 +1909,27 @@ jobs:
         if: needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         run: bun scripts/ci/native-bun.ts security bun test tests/security --timeout 120000
       - name: Upload native Bun identities
+        id: upload-identities
         if: always() && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-bun-security-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-bun/*.identity
           if-no-files-found: error
+      # One retry, as in the unit job: the retry may not fail.
+      - name: Wait before retrying uploads
+        if: always() && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && steps.upload-identities.outcome == 'failure'
+        shell: bash
+        run: sleep 30
+      - name: Retry native Bun identities upload
+        if: always() && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && steps.upload-identities.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-bun-security-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-bun/*.identity
+          if-no-files-found: error
+          overwrite: true
 
   # Merge-queue-only: on pull_request all steps are skipped, job reports success.
   php-validation:
@@ -1957,12 +1981,27 @@ jobs:
         if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         run: bun scripts/ci/native-bun.ts php-validation bun --smol test tests/unit/lang/laravel-fixture.test.ts --timeout 60000
       - name: Upload native Bun identities
+        id: upload-identities
         if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-bun-php-validation-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-bun/*.identity
           if-no-files-found: error
+      # One retry, as in the unit job: the retry may not fail.
+      - name: Wait before retrying uploads
+        if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && steps.upload-identities.outcome == 'failure'
+        shell: bash
+        run: sleep 30
+      - name: Retry native Bun identities upload
+        if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && steps.upload-identities.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-bun-php-validation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-bun/*.identity
+          if-no-files-found: error
+          overwrite: true
 
   # Merge-queue-only: on pull_request all steps are skipped, job reports success.
   rust-sandbox-runner:
@@ -2085,12 +2124,27 @@ jobs:
           node scripts/repro-2910-v2-host.mjs
           bun scripts/ci/native-bun.ts guidance bun test tests/unit/host/v2/guidance-parity-fixture-2910.test.ts --timeout 120000
       - name: Upload native Bun identities
+        id: upload-identities
         if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-bun-smoke-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-bun/*.identity
           if-no-files-found: error
+      # One retry, as in the unit job: the retry may not fail.
+      - name: Wait before retrying uploads
+        if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && steps.upload-identities.outcome == 'failure'
+        shell: bash
+        run: sleep 30
+      - name: Retry native Bun identities upload
+        if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && steps.upload-identities.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-bun-smoke-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-bun/*.identity
+          if-no-files-found: error
+          overwrite: true
       - name: Issue #704 repro — Desktop init under Node
         # Loads the compiled dist/ under Node (the runtime OpenCode Desktop's
         # sidecar uses on macOS) and asserts the plugin's `server()` resolves

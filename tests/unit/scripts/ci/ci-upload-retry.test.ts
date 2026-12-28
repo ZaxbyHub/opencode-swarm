@@ -8,29 +8,75 @@ import {
 
 /*
  * A transient artifact-service or DNS error must not fail a job whose tests
- * passed, and an upload that keeps failing must still fail it. Each upload in
- * these jobs may fail once; one retry, which may not fail, follows.
+ * passed, and an upload that keeps failing must still fail it. Each required
+ * upload may fail once; one retry, which may not fail, follows.
  */
 
 const jobs = loadCiJobs();
 
+/** [upload, retry, `if-no-files-found`] for each required artifact. */
 const RETRIED = {
 	unit: [
-		['Upload flake annotations', 'Retry flake annotations upload'],
 		[
 			'Upload repository validation reports',
 			'Retry repository validation upload',
+			'error',
 		],
-		['Upload native Bun identities', 'Retry native Bun identities upload'],
+		[
+			'Upload native Bun identities',
+			'Retry native Bun identities upload',
+			'error',
+		],
 	],
 	'coverage-shard': [
-		['Upload shard coverage report', 'Retry shard coverage report upload'],
 		[
-			'Upload coverage flake annotations',
-			'Retry coverage flake annotations upload',
+			'Upload shard coverage report',
+			'Retry shard coverage report upload',
+			'ignore',
+		],
+	],
+	integration: [
+		[
+			'Upload repository validation reports',
+			'Retry repository validation upload',
+			'error',
+		],
+		[
+			'Upload native Bun identities',
+			'Retry native Bun identities upload',
+			'error',
+		],
+	],
+	security: [
+		[
+			'Upload native Bun identities',
+			'Retry native Bun identities upload',
+			'error',
+		],
+	],
+	'php-validation': [
+		[
+			'Upload native Bun identities',
+			'Retry native Bun identities upload',
+			'error',
+		],
+	],
+	smoke: [
+		[
+			'Upload native Bun identities',
+			'Retry native Bun identities upload',
+			'error',
 		],
 	],
 } as const;
+
+/** Uploads that may fail for good: advisory, or downloaded by no job. */
+const TOLERATED: Record<string, string> = {
+	unit: 'Upload flake annotations',
+	'coverage-shard': 'Upload coverage flake annotations',
+	integration: 'Upload integration flake annotations',
+	coverage: 'Upload coverage report',
+};
 
 const isUpload = (step: WorkflowStep): boolean =>
 	step.uses?.startsWith('actions/upload-artifact@') ?? false;
@@ -60,20 +106,15 @@ for (const [jobName, pairs] of Object.entries(RETRIED)) {
 			firsts.map((step) => [step.id as string, 'success']),
 		);
 
-		test('only the retried uploads may fail', () => {
-			const tolerated = job.steps.filter(
-				(step) => isUpload(step) && step['continue-on-error'] !== undefined,
-			);
-			expect(tolerated).toEqual(firsts);
-			expect(job.steps.filter(isUpload)).toHaveLength(pairs.length * 2);
-		});
-
 		test('each retry repeats its upload and fails the job when it fails', () => {
-			for (const [name, retryName] of pairs) {
+			for (const [name, retryName, noFiles] of pairs) {
 				const first = stepNamed(job, name);
 				const retry = stepNamed(job, retryName);
 				expect(first.id).toBeDefined();
 				expect(first['continue-on-error']).toBe(true);
+				// Literal, so both attempts cannot be weakened together.
+				expect(first.with?.['if-no-files-found']).toBe(noFiles);
+				expect(retry.with?.['if-no-files-found']).toBe(noFiles);
 				expect(retry['continue-on-error']).toBeUndefined();
 				expect(retry.uses).toBe(first.uses as string);
 				expect(retry.with).toEqual({ ...first.with, overwrite: true });
@@ -131,12 +172,51 @@ for (const [jobName, pairs] of Object.entries(RETRIED)) {
 	});
 }
 
-describe('coverage-report upload', () => {
-	test('may fail because no ci.yml job downloads it', () => {
-		const upload = stepNamed(jobs.coverage, 'Upload coverage report');
-		expect(upload['continue-on-error']).toBe(true);
+describe('every ci.yml artifact upload', () => {
+	test('is retried, is a retry, or is a listed tolerated upload', () => {
+		for (const [jobName, job] of Object.entries(jobs)) {
+			const pairs: readonly (readonly string[])[] =
+				RETRIED[jobName as keyof typeof RETRIED] ?? [];
+			const uploads = (job.steps ?? []).filter(isUpload);
+			const tolerated = uploads
+				.filter((step) => step['continue-on-error'] !== undefined)
+				.map((step) => step.name ?? '');
+			const expected = [
+				...pairs.map(([name]) => name),
+				...(TOLERATED[jobName] ? [TOLERATED[jobName]] : []),
+			];
+			expect([jobName, tolerated.sort()]).toEqual([jobName, expected.sort()]);
+			const strict = uploads
+				.filter((step) => step['continue-on-error'] === undefined)
+				.map((step) => step.name ?? '');
+			expect([jobName, strict]).toEqual([
+				jobName,
+				pairs.map(([, retry]) => retry),
+			]);
+		}
+	});
+
+	test('a smoke upload that fails twice stops the job before later steps', () => {
+		const steps = jobs.smoke.steps;
+		const at = steps.indexOf(
+			stepNamed(jobs.smoke, 'Upload native Bun identities'),
+		);
+		// Wait and retry come directly after the upload: the Bun evidence
+		// collector requires the upload before the packed checkout.
+		expect(steps.slice(at + 1, at + 3).map((step) => step.name)).toEqual([
+			'Wait before retrying uploads',
+			'Retry native Bun identities upload',
+		]);
+		const next = steps[at + 3];
+		const state = { values: values({}) };
+		// A tolerated failure leaves success() true; a failed retry does not.
+		expect(evaluateIf(next.if, state)).toBe(true);
+		expect(evaluateIf(next.if, { ...state, failed: true })).toBe(false);
+	});
+
+	test('coverage-report may fail because no ci.yml job downloads it', () => {
 		const downloads = Object.values(jobs)
-			.flatMap((job) => job.steps)
+			.flatMap((job) => job.steps ?? [])
 			.filter((step) => step.uses?.startsWith('actions/download-artifact@'));
 		expect(downloads.map((step) => step.with?.pattern)).toEqual([
 			'repository-validation-unit-*',
