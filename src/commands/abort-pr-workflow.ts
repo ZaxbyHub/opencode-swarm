@@ -65,6 +65,10 @@ const USAGE = [
 	'session is still open afterwards, the warning names it too, instead of claiming the',
 	'session is restartable.',
 	'A lane with a fresh updatedAt is never overridden — force does not weaken that.',
+	'',
+	'Every abort reads the lane records again after the gate has cleared. The sweep that',
+	'closes stale lanes stops after 15 seconds, so some can still be open: the output then',
+	'names them. Run /swarm status, more than once if needed, to close them.',
 ].join('\n');
 
 const KNOWN_MODES = new Set<string>(['PR_REVIEW', 'PR_FEEDBACK']);
@@ -129,9 +133,15 @@ export async function handleAbortPrWorkflowCommand(
 					? { expectedMode: knownMode as PrWorkflowMode }
 					: {}),
 		});
+		// Already part of the override disclosure below when there is one.
+		const stillOpenLine =
+			summary.stillOpenLanesDisclosure &&
+			!summary.probeRetentionOverrideDisclosure
+				? ` WARNING: ${summary.stillOpenLanesDisclosure}`
+				: '';
 		if (cancellationRequested) {
 			const observedRemoteHead = summary.observedRemoteHead ?? '(unavailable)';
-			return `Cancelled active ${summary.mode} publication without publication (cancelled_without_publication) for session ${sessionID}. Observed remote head: ${observedRemoteHead}. The durable gate state has been cleared and the auto-resume loop will stop. An audit event was appended to .swarm/events.jsonl.`;
+			return `Cancelled active ${summary.mode} publication without publication (cancelled_without_publication) for session ${sessionID}. Observed remote head: ${observedRemoteHead}. The durable gate state has been cleared and the auto-resume loop will stop. An audit event was appended to .swarm/events.jsonl.${stillOpenLine}`;
 		}
 		const headLine = summary.prHeadSha
 			? ` (was bound to PR head ${summary.prHeadSha})`
@@ -141,7 +151,7 @@ export async function handleAbortPrWorkflowCommand(
 		const overrideLine = summary.probeRetentionOverrideDisclosure
 			? ` WARNING: ${summary.probeRetentionOverrideDisclosure}`
 			: '';
-		return `Aborted active ${summary.mode} mechanical gate for session ${sessionID}${headLine} (force). The durable gate state has been cleared and the auto-resume loop will stop. An audit event was appended to .swarm/events.jsonl. If checkout preparation preserved changes, continue with prepare_pr_workflow_checkout operation=restore (or follow the preserved receipt manually).${overrideLine}`;
+		return `Aborted active ${summary.mode} mechanical gate for session ${sessionID}${headLine} (force). The durable gate state has been cleared and the auto-resume loop will stop. An audit event was appended to .swarm/events.jsonl. If checkout preparation preserved changes, continue with prepare_pr_workflow_checkout operation=restore (or follow the preserved receipt manually).${overrideLine}${stillOpenLine}`;
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		return `Error: ${message}\n\n${USAGE}`;

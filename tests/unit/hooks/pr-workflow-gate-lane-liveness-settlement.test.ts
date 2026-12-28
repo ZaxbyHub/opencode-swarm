@@ -485,3 +485,13 @@ describe('a permanently-retained lane still has exactly one human exit (S3)', ()
 		).not.toBeNull();
 	});
 });
+
+test('#4204: a settlement closes its own lanes only', async () => {
+	await seedStaleLane('sess-a', 'lane-a', 'c-a');
+	await seedStaleLane('sess-b', 'lane-b', 'c-b');
+	await settlePresumedStalePrWorkflowLanes(directory, 'sess-a');
+	expect(['c-a', 'c-b'].map((id) => laneStatusOnDisk(directory, id))).toEqual([
+		'stale',
+		'pending',
+	]);
+});

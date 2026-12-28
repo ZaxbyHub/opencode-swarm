@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { closeGroupCommitWriter } from '../../db/group-commit-writer';
-import { closeProjectDb } from '../../db/project-db';
+import { closeProjectDb, projectDbExists } from '../../db/project-db';
 import { isLinked } from '../../hooks/knowledge-link';
 import { clearAllScopes } from '../../scope/scope-persistence';
 import {
@@ -19,7 +19,10 @@ import {
 	TERMINAL_STATE_FILES,
 } from './constants.js';
 import type { CleanStageResult, CloseStageContext } from './context.js';
-import { removeSqliteSidecarsAfterClose } from './db-helpers.js';
+import {
+	clearKeptDatabase,
+	removeSqliteSidecarsAfterClose,
+} from './db-helpers.js';
 import { _internals } from './internals.js';
 
 /**
@@ -178,6 +181,7 @@ export async function runCleanStage(
 			}
 		}
 	}
+	let keptForDelegations = false;
 	if (ctx.archivedActiveStateFiles.size > 0) {
 		// #3260-B: admission deadline for the per-artifact unlink retry loop.
 		// Once elapsed, no FURTHER artifact is admitted (each admission can add
@@ -233,6 +237,26 @@ export async function runCleanStage(
 				continue;
 			}
 			const filePath = path.join(ctx.swarmDir, artifact);
+			const unlinkArtifact = async (): Promise<void> => {
+				try {
+					await _internals.unlinkActiveStateFileWithRetry(filePath);
+					cleanedFiles.push(artifact);
+				} catch (err) {
+					const errno = (err as NodeJS.ErrnoException)?.code;
+					if (errno === 'ENOENT') {
+						// File already absent — expected after archive-first cleanup; silent skip.
+					} else {
+						const reason = err instanceof Error ? err.message : String(err);
+						// Same #3943 class as the post-mortem gate below — archive-sourced
+						// names and OS error text route through the shared neutralizer
+						// (found by the Phase 4.2 recurrence sweep; sibling of the two
+						// issue-named sites).
+						ctx.warnings.push(
+							`Failed to clean active-state file ${neutralizeResidueName(artifact)} [${errno ?? 'unknown'}]: ${neutralizeResidueName(reason)}`,
+						);
+					}
+				}
+			};
 			// For swarm.db, close the cached project-db connection for this
 			// directory BEFORE unlinking. On Windows a long-lived WAL-mode
 			// connection holds a file lock that makes fs.unlink fail with EBUSY
@@ -254,21 +278,44 @@ export async function runCleanStage(
 					// Never unlink a database while an initializer may still be using it.
 					continue;
 				}
-				// #2480: flush+close the group-commit writer FIRST (mirrors the
-				// dispose/exit paths), then the DB handle. Closing only the
-				// handle would leave the cached writer bound to a dead handle —
-				// every post-close insight/phase-report write in this process
-				// would then fail (fail-open, i.e. silently lost learning).
+				// Issue #4204: background delegations outlive the close, and the
+				// database has writes that their ledger does not have yet. Write the
+				// ledger from the rows first, and unlink under the same store lock.
+				// Without a complete ledger the database is the only copy: keep it.
 				try {
-					closeGroupCommitWriter(ctx.directory);
-				} catch {
-					// best-effort — the unlink below will surface any real failure
+					await _internals.removeDatabaseAfterDelegationRefresh(
+						ctx.directory,
+						async () => {
+							// #2480: flush+close the group-commit writer FIRST (mirrors the
+							// dispose/exit paths), then the DB handle. Closing only the
+							// handle would leave the cached writer bound to a dead handle —
+							// every post-close insight/phase-report write in this process
+							// would then fail (fail-open, i.e. silently lost learning).
+							try {
+								closeGroupCommitWriter(ctx.directory);
+							} catch {
+								// best-effort — the unlink below will surface any real failure
+							}
+							try {
+								closeProjectDb(ctx.directory);
+							} catch {
+								// best-effort — the unlink below will surface any real failure
+							}
+							await unlinkArtifact();
+							// #2483 (reversing #1692): -wal/-shm go only with swarm.db. A kept db's WAL can hold a peer's committed rows.
+							if (!projectDbExists(ctx.directory)) {
+								removeSqliteSidecarsAfterClose(ctx.swarmDir);
+							}
+						},
+					);
+				} catch (error) {
+					const reason = error instanceof Error ? error.message : String(error);
+					keptForDelegations = true;
+					ctx.warnings.push(
+						`Preserved swarm.db because the background delegations could not be written to their ledger: ${neutralizeResidueName(reason)}. It still holds them; the next /swarm close tries again to remove it.`,
+					);
 				}
-				try {
-					closeProjectDb(ctx.directory);
-				} catch {
-					// best-effort — the unlink below will surface any real failure
-				}
+				continue;
 			}
 			// For repo-memory.sqlite (issue #1534), close the cached repo-memory
 			// connection for this directory BEFORE unlinking, mirroring the
@@ -281,29 +328,7 @@ export async function runCleanStage(
 					// best-effort — the unlink below will surface any real failure
 				}
 			}
-			try {
-				await _internals.unlinkActiveStateFileWithRetry(filePath);
-				cleanedFiles.push(artifact);
-			} catch (err) {
-				const errno = (err as NodeJS.ErrnoException)?.code;
-				if (errno === 'ENOENT') {
-					// File already absent — expected after archive-first cleanup; silent skip.
-				} else {
-					const reason = err instanceof Error ? err.message : String(err);
-					// Same #3943 class as the post-mortem gate below — archive-sourced
-					// names and OS error text route through the shared neutralizer
-					// (found by the Phase 4.2 recurrence sweep; sibling of the two
-					// issue-named sites).
-					ctx.warnings.push(
-						`Failed to clean active-state file ${neutralizeResidueName(artifact)} [${errno ?? 'unknown'}]: ${neutralizeResidueName(reason)}`,
-					);
-				}
-			}
-			// #2483: immediately after the swarm.db unlink, drop its -wal/-shm
-			// sidecar paths (reversing #1692 — see removeSqliteSidecarsAfterClose).
-			if (artifact === 'swarm.db') {
-				removeSqliteSidecarsAfterClose(ctx.swarmDir);
-			}
+			await unlinkArtifact();
 		}
 		if (deadlineSkippedArtifacts > 0) {
 			// #3260-B: ONE bounded warning for the whole stage. Terminal-state
@@ -502,6 +527,17 @@ export async function runCleanStage(
 			// quarantine catches fixed by #3942).
 			`Atomic-write residue quarantine failed (status of individual candidates unknown — inspect .swarm/quarantine/): ${neutralizeResidueName(reason)}`,
 		);
+	}
+
+	// The swarm.db that is kept for the delegations also has the closed plan and
+	// its sessions. The archive has them too, so remove them here.
+	if (keptForDelegations && projectDbExists(ctx.directory)) {
+		const warning = await clearKeptDatabase(
+			ctx.directory,
+			path.join(ctx.archiveDir, 'swarm.db'),
+			ctx.archivedActiveStateFiles.has('plan.md'),
+		);
+		if (warning) ctx.warnings.push(warning);
 	}
 
 	// Terminal-state removal (finalize knowledge-preservation fix): unconditionally

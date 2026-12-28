@@ -11,6 +11,7 @@ import {
 	loadPlanJsonOnly,
 	updateTaskStatus,
 } from '../plan/manager.js';
+import { removeStaleResetMarker } from '../plan/reset-marker.js';
 import { recoverCoderSettlement } from './coder-settlement.js';
 import { recoverPreparedTaskRepairUnderPlanLock } from './task-repair.js';
 import {
@@ -169,6 +170,7 @@ function buildFinalClosePlan(
 }
 
 async function loadAuthoritativePlan(directory: string): Promise<Plan> {
+	await removeStaleResetMarker(directory);
 	const replay = await replayFromLedgerWithStatus(directory);
 	if (replay.truncated) throw new Error('CLOSE_TERMINAL_LEDGER_TRUNCATED');
 	const loadedPlan = replay.plan ?? (await loadPlanJsonOnly(directory));

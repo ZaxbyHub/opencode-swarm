@@ -136,6 +136,7 @@ import {
 	takeSnapshotWithRetry,
 } from './ledger';
 import { normalizeExecutionProfileForHash } from './planning-profile';
+import { removeStaleResetMarker } from './reset-marker';
 import { derivePlanId, derivePlanIdentityHash } from './utils';
 
 // Track which workspaces have already had their startup ledger integrity check.
@@ -841,6 +842,13 @@ export async function loadPlan(
 	// A startup coordinator may be superseded while one of the recovery reads
 	// below is pending.  Fail before any plan recovery/persistence boundary.
 	options?.preCommitCheck?.();
+	try {
+		await removeStaleResetMarker(directory, 0);
+	} catch (error) {
+		warn(
+			`[loadPlan] The marker of a plan reset is still there, so the plan ledger reads as empty: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
 	// Step 1: Try to load and validate plan.json. Decode bytes strictly so a
 	// malformed UTF-8 sequence cannot be silently converted to U+FFFD. A literal
 	// U+FFFD encoded in valid UTF-8 remains ordinary plan data.
@@ -1835,6 +1843,9 @@ export async function savePlan(
 			}
 		}
 	}
+
+	// While this marker exists the ledger reads as empty, and the save would miss it.
+	await removeStaleResetMarker(directory);
 
 	// Validate against schema
 	const validated = PlanSchema.parse(plan);

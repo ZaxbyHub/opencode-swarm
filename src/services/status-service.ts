@@ -307,7 +307,7 @@ export interface StatusData {
 	};
 	/**
 	 * #2034 / #1659: background-delegation ledger health — tail bytes vs the
-	 * 4 MiB recovery bound, checkpoint state, the most recent durable
+	 * recovery bound, checkpoint state, the most recent durable
 	 * uncertainty, and live-set counts. Populated fold-free from the durable
 	 * health artifact + statSync; `undefined` when no ledger and no artifact
 	 * exist (clean repos keep their previous byte-identical output).
@@ -386,7 +386,8 @@ export interface BackgroundWorkStatus {
 /**
  * Issue #2104: collect the opt-in background-work snapshot. Runs maintenance
  * point P4 (bounded, tight lock) and reads only bounded surfaces: the
- * recovery scan (checkpoint + ≤4 MiB tail, never a full ledger read), the
+ * recovery scan (the rows; without a database, checkpoint + ≤4 MiB tail or a
+ * ledger within its strict bound, see `recoveryLedgerLimitBytes`), the
  * bounded reservation store, and the small health artifact. Any corrupt or
  * over-bound store yields typed uncertainty — never partially-trusted counts.
  * Never throws: a status command must not fail because a store is unreadable.
@@ -1480,7 +1481,11 @@ export function formatStatusMarkdown(status: StatusData): string {
 				)}, ${new Date(checkpoint.createdAt).toISOString()})`,
 			);
 		} else {
-			lines.push('  - Checkpoint: none (full-history recovery)');
+			lines.push(
+				delegationHealth.ledger.bytes > delegationHealth.ledger.limitBytes
+					? '  - Checkpoint: none (the ledger is over the recovery bound: without the database, strict recovery refuses it)'
+					: '  - Checkpoint: none (full-history recovery)',
+			);
 		}
 		if (delegationHealth.recovery) {
 			const recovery = delegationHealth.recovery;

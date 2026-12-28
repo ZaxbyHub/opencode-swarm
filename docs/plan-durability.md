@@ -136,8 +136,8 @@ even when two processes or background workers try to append at the same time.
 ### Ledger Event Types
 
 Each line of `.swarm/plan-ledger.jsonl` is one JSON object matching the
-`LedgerEvent` interface (`src/plan/ledger.ts:74`). The reader
-(`isStructurallyValidLedgerEvent`, `src/plan/ledger.ts:458`) requires a
+`LedgerEvent` interface (`src/plan/ledger.ts:75`). The reader
+(`isStructurallyValidLedgerEvent`, `src/plan/ledger.ts:452`) requires a
 positive-integer `seq` and string `timestamp`, `plan_id`, `event_type`,
 `source`, `plan_hash_before`, `plan_hash_after`, and `schema_version`.
 `task_id`, `phase_id`, `from_status`, `to_status`, and `payload` are
@@ -148,7 +148,7 @@ exception: `initLedger` builds it directly with `seq: 1` and an empty
 `plan_hash_before`.
 
 The accepted `event_type` values are `LEDGER_EVENT_TYPES`
-(`src/plan/ledger.ts:52`). The lines below are illustrative: each is shown as
+(`src/plan/ledger.ts:53`). The lines below are illustrative: each is shown as
 valid JSON, but `<sha256>`/`<plan-id>`/`<uuid>` are placeholders, embedded plan
 bodies are elided as `{}`, `source` identifies the writer (`<caller>` marks event types that have no
 in-tree producer today and are accepted by the reader only), and each line is an
@@ -160,7 +160,7 @@ recorded as parity `diverged`, and the first `loadPlan` for a workspace in a pro
 `plan.json` from the ledger when the tail hash does not match it, unless the ledger
 belongs to a different plan identity (treated as a migration; no rebuild) or replay
 stops at a malformed line (`plan.json` is kept and marked stale instead;
-`src/plan/manager.ts:889-940`). Writers guard appends with separate
+`src/plan/manager.ts:897-948`). Writers guard appends with separate
 optional checks in `appendLedgerEvent`: `expectedSeq` against the tail `seq`,
 `expectedHash` against the current `plan.json` hash, and, for stale-projection
 recovery only, `expectedLedgerHash` against the tail event's `plan_hash_after`.
@@ -184,7 +184,7 @@ recovery only, `expectedLedgerHash` against the tail event's `plan_hash_after`.
 {"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"snapshot","source":"close_terminal","payload":{"plan":{},"payload_hash":"<sha256>"},"plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
 ```
 
-Replay notes (`applyEventToPlan`, `src/plan/ledger.ts:2345`): `task_status_changed`
+Replay notes (`applyEventToPlan`, `src/plan/ledger.ts:2354`): `task_status_changed`
 applies `to_status` to `task_id`; `phase_completed` marks `phase_id` complete;
 `task_removed` drops `task_id`; `plan_reset` clears the plan;
 `execution_profile_set` / `execution_profile_locked` update the plan's

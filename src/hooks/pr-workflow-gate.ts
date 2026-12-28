@@ -3504,9 +3504,9 @@ const MAX_DISCLOSED_LANE_IDS = 10;
  *
  * The sweep must never exceed what `isOpenPrWorkflowLane` counts as open —
  * settlement here is a decision about lanes this session observed as `pending`
- * or `running`, and the sweep is directory-wide with no session or mode filter,
- * so any wider set finalizes records the decision never reasoned about and
- * never discloses.
+ * or `running`. Both sweeps name their lanes by id, but a named lane can change
+ * its status before the sweep takes the lock, so any wider set finalizes records
+ * in a state the decision never reasoned about and never discloses.
  *
  * `ingestion_error` is specifically excluded: it is a **retryable** state
  * (`terminalDisposition` maps it to `retry_ingestion`; `isTerminal` excludes
@@ -4684,35 +4684,37 @@ export async function settlePresumedStalePrWorkflowLanes(
 	// readers and the delegation ledger agree with the decision already made
 	// above; reachability never depends on either write succeeding.
 	//
-	// Restricted to `pending`/`running` so the durable sweep cannot exceed what
-	// `isOpenPrWorkflowLane` counted as open. The sweep is directory-wide with no
-	// session filter, and its default scope also finalizes `ingestion_error` —
-	// which is retryable, is never counted open here, and whose flip to `stale`
-	// is irreversible at the ingestion claim gate.
+	// Issue #4204: the sweep names the lanes that this settlement DECIDED, and no
+	// others. Overdue lanes of other sessions, and a lane that crosses the horizon
+	// during the probe/abort awaits, stay for the maintenance or for their own
+	// settlement. The status filter still matters: a named lane that moved to
+	// `ingestion_error` meanwhile is retryable, and its flip to `stale` would be
+	// irreversible at the ingestion claim gate.
 	//
-	// Issue #2251 R1: the sweep filters on status and age ONLY. A probe-retained
-	// lane is `pending`/`running` and past the horizon by construction, so in a
-	// mixed batch this directory-wide sweep would durably flip the very lane the
-	// probe just spared — the spare would last exactly one call. Excluding them by
-	// `correlationId` extends the existing "cannot exceed what
-	// `isOpenPrWorkflowLane` counted as open" restriction to "cannot exceed what
-	// this settlement DECIDED". The seam + try/catch keep a sweep failure from
-	// affecting the decision already made above.
+	// The sweep has a time limit, and one session can have many lanes. A lane that
+	// it does not reach stays open in the store, as after a failed sweep, until the
+	// next settlement or maintenance. An abort and a completion read the rows after
+	// their clear and name such lanes (reportStillOpenPrWorkflowLanes). The seam +
+	// try/catch keep a sweep failure from affecting the decision already made
+	// above. The event below names at most MAX_DISCLOSED_LANE_IDS of the settled
+	// lanes.
+	//
+	// Issue #2251 R1: a probe-retained lane is past the horizon too and must not
+	// be flipped. It is never among the settled ids; the exclusion is a second
+	// guard for that.
 	//
 	// Issue #2506: the sweep runs at the EFFECTIVE horizon (identical to the
-	// constant whenever the watchdog is off), and a watchdog deadline lane is
-	// deliberately NOT excluded — its settlement IS the decision. Clock note:
-	// the classification above froze `now` once, while the sweep re-reads the
-	// clock under its own lock — a lane classified open can cross the horizon
-	// during the probe/abort awaits and be durably flipped here. That two-clock
-	// window is pre-existing substrate behavior; the watchdog's bounded awaits
-	// widen it by at most one probe/abort budget, never past it.
+	// constant whenever the watchdog is off). A watchdog deadline lane is named
+	// like every other settled lane — its settlement IS the decision.
 	try {
 		await _test_exports.sweepStaleDelegationsAsync(
 			directory,
 			horizon.horizonMs,
 			{
 				statuses: PR_WORKFLOW_SWEEPABLE_LANE_STATUSES,
+				includeCorrelationIds: new Set(
+					settled.map((record) => record.correlationId),
+				),
 				excludeCorrelationIds: new Set(
 					probeRetained.map((record) => record.correlationId),
 				),
@@ -4972,6 +4974,97 @@ async function finalizeOverriddenProbeRetainedLanes(
 	return outcome;
 }
 
+/** What the stored rows say about a session's lanes after its gate cleared. */
+export interface PrWorkflowStillOpenLanes {
+	/** `correlationId` of every still-open `swarm-pr-*` record of the session. */
+	laneIds: string[];
+	/** Why the rows could not be read: the lanes are then UNKNOWN, not zero. */
+	uncertain?: string;
+	/** Operator text; absent when the rows were read and no lane is open. */
+	disclosure?: string;
+}
+
+function readStillOpenPrWorkflowLanes(
+	directory: string,
+	sessionID: string,
+): Pick<PrWorkflowStillOpenLanes, 'laneIds' | 'uncertain'> {
+	try {
+		const read = readDelegationsDetailedForDecisions(directory);
+		if (read.status === 'uncertain') {
+			return {
+				laneIds: [],
+				uncertain: `${read.reason} (after ${read.attempts} attempts)`,
+			};
+		}
+		return {
+			laneIds: read.records
+				.filter((record) => isOpenPrWorkflowLane(record, sessionID))
+				.map((record) => record.correlationId),
+		};
+	} catch (error) {
+		return {
+			laneIds: [],
+			uncertain: error instanceof Error ? error.message : String(error),
+		};
+	}
+}
+
+/**
+ * Name the lanes that are still open in the rows after an abort or a completion
+ * (issue #4204). The settlement decides in memory that a lane is stale, and its
+ * sweep is best-effort: it stops after a time limit, skips a lane with recent
+ * child activity, a parked completion or a recoverable ingestion, and swallows a
+ * lock timeout. Only the rows say what it reached, and an open row refuses the
+ * next checkout preparation. Appends one event, because the
+ * `pr_workflow_aborted` record is written before the clear. Never throws.
+ */
+export function reportStillOpenPrWorkflowLanes(
+	directory: string,
+	context: {
+		sessionID: string;
+		mode: PrWorkflowMode;
+		trigger: 'abort' | 'completion';
+	},
+	/** What a caller read after its own sweep; read here when absent. */
+	observed?: Pick<PrWorkflowStillOpenLanes, 'laneIds' | 'uncertain'>,
+): PrWorkflowStillOpenLanes {
+	const sessionID = context.sessionID.trim();
+	const { laneIds, uncertain } =
+		observed ?? readStillOpenPrWorkflowLanes(directory, sessionID);
+	if (uncertain === undefined && laneIds.length === 0) return { laneIds };
+	const disclosure =
+		uncertain !== undefined
+			? `the post-${context.trigger} delegation-store re-read was unreadable (${uncertain}); whether any PR workflow delegation record(s) for this session remain open is UNKNOWN — revalidate with pr_workflow_status before assuming a new PR workflow can start.`
+			: `${laneIds.length} PR workflow delegation record(s) for this session are still open (correlationId: ${laneIds
+					.slice(0, MAX_DISCLOSED_LANE_IDS)
+					.join(
+						', ',
+					)}) and will keep refusing PR workflow checkout preparation for this session until they settle. Run /swarm status, more than once if needed: its maintenance closes overdue records while background tracking (hooks.background_subagents) is on. The sweep before a new background delegation also closes them.`;
+	try {
+		appendCoreEventSync(directory, {
+			type: 'pr_workflow_lanes_still_open',
+			timestamp: isoNow(),
+			sessionID,
+			mode: context.mode,
+			trigger: context.trigger,
+			...(uncertain !== undefined
+				? { laneStateUnknown: true }
+				: {
+						stillOpenLaneCount: laneIds.length,
+						stillOpenLanes: laneIds.slice(0, MAX_DISCLOSED_LANE_IDS),
+					}),
+			disclosure,
+		});
+	} catch {
+		// The audit trail is best-effort; the caller still gets the disclosure.
+	}
+	return {
+		laneIds,
+		...(uncertain !== undefined ? { uncertain } : {}),
+		disclosure,
+	};
+}
+
 /**
  * Abort an active PR workflow gate without reaching terminal completion.
  *
@@ -5039,6 +5132,14 @@ export async function abortPrWorkflow(
 	probeRetentionOverrideDisclosure?: string;
 	/** Why the liveness probe produced no evidence, when it could not run. */
 	probeDegradedReason?: PrWorkflowLaneProbeDegradedReason;
+	/**
+	 * Read from the rows after the clear (issue #4204): `correlationId` of every
+	 * lane of the session that is still open, also when `presumedStaleLanes`
+	 * names it as settled. Present only when non-empty.
+	 */
+	stillOpenLanes?: string[];
+	/** Present when lanes are still open or the rows could not be read. */
+	stillOpenLanesDisclosure?: string;
 	stateSalvaged?: boolean;
 	stateSalvageDisclosure?: string;
 	casEscapeDisclosure?: string;
@@ -5077,10 +5178,21 @@ export async function abortPrWorkflow(
 				stateFileAbsent: true,
 				observedRemoteHead: null,
 			});
+			const stillOpen = reportStillOpenPrWorkflowLanes(directory, {
+				sessionID,
+				mode: 'PR_FEEDBACK',
+				trigger: 'abort',
+			});
 			return {
 				mode: 'PR_FEEDBACK',
 				observedRemoteHead: null,
 				openLanes: 0,
+				...(stillOpen.laneIds.length > 0
+					? { stillOpenLanes: stillOpen.laneIds }
+					: {}),
+				...(stillOpen.disclosure
+					? { stillOpenLanesDisclosure: stillOpen.disclosure }
+					: {}),
 				stateSalvaged: false,
 				stateSalvageDisclosure:
 					'The gate state file was already absent; the live publication generation in the audit trail was recorded as cancelled_without_publication (event-only terminal).',
@@ -5435,6 +5547,18 @@ export async function abortPrWorkflow(
 					finalizedLaneIds: [],
 					sparedLaneDescriptions: [],
 				};
+	// Every abort, not only an override: a lane that the settlement called stale
+	// can still be open in the rows (issue #4204).
+	const stillOpen = reportStillOpenPrWorkflowLanes(
+		directory,
+		{ sessionID: state.sessionID, mode: state.mode, trigger: 'abort' },
+		overridesProbeRetention
+			? {
+					laneIds: overrideOutcome.sessionOpenLaneIds,
+					uncertain: overrideOutcome.delegationReadUncertain,
+				}
+			: undefined,
+	);
 	// THREE independent facts on three independent conditions (issue #2251
 	// closeout F2, then N1). Every one of them is a POSITIVE observation:
 	//
@@ -5479,15 +5603,9 @@ export async function abortPrWorkflow(
 						.join(
 							', ',
 						)}). This abort did not discard them — check collect_lane_results before assuming that work is gone.`) +
-			(overrideOutcome.delegationReadUncertain !== undefined
-				? ` WARNING: the post-abort delegation-store re-read was unreadable (${overrideOutcome.delegationReadUncertain}); whether any PR workflow delegation record(s) for this session remain open is UNKNOWN — revalidate with pr_workflow_status before assuming a new PR workflow can start.`
-				: overrideOutcome.sessionOpenLaneIds.length === 0
-					? ' A new PR workflow can now be started for this session.'
-					: ` WARNING: ${overrideOutcome.sessionOpenLaneIds.length} PR workflow delegation record(s) for this session are still open (correlationId: ${overrideOutcome.sessionOpenLaneIds
-							.slice(0, MAX_DISCLOSED_LANE_IDS)
-							.join(
-								', ',
-							)}) and will keep refusing PR workflow checkout preparation for this session until they settle.`)
+			(stillOpen.disclosure !== undefined
+				? ` WARNING: ${stillOpen.disclosure}`
+				: ' A new PR workflow can now be started for this session.')
 		: undefined;
 	return {
 		mode: state.mode,
@@ -5508,6 +5626,12 @@ export async function abortPrWorkflow(
 			: {}),
 		...(laneSettlement.probeDegradedReason
 			? { probeDegradedReason: laneSettlement.probeDegradedReason }
+			: {}),
+		...(stillOpen.laneIds.length > 0
+			? { stillOpenLanes: stillOpen.laneIds }
+			: {}),
+		...(stillOpen.disclosure
+			? { stillOpenLanesDisclosure: stillOpen.disclosure }
 			: {}),
 		...(recovery.salvaged
 			? {
@@ -7701,7 +7825,7 @@ export async function rollbackPrReviewValidationBatchIfUnlaunched(
  * Delegation statuses that prove a lane will produce nothing further.
  *
  * Enumerated here rather than reusing `isTerminal`
- * (`src/background/pending-delegations.ts:8692`) because that helper is private
+ * (`src/background/pending-delegations.ts:9512`) because that helper is private
  * to its module and because the two sets deliberately differ: `consumed` is a
  * *successfully ingested* terminal state, so treating it as a failure would let
  * a healthy lane be consolidated over. `pending` / `running` / `ingesting` /
