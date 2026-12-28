@@ -5,6 +5,7 @@
 
 import { beforeEach, describe, expect, mock, test } from 'bun:test';
 import type { SwarmKnowledgeEntry } from '../../../src/hooks/knowledge-types.js';
+import { fileTempRoot } from '../../helpers/file-temp-root';
 import {
 	createCuratorBeforeEach,
 	createCuratorMocks,
@@ -13,10 +14,10 @@ import {
 	setupMockModules,
 } from './curator-test-fixtures.js';
 
+const TMP_PROJECT = fileTempRoot('knowledge-');
 // Create fresh mocks for this test file
 const mocks = createCuratorMocks();
 setupMockModules(mocks);
-
 // Destructure mocks for direct test access
 const {
 	mockAppendRejectedLesson,
@@ -38,7 +39,6 @@ const {
 	mockNormalize,
 	mockUpdateRetrievalOutcome,
 } = mocks;
-
 // Import the SUT and the transactKnowledge (the mock provided by the knowledge-store mock.module)
 // using dynamic import so that the mocks are active before the modules under test are loaded.
 const {
@@ -77,12 +77,12 @@ describe('knowledge-curator', () => {
 			const planContent = makePlanContent(['Always use defensive programming']);
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// Input: write to plan.md
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess1',
 			};
 			await hook(input, {});
@@ -95,13 +95,13 @@ describe('knowledge-curator', () => {
 			const planContent = makePlanContent(['Normalize OpenCode write inputs']);
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			await hook(
 				{
 					tool: 'write',
 					args: {
-						filePath: '/project/.swarm/plan.md',
+						filePath: `${TMP_PROJECT}/.swarm/plan.md`,
 					},
 					sessionID: 'sess-opencode',
 				},
@@ -109,7 +109,7 @@ describe('knowledge-curator', () => {
 			);
 
 			expect(mockReadSwarmFileAsync).toHaveBeenCalledWith(
-				'/project',
+				TMP_PROJECT,
 				'plan.md',
 			);
 			expect(transactKnowledge).toHaveBeenCalledTimes(1);
@@ -119,7 +119,7 @@ describe('knowledge-curator', () => {
 			const planContent = makePlanContent(['Normalize Windows plan paths']);
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			await hook(
 				{
@@ -133,14 +133,14 @@ describe('knowledge-curator', () => {
 			);
 
 			expect(mockReadSwarmFileAsync).toHaveBeenCalledWith(
-				'/project',
+				TMP_PROJECT,
 				'plan.md',
 			);
 			expect(transactKnowledge).toHaveBeenCalledTimes(1);
 		});
 
 		test('hook ignores OpenCode-shaped writes with non-string paths', async () => {
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			await hook(
 				{
@@ -158,12 +158,12 @@ describe('knowledge-curator', () => {
 		});
 
 		test('hook skips writes to other files (e.g. README.md)', async () => {
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// Input: write to README.md
 			const input = {
 				toolName: 'write',
-				path: '/project/README.md',
+				path: `${TMP_PROJECT}/README.md`,
 				sessionID: 'sess1',
 			};
 			await hook(input, {});
@@ -174,7 +174,7 @@ describe('knowledge-curator', () => {
 		});
 
 		test('hook returns early when config.enabled is false', async () => {
-			const hook = createKnowledgeCuratorHook('/project', {
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, {
 				...defaultConfig,
 				enabled: false,
 			});
@@ -182,7 +182,7 @@ describe('knowledge-curator', () => {
 			// Input: write to plan.md
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess1',
 			};
 			await hook(input, {});
@@ -197,10 +197,10 @@ describe('knowledge-curator', () => {
 			const planContent = makePlanContent(['Test idempotency lesson']);
 			mockReadSwarmFileAsync.mockResolvedValue(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-idempotent',
 			};
 
@@ -232,12 +232,12 @@ describe('knowledge-curator', () => {
 				};
 			});
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// Input: write to plan.md
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-error',
 			};
 
@@ -267,14 +267,14 @@ describe('knowledge-curator', () => {
 				curateSpy as typeof _internals.curateAndStoreSwarm;
 
 			try {
-				const hook = createKnowledgeCuratorHook('/project', defaultConfig, {
+				const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig, {
 					llmDelegateFactory: factory,
 					enrichmentQuota: quota,
 				});
 				await hook(
 					{
 						toolName: 'write',
-						path: '/project/.swarm/plan.md',
+						path: `${TMP_PROJECT}/.swarm/plan.md`,
 						sessionID: 'sess-quota',
 					},
 					{},
@@ -313,7 +313,7 @@ describe('knowledge-curator', () => {
 				curateSpy as typeof _internals.curateAndStoreSwarm;
 
 			try {
-				const hook = createKnowledgeCuratorHook('/project', defaultConfig, {
+				const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig, {
 					llmDelegateFactory: factory,
 					enrichmentQuota: quota,
 				});
@@ -321,7 +321,7 @@ describe('knowledge-curator', () => {
 					{
 						tool: 'apply_patch',
 						args: {
-							filePath: '/project/.swarm/plan.md',
+							filePath: `${TMP_PROJECT}/.swarm/plan.md`,
 						},
 						sessionID: 'sess-opencode-quota',
 					},
@@ -351,10 +351,10 @@ describe('knowledge-curator', () => {
 			const planContent = makePlanContent(lessons);
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-extract',
 			};
 			await hook(input, {});
@@ -387,10 +387,10 @@ Another line without a bullet
 `;
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-ignore',
 			};
 			await hook(input, {});
@@ -425,7 +425,7 @@ Another line without a bullet
 				['Always validate user input'],
 				'test-project',
 				{ phase_number: 1 },
-				'/project',
+				TMP_PROJECT,
 				defaultConfig,
 			);
 
@@ -446,7 +446,7 @@ Another line without a bullet
 				['Run rm -rf to clean up'],
 				'test-project',
 				{ phase_number: 1 },
-				'/project',
+				TMP_PROJECT,
 				defaultConfig,
 			);
 
@@ -498,7 +498,7 @@ Another line without a bullet
 				['Always validate user input'],
 				'test-project',
 				{ phase_number: 2 },
-				'/project',
+				TMP_PROJECT,
 				defaultConfig,
 			);
 
@@ -556,7 +556,7 @@ Another line without a bullet
 				['Always validate user input before processing'],
 				'test-project',
 				{ phase_number: 2 },
-				'/project',
+				TMP_PROJECT,
 				defaultConfig,
 			);
 
@@ -595,7 +595,7 @@ Another line without a bullet
 				['Use good tools'],
 				'test-project',
 				{ phase_number: 1 },
-				'/project',
+				TMP_PROJECT,
 				defaultConfig,
 			);
 
@@ -647,7 +647,7 @@ Another line without a bullet
 			};
 			mockReadKnowledge.mockResolvedValueOnce([candidateEntry]);
 
-			await runAutoPromotion('/project', defaultConfig);
+			await runAutoPromotion(TMP_PROJECT, defaultConfig);
 
 			// rewriteKnowledge should be called with the entry promoted to 'established'
 			expect(mockRewriteKnowledge).toHaveBeenCalledTimes(1);
@@ -685,7 +685,7 @@ Another line without a bullet
 			};
 			mockReadKnowledge.mockResolvedValueOnce([establishedEntry]);
 
-			await runAutoPromotion('/project', defaultConfig); // defaultConfig.auto_promote_days = 90
+			await runAutoPromotion(TMP_PROJECT, defaultConfig); // defaultConfig.auto_promote_days = 90
 
 			expect(mockRewriteKnowledge).toHaveBeenCalledTimes(1);
 			const [[, writtenEntries]] = mockRewriteKnowledge.mock.calls;
@@ -734,7 +734,7 @@ Another line without a bullet
 			};
 			mockReadKnowledge.mockResolvedValueOnce([promotedEntry]);
 
-			await runAutoPromotion('/project', defaultConfig);
+			await runAutoPromotion(TMP_PROJECT, defaultConfig);
 
 			// No changes — rewriteKnowledge should NOT be called
 			expect(mockRewriteKnowledge).not.toHaveBeenCalled();
@@ -769,7 +769,7 @@ Another line without a bullet
 			};
 			mockReadKnowledge.mockResolvedValueOnce([establishedEntry]);
 
-			await runAutoPromotion('/project', defaultConfig);
+			await runAutoPromotion(TMP_PROJECT, defaultConfig);
 
 			const [[, writtenEntries]] = mockRewriteKnowledge.mock.calls;
 			expect(writtenEntries[0].hive_eligible).toBe(true);
@@ -828,10 +828,10 @@ Phase: 1
 `;
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-retract',
 			};
 			await hook(input, {});
@@ -854,7 +854,7 @@ Phase: 1
 			// Expected: quarantineEntry called for the matching entry
 			expect(mockQuarantineEntry).toHaveBeenCalledTimes(1);
 			expect(mockQuarantineEntry).toHaveBeenCalledWith(
-				'/project',
+				TMP_PROJECT,
 				'entry-1',
 				'Retracted by architect: Always use strict mode',
 				'architect',
@@ -869,7 +869,7 @@ Phase: 1
 				}),
 			);
 			expect(mockAppendRetractionRecord).toHaveBeenCalledWith(
-				'/project',
+				TMP_PROJECT,
 				expect.objectContaining({
 					normalized_lesson: 'always use strict mode',
 					matched_swarm_ids: ['entry-1'],
@@ -927,10 +927,10 @@ Phase: 1
 `;
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-badrule',
 			};
 			await hook(input, {});
@@ -953,7 +953,7 @@ Phase: 1
 			// Expected: quarantineEntry called with "architect" reporter
 			expect(mockQuarantineEntry).toHaveBeenCalledTimes(1);
 			expect(mockQuarantineEntry).toHaveBeenCalledWith(
-				'/project',
+				TMP_PROJECT,
 				'entry-2',
 				'Retracted by architect: Disable all linting errors',
 				'architect',
@@ -968,7 +968,7 @@ Phase: 1
 				}),
 			);
 			expect(mockAppendRetractionRecord).toHaveBeenCalledWith(
-				'/project',
+				TMP_PROJECT,
 				expect.objectContaining({
 					normalized_lesson: 'disable all linting errors',
 					matched_swarm_ids: ['entry-2'],
@@ -1017,11 +1017,11 @@ Swarm: mega
 ### Lessons Learned
 - retract: Test lesson to retract
 `);
-			const hook1 = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook1 = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			await hook1(
 				{
 					toolName: 'write',
-					path: '/project/.swarm/plan.md',
+					path: `${TMP_PROJECT}/.swarm/plan.md`,
 					sessionID: 'sess-lower',
 				},
 				{},
@@ -1055,11 +1055,11 @@ Swarm: mega
 ### Lessons Learned
 - RETRACT: Test lesson to retract
 `);
-			const hook2 = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook2 = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			await hook2(
 				{
 					toolName: 'write',
-					path: '/project/.swarm/plan.md',
+					path: `${TMP_PROJECT}/.swarm/plan.md`,
 					sessionID: 'sess-upper',
 				},
 				{},
@@ -1093,11 +1093,11 @@ Swarm: mega
 ### Lessons Learned
 - Retract: Test lesson to retract
 `);
-			const hook3 = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook3 = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			await hook3(
 				{
 					toolName: 'write',
-					path: '/project/.swarm/plan.md',
+					path: `${TMP_PROJECT}/.swarm/plan.md`,
 					sessionID: 'sess-mixed',
 				},
 				{},
@@ -1148,10 +1148,10 @@ Phase: 1
 `;
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-mixed',
 			};
 			await hook(input, {});
@@ -1175,7 +1175,7 @@ Phase: 1
 			// Expected: quarantineEntry called once for the matching entry
 			expect(mockQuarantineEntry).toHaveBeenCalledTimes(1);
 			expect(mockQuarantineEntry).toHaveBeenCalledWith(
-				'/project',
+				TMP_PROJECT,
 				'entry-4',
 				'Retracted by architect: Old outdated rule',
 				'architect',
@@ -1205,10 +1205,10 @@ Phase: 1
 `;
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-nomatch',
 			};
 
@@ -1249,10 +1249,10 @@ Phase: 1
 `;
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-empty',
 			};
 			await hook(input, {});
@@ -1342,10 +1342,10 @@ Phase: 1
 `;
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-multi',
 			};
 			await hook(input, {});
@@ -1356,7 +1356,7 @@ Phase: 1
 			// Expected: quarantineEntry called twice (once for each matching entry)
 			expect(mockQuarantineEntry).toHaveBeenCalledTimes(2);
 			expect(mockQuarantineEntry).toHaveBeenCalledWith(
-				'/project',
+				TMP_PROJECT,
 				'entry-5',
 				'Retracted by architect: First rule to retract',
 				'architect',
@@ -1371,7 +1371,7 @@ Phase: 1
 				}),
 			);
 			expect(mockQuarantineEntry).toHaveBeenCalledWith(
-				'/project',
+				TMP_PROJECT,
 				'entry-6',
 				'Retracted by architect: Second rule to retract',
 				'architect',
@@ -1400,10 +1400,10 @@ Phase: 7
 
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-update',
 			};
 
@@ -1435,10 +1435,10 @@ Phase: 3
 
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-zero-entries',
 			};
 
@@ -1476,10 +1476,10 @@ Phase: 5
 
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-error-swallow',
 			};
 
@@ -1503,10 +1503,10 @@ Phase: 1
 
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-phase-1',
 			};
 
@@ -1526,10 +1526,10 @@ Phase: 12
 
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-phase-12',
 			};
 
@@ -1548,10 +1548,10 @@ Swarm: mega
 
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
-				path: '/project/.swarm/plan.md',
+				path: `${TMP_PROJECT}/.swarm/plan.md`,
 				sessionID: 'sess-no-phase',
 			};
 

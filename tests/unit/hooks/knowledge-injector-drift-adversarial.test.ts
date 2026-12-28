@@ -17,10 +17,12 @@ import type {
 	MessageWithParts,
 } from '../../../src/hooks/knowledge-types.js';
 import { swarmState } from '../../../src/state';
+import { fileTempRoot } from '../../helpers/file-temp-root';
 import { installKnowledgeReceiptAuthorityStub } from '../../helpers/knowledge-receipt-authority.js';
 
-const SESSION_ID = 'drift-adv-session';
+const TMP_PROJECT = fileTempRoot('knowledge-');
 
+const SESSION_ID = 'drift-adv-session';
 // ============================================================================
 // Mocks Setup
 // ============================================================================
@@ -320,7 +322,6 @@ function resetMocks(): void {
 	extractCurrentPhaseFromPlan.mockReturnValue('Phase 1: Setup');
 	getRunMemorySummary.mockResolvedValue(null);
 }
-
 // ============================================================================
 // Helper Factories
 // ============================================================================
@@ -389,7 +390,6 @@ function makeConfig(overrides?: Partial<KnowledgeConfig>): KnowledgeConfig {
 		...overrides,
 	};
 }
-
 // ============================================================================
 // Adversarial Test Suite 1: Malformed drift report structure
 // ============================================================================
@@ -429,7 +429,7 @@ describe('Adversarial: Malformed drift report structure', () => {
 		});
 		extractCurrentPhaseFromPlan.mockReturnValue('Phase 2: Implementation');
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// This should NOT throw - error is caught by try/catch in drift injection block
@@ -483,7 +483,7 @@ describe('Adversarial: Oversized drift text', () => {
 		const massiveString = 'X'.repeat(10000);
 		buildDriftInjectionText.mockReturnValue(massiveString);
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// First call - init with phase 1
@@ -565,7 +565,7 @@ describe('Adversarial: Array with null entry', () => {
 		});
 		extractCurrentPhaseFromPlan.mockReturnValue('Phase 2: Implementation');
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// This should NOT throw - error is caught by try/catch
@@ -632,7 +632,7 @@ describe('Adversarial: buildDriftInjectionText throws synchronously', () => {
 		});
 		extractCurrentPhaseFromPlan.mockReturnValue('Phase 2: Implementation');
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// This should NOT throw - error is caught by try/catch
@@ -689,7 +689,7 @@ describe('Adversarial: Wrong type returned (empty string instead of array)', () 
 		});
 		extractCurrentPhaseFromPlan.mockReturnValue('Phase 2: Implementation');
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// This should NOT throw - behavior is benign
@@ -756,14 +756,14 @@ describe('Adversarial: cachedInjectionText is empty string', () => {
 		});
 		extractCurrentPhaseFromPlan.mockReturnValue('Phase 2: Implementation');
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// Call with all setup in place - drift should be prepended
 		await hook({}, output);
 
 		// Verify readPriorDriftReports was called (drift injection path taken)
-		expect(readPriorDriftReports).toHaveBeenCalledWith('/proj');
+		expect(readPriorDriftReports).toHaveBeenCalledWith(TMP_PROJECT);
 		expect(buildDriftInjectionText).toHaveBeenCalled();
 
 		// Knowledge should be injected with drift prepended
@@ -828,7 +828,7 @@ describe('Adversarial: Context budget stressed', () => {
 			],
 		};
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 
 		// First call - init with phase 1
 		await hook({}, output);
@@ -876,7 +876,7 @@ describe('Adversarial: Context budget stressed', () => {
 		});
 		extractCurrentPhaseFromPlan.mockReturnValue('Phase 2: Implementation');
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		swarmState.activeAgent.set(SESSION_ID, 'architect');
 		const output = {
 			messages: [
@@ -946,7 +946,7 @@ describe('Adversarial: Additional edge cases', () => {
 		});
 		extractCurrentPhaseFromPlan.mockReturnValue('Phase 2: Implementation');
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// Should not throw
@@ -989,7 +989,7 @@ describe('Adversarial: Additional edge cases', () => {
 		});
 		extractCurrentPhaseFromPlan.mockReturnValue('Phase 2: Implementation');
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// Should not throw
@@ -1029,7 +1029,7 @@ describe('Adversarial: Additional edge cases', () => {
 		});
 		extractCurrentPhaseFromPlan.mockReturnValue('Phase 2: Implementation');
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// Should not throw - accessing array elements that are undefined/null should not crash

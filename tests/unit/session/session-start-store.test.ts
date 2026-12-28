@@ -8,7 +8,10 @@ import {
 	recordSessionStart,
 } from '../../../src/session/session-start-store';
 import { resetSwarmState, startAgentSession } from '../../../src/state';
+import { unwritablePath } from '../../helpers/file-temp-root';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
+
+const BLOCKED = unwritablePath('session-start-blocked-');
 
 describe('session-start-store', () => {
 	describe('recordSessionStart', () => {
@@ -100,10 +103,8 @@ describe('session-start-store', () => {
 		});
 
 		test('does not throw when directory is inaccessible', () => {
-			// Pass a non-existent path that would fail mkdir — fail-open
-			expect(() =>
-				recordSessionStart('/nonexistent/path', 1700000000000),
-			).not.toThrow();
+			// The parent is a regular file, so mkdir fails — fail-open
+			expect(() => recordSessionStart(BLOCKED, 1700000000000)).not.toThrow();
 		});
 	});
 

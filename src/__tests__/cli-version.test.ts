@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { spawn } from 'node:child_process';
 import * as path from 'node:path';
 import pkg from '../../package.json';
+import { cliChildEnv } from '../../tests/helpers/cli-child-env';
 import { createSafeTestDir } from '../../tests/helpers/safe-test-dir.js';
 
 describe('CLI version flag parsing', () => {
@@ -17,6 +18,7 @@ describe('CLI version flag parsing', () => {
 				'bun',
 				[path.join(import.meta.dir, '../cli/index.ts'), ...args],
 				{
+					env: cliChildEnv(),
 					stdio: ['ignore', 'pipe', 'pipe'],
 				},
 			);

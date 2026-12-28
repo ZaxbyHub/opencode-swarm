@@ -19,6 +19,7 @@ import {
 	executeReceiptVerify,
 	handleReceiptCommand,
 } from '../../../src/services/receipt-service';
+import { cliChildEnv } from '../../helpers/cli-child-env';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const REPO_ROOT = path.resolve(import.meta.dir, '..', '..', '..');
@@ -178,7 +179,12 @@ describe('receipt verify (#2970)', () => {
 			const run = spawnSync(
 				'bun',
 				['run', 'src/cli/index.ts', 'run', 'receipt', '--verify', bundleDir],
-				{ cwd: REPO_ROOT, encoding: 'utf8', timeout: 120_000 },
+				{
+					cwd: REPO_ROOT,
+					env: cliChildEnv(),
+					encoding: 'utf8',
+					timeout: 120_000,
+				},
 			);
 			expect(run.status).toBe(0);
 			expect(run.stdout).toContain('receipt verify OK');
@@ -236,7 +242,12 @@ describe('receipt verify (#2970)', () => {
 			const run = spawnSync(
 				'bun',
 				['run', 'src/cli/index.ts', 'run', 'receipt', '--verify', bundleDir],
-				{ cwd: REPO_ROOT, encoding: 'utf8', timeout: 120_000 },
+				{
+					cwd: REPO_ROOT,
+					env: cliChildEnv(),
+					encoding: 'utf8',
+					timeout: 120_000,
+				},
 			);
 			expect(run.status).toBe(1);
 			expect(run.stdout).toContain('digest_mismatch');

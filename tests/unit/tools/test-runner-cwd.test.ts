@@ -227,7 +227,7 @@ tokio = { version = "1.0", features = ["full"] }
 
 	describe('runTests cwd parameter', () => {
 		test('passes cwd to Bun.spawn when provided', async () => {
-			const fakeCwd = '/fake/cwd/for/runtests';
+			const fakeCwd = `${tempDir}/fake/cwd/for/runtests`;
 			mockStdout = JSON.stringify({
 				numTotalTests: 1,
 				numPassedTests: 1,
@@ -246,7 +246,7 @@ tokio = { version = "1.0", features = ["full"] }
 		});
 
 		test('legacy Bun command avoids unsupported JSON reporter', async () => {
-			const fakeCwd = '/fake/cwd/for/runtests';
+			const fakeCwd = `${tempDir}/fake/cwd/for/runtests`;
 			const priorBackend = process.env.SWARM_LANG_BACKEND;
 			mockStdout = JSON.stringify({
 				numTotalTests: 1,
@@ -269,7 +269,7 @@ tokio = { version = "1.0", features = ["full"] }
 		});
 
 		test('passes cwd to Bun.spawn for vitest framework', async () => {
-			const fakeCwd = '/fake/vitest/project';
+			const fakeCwd = `${tempDir}/fake/vitest/project`;
 			mockStdout = JSON.stringify({
 				numTotalTests: 1,
 				numPassedTests: 1,
@@ -285,7 +285,7 @@ tokio = { version = "1.0", features = ["full"] }
 		});
 
 		test('passes cwd to Bun.spawn for pytest framework', async () => {
-			const fakeCwd = '/fake/pytest/project';
+			const fakeCwd = `${tempDir}/fake/pytest/project`;
 			mockStdout = '1 passed';
 
 			Bun.spawn = mockSpawn as any;
@@ -297,7 +297,7 @@ tokio = { version = "1.0", features = ["full"] }
 		});
 
 		test('passes cwd to Bun.spawn for jest framework', async () => {
-			const fakeCwd = '/fake/jest/project';
+			const fakeCwd = `${tempDir}/fake/jest/project`;
 			mockStdout = JSON.stringify({
 				numTotalTests: 1,
 				numPassedTests: 1,
@@ -313,7 +313,7 @@ tokio = { version = "1.0", features = ["full"] }
 		});
 
 		test('passes cwd to Bun.spawn for mocha framework', async () => {
-			const fakeCwd = '/fake/mocha/project';
+			const fakeCwd = `${tempDir}/fake/mocha/project`;
 			mockStdout = '1 passing';
 
 			Bun.spawn = mockSpawn as any;
@@ -325,7 +325,7 @@ tokio = { version = "1.0", features = ["full"] }
 		});
 
 		test('passes cwd to Bun.spawn for cargo framework', async () => {
-			const fakeCwd = '/fake/cargo/project';
+			const fakeCwd = `${tempDir}/fake/cargo/project`;
 			mockStdout = 'test result: ok. 1 passed';
 
 			Bun.spawn = mockSpawn as any;
@@ -337,7 +337,7 @@ tokio = { version = "1.0", features = ["full"] }
 		});
 
 		test('extracts per-test cases from jest JSON output', async () => {
-			const fakeCwd = '/fake/jest/project';
+			const fakeCwd = `${tempDir}/fake/jest/project`;
 			mockStdout = JSON.stringify({
 				testResults: [
 					{
@@ -377,7 +377,7 @@ tokio = { version = "1.0", features = ["full"] }
 		});
 
 		test('extracts per-test cases from bun JSON-lines output', async () => {
-			const fakeCwd = '/fake/bun/project';
+			const fakeCwd = `${tempDir}/fake/bun/project`;
 			mockStdout = [
 				'{"file":"src/a.test.ts","name":"a passes","status":"passed","durationMs":5}',
 				'{"file":"src/a.test.ts","name":"a fails","status":"failed","durationMs":7,"error":{"message":"Error: boom","stack":"Error: boom\\n    at a"}}',

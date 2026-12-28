@@ -135,14 +135,14 @@ describe('guardrails shell writes: win32 path words and escaped sink devices', (
 		).rejects.toThrow(rootEscape(role, name));
 	});
 
-	// A drive-absolute word (no `..`) outside the root, built from the
-	// fixture's parent directory.
+	// A drive-absolute word (no `..`) outside the root. Only the drive comes from
+	// the fixture: sed reads a `\t` or `\f` from the temp path as an escape.
 	it.skipIf(!IS_WIN32).each(['architect', 'coder'])(
 		'win32 %s: a drive-absolute word in the BSD slot is a root escape',
 		async (role) => {
 			const hooks = createGuardrailsHooks(TEST_DIR, undefined, config());
 			const id = session(role, role === 'coder');
-			const word = path.join(path.dirname(TEST_DIR), 'x;y');
+			const word = path.join(path.parse(TEST_DIR).root, 'x;y');
 			await expect(
 				hooks.toolBefore(
 					bashInput(id),

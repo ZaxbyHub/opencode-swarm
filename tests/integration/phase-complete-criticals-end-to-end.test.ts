@@ -22,6 +22,7 @@ import {
 	phaseCompleteReceiptInternals,
 } from '../../src/tools/phase-complete.js';
 import { type CwdSandbox, enterCwdSandbox } from '../helpers/cwd-sandbox';
+import { createIsolatedTestEnv } from '../helpers/isolated-test-env';
 import {
 	createConfig,
 	writeGateEvidence,
@@ -29,12 +30,6 @@ import {
 } from '../unit/tools/_phase-complete-test-helpers.js';
 
 const PHASE = 'Phase 2';
-
-function createRelativeTempDir(): string {
-	const baseDir = 'tmp';
-	if (!fs.existsSync(baseDir)) fs.mkdirSync(baseDir, { recursive: true });
-	return fs.mkdtempSync(path.join(baseDir, 'pc-e2e-'));
-}
 
 async function seed(
 	dir: string,
@@ -70,19 +65,30 @@ async function seed(
 // paths against process.cwd()), so every test runs with its cwd in a
 // throwaway sandbox, never in the plugin checkout.
 let cwdSandbox: CwdSandbox | undefined;
+let isolated: ReturnType<typeof createIsolatedTestEnv> | undefined;
 beforeEach(() => {
+	isolated = createIsolatedTestEnv();
 	cwdSandbox = enterCwdSandbox('pc-e2e-');
 });
 afterEach(() => {
-	cwdSandbox?.restore();
-	cwdSandbox = undefined;
+	try {
+		cwdSandbox?.restore();
+		cwdSandbox = undefined;
+	} finally {
+		isolated?.cleanup();
+		isolated = undefined;
+	}
 });
 
 describe('phase_complete critical-directive gate (e2e)', () => {
 	let dir: string;
 
 	beforeEach(() => {
-		dir = createRelativeTempDir();
+		if (!cwdSandbox) throw new Error('Missing cwd sandbox');
+		dir = path.relative(
+			cwdSandbox.cwd,
+			fs.mkdtempSync(path.join(cwdSandbox.cwd, 'worktree-')),
+		);
 	});
 
 	afterEach(() => {

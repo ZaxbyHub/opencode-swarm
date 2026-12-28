@@ -22,8 +22,10 @@ import {
 	writeStateWhileLocked,
 } from '../../../src/pr-review/persistence.js';
 import { executeSubmitPrReviewResult } from '../../../src/tools/submit-pr-review-result.js';
+import { disableSkillContractCopy } from '../../helpers/skill-contract-copy.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 
+disableSkillContractCopy();
 describe('PR workflow response-gate lane progress token (#2469)', () => {
 	let directory = '';
 	const sessionID = 'lane-progress-session';

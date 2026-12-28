@@ -6,7 +6,10 @@
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import * as path from 'node:path';
+import { fileTempRoot } from '../../helpers/file-temp-root';
 import { createIsolatedTestEnv } from '../../helpers/isolated-test-env';
+
+const TMP_ROOT = fileTempRoot('drive-root-');
 
 // ---------------------------------------------------------------------------
 // Test 1: Buffer is bounded to 50 entries max
@@ -239,7 +242,7 @@ describe('Diagnose output with deferred warnings', () => {
 			'../../../src/services/diagnose-service.js'
 		);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 
 		const deferredCheck = result.checks.find(
 			(c: any) => c.name === 'Deferred Warnings',
@@ -263,7 +266,7 @@ describe('Diagnose output with deferred warnings', () => {
 			'../../../src/services/diagnose-service.js'
 		);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 
 		const deferredCheck = result.checks.find(
 			(c: any) => c.name === 'Deferred Warnings',
@@ -290,7 +293,7 @@ describe('Diagnose output with deferred warnings', () => {
 			'../../../src/services/diagnose-service.js'
 		);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 
 		const deferredCheck = result.checks.find(
 			(c: any) => c.name === 'Deferred Warnings',
@@ -316,7 +319,7 @@ describe('Diagnose output with deferred warnings', () => {
 			'../../../src/services/diagnose-service.js'
 		);
 
-		const diagnoseData = await getDiagnoseData('/test/dir');
+		const diagnoseData = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const markdown = formatDiagnoseMarkdown(diagnoseData);
 
 		expect(markdown).toContain('## Deferred Warnings');
@@ -338,7 +341,7 @@ describe('Diagnose output with deferred warnings', () => {
 			'../../../src/services/diagnose-service.js'
 		);
 
-		const diagnoseData = await getDiagnoseData('/test/dir');
+		const diagnoseData = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const markdown = formatDiagnoseMarkdown(diagnoseData);
 
 		expect(markdown).not.toContain('## Deferred Warnings');
@@ -414,7 +417,6 @@ describe('Import dependency validation (no circular dependency)', () => {
 		const diagnoseSource = await Bun.file(
 			path.join(process.cwd(), 'src', 'services', 'diagnose-service.ts'),
 		).text();
-
 		// Verify diagnose-service is NOT re-exporting deferredWarnings
 		expect(diagnoseSource).not.toMatch(/export.*deferredWarnings/);
 	});
@@ -428,7 +430,6 @@ describe('Import dependency validation (no circular dependency)', () => {
 		const indexSource = await Bun.file(
 			path.join(process.cwd(), 'src', 'index.ts'),
 		).text();
-
 		// No direct const/let export of deferredWarnings
 		const directExport = /export\s*(const|let)\s+deferredWarnings/.test(
 			indexSource,
@@ -485,7 +486,6 @@ describe('Edge cases for deferred warnings buffer', () => {
 
 	it('buffer respects exact boundary of 50', () => {
 		const buffer: string[] = [];
-
 		// Add 49 (should work)
 		for (let i = 0; i < MAX - 1; i++) {
 			buffer.push(`Warning ${i}`);

@@ -18,16 +18,16 @@ import {
 	DEFAULT_BANNER_COOLDOWN_MS,
 	MAX_FALLBACK_BANNER_INJECTIONS_PER_SESSION,
 } from '../../../src/hooks/pr-workflow-response-gate.js';
+import { disableSkillContractCopy } from '../../helpers/skill-contract-copy.js';
 import { withFrozenClockAsync } from '../../helpers/test-clock.js';
 
-// Substrings that appear ONLY in the full multi-line banner, never in the
-// short cooldown marker `--- [<mode> WORKFLOW ACTIVE] ---`. Asserting these
-// distinguishes a full banner from a deduped short marker.
+// Appears only in the full banner, never in the short cooldown marker.
 const FULL_BANNER_MARKER = 'not a terminal verdict';
 const SHORT_MARKER = '--- [PR_REVIEW WORKFLOW ACTIVE] ---';
 
 let directory = '';
 
+disableSkillContractCopy();
 beforeEach(() => {
 	directory = realpathSync(
 		mkdtempSync(path.join(os.tmpdir(), 'pr-banner-dedupe-')),

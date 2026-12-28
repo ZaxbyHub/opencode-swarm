@@ -63,6 +63,9 @@ import { listEvidenceTaskIds } from '../../../src/evidence/manager.js';
 import { readSwarmFileAsync } from '../../../src/hooks/utils.js';
 // --- Import mocked modules AFTER mock.module so bindings get the mocks ---
 import { loadPlanJsonOnly } from '../../../src/plan/manager.js';
+import { fileTempRoot } from '../../helpers/file-temp-root';
+
+const TMP_ROOT = fileTempRoot('drive-root-');
 
 // Type assertions — use registry mocks (which have mock methods) not the imports
 const mockLoadPlanJsonOnly = mockRegistry.loadPlanJsonOnly as ReturnType<
@@ -121,7 +124,7 @@ function findCheck(checks: any[], name: string) {
 	return checks.find((c) => c.name === name);
 }
 
-const testDirectory = '/test/directory';
+const testDirectory = `${TMP_ROOT}/directory`;
 
 const originalDiagnoseRead = diagnoseInternals.readGitRepositoryOnce;
 
@@ -162,7 +165,6 @@ describe('DiagnoseService Adversarial Security Tests', () => {
 				current_phase: 100,
 				phases: [],
 			};
-
 			// Add 100 phases with 100 tasks each = 10,000 tasks
 			for (let phaseId = 1; phaseId <= 100; phaseId++) {
 				const tasks: any[] = [];
@@ -432,7 +434,6 @@ describe('DiagnoseService Adversarial Security Tests', () => {
 						},
 					],
 				});
-
 				// Create spec content with 100,000 # characters - plan title is "Test Project" from makePlan
 				const maliciousSpecSingleLine =
 					'#'.repeat(100000) + '\nSome content\n# Test Project';
@@ -449,7 +450,6 @@ describe('DiagnoseService Adversarial Security Tests', () => {
 				const startTime = Date.now();
 				const result = await getDiagnoseData(testDirectory);
 				const duration = Date.now() - startTime;
-
 				// Should complete quickly (regex is bounded)
 				expect(duration).toBeLessThan(1000);
 

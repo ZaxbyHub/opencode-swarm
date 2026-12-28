@@ -116,15 +116,16 @@ mock.module('node:fs', () => ({
 	existsSync: (p: string) => {
 		if (typeof p !== 'string') return false;
 		// Only the directory itself exists
-		return (
-			p === '/test/dir' || p.endsWith('/test/dir') || p.endsWith('\\test\\dir')
-		);
+		return p === `${TMP_ROOT}/dir` || p.endsWith(`${TMP_ROOT}/dir`);
 	},
 	statSync: () => ({ isDirectory: () => true }),
 	readFileSync: () => '{}',
 }));
 
 import * as realChildProcess from 'node:child_process';
+import { fileTempRoot } from '../../helpers/file-temp-root';
+
+const TMP_ROOT = fileTempRoot('drive-root-');
 
 mock.module('node:child_process', () => ({
 	...realChildProcess,
@@ -153,7 +154,7 @@ afterEach(() => {
 
 describe('Sandbox HealthCheck in getDiagnoseData', () => {
 	test('getDiagnoseData includes a Sandbox HealthCheck', async () => {
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const sandboxCheck = result.checks.find((c) => c.name === 'Sandbox');
 		expect(sandboxCheck).toBeDefined();
 		expect(sandboxCheck!.name).toBe('Sandbox');
@@ -185,14 +186,14 @@ describe('Sandbox HealthCheck in getDiagnoseData', () => {
 		executorThrows = false;
 		probeThrows = false;
 
-		let result = await getDiagnoseData('/test/dir');
+		let result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		let sandbox = result.checks.find((c) => c.name === 'Sandbox')!;
 		expect(sandbox.status).not.toBe('❌');
 		expect(sandbox.status).toBe('⚠️');
 
 		// Scenario 2: capability enabled, executor NOT available → ⚠️
 		mockExecutor = null;
-		result = await getDiagnoseData('/test/dir');
+		result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		sandbox = result.checks.find((c) => c.name === 'Sandbox')!;
 		expect(sandbox.status).not.toBe('❌');
 		expect(sandbox.status).toBe('⚠️');
@@ -211,7 +212,7 @@ describe('Sandbox HealthCheck in getDiagnoseData', () => {
 			reasons: ['sandbox mechanism unavailable'],
 			identity: 'linux:none',
 		};
-		result = await getDiagnoseData('/test/dir');
+		result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		sandbox = result.checks.find((c) => c.name === 'Sandbox')!;
 		expect(sandbox.status).not.toBe('❌');
 		expect(sandbox.status).toBe('⬜');
@@ -231,7 +232,7 @@ describe('Sandbox HealthCheck in getDiagnoseData', () => {
 			identity: 'linux:bubblewrap:disabled',
 		};
 		mockExecutor = null;
-		result = await getDiagnoseData('/test/dir');
+		result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		sandbox = result.checks.find((c) => c.name === 'Sandbox')!;
 		expect(sandbox.status).not.toBe('❌');
 		expect(sandbox.status).toBe('⚠️');
@@ -244,13 +245,13 @@ describe('Sandbox HealthCheck in getDiagnoseData', () => {
 		// Should not throw
 		let threw = false;
 		try {
-			await getDiagnoseData('/test/dir');
+			await getDiagnoseData(`${TMP_ROOT}/dir`);
 		} catch {
 			threw = true;
 		}
 		expect(threw).toBe(false);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const sandbox = result.checks.find((c) => c.name === 'Sandbox')!;
 		expect(sandbox.status).toBe('⬜');
 		expect(sandbox.detail).toContain('unknown');
@@ -274,13 +275,13 @@ describe('Sandbox HealthCheck in getDiagnoseData', () => {
 
 		let threw = false;
 		try {
-			await getDiagnoseData('/test/dir');
+			await getDiagnoseData(`${TMP_ROOT}/dir`);
 		} catch {
 			threw = true;
 		}
 		expect(threw).toBe(false);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const sandbox = result.checks.find((c) => c.name === 'Sandbox')!;
 		expect(sandbox.status).toBe('⬜');
 	});
@@ -308,7 +309,7 @@ describe('Sandbox HealthCheck in getDiagnoseData', () => {
 			getEnvOverrides: () => ({}),
 		};
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const sandbox = result.checks.find((c) => c.name === 'Sandbox')!;
 
 		expect(sandbox.detail).toContain('bubblewrap');
@@ -334,7 +335,7 @@ describe('Sandbox HealthCheck in getDiagnoseData', () => {
 		};
 		mockExecutor = null;
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const sandbox = result.checks.find((c) => c.name === 'Sandbox')!;
 
 		expect(sandbox.detail).toContain('bubblewrap');
@@ -366,7 +367,7 @@ describe('Sandbox HealthCheck in getDiagnoseData', () => {
 			getEnvOverrides: () => ({}),
 		};
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const sandbox = result.checks.find((c) => c.name === 'Sandbox')!;
 
 		expect(sandbox.status).toBe('⚠️');
@@ -404,7 +405,7 @@ describe('Sandbox HealthCheck in getDiagnoseData', () => {
 			capabilityMechanism: 'none',
 		});
 
-		const result = await getDiagnoseData('/test/dir', 'sess-a');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`, 'sess-a');
 		const sandbox = result.checks.find((c) => c.name === 'Sandbox')!;
 
 		expect(sandbox.detail).toContain('observed skips=1');
@@ -437,7 +438,7 @@ describe('Sandbox HealthCheck in getDiagnoseData', () => {
 			getEnvOverrides: () => ({}),
 		};
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const sandbox = result.checks.find((c) => c.name === 'Sandbox')!;
 
 		expect(sandbox.status).toBe('⚠️');
@@ -460,7 +461,7 @@ describe('Sandbox HealthCheck in getDiagnoseData', () => {
 		};
 		mockExecutor = null;
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const sandbox = result.checks.find((c) => c.name === 'Sandbox')!;
 
 		expect(sandbox.detail).toContain('none');
