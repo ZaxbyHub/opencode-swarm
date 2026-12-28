@@ -357,14 +357,14 @@ describe('W8 scope gate', () => {
 });
 
 describe('W9 protocol 3.2.0 wiring and wording', () => {
-	test('skill version and protocol are 3.2.0, rollback section exists', () => {
-		expect(skill).toMatch(/version: 3\.2\.0/);
+	test('skill version is 3.2.1, protocol is 3.2.0, rollback section exists', () => {
+		expect(skill).toMatch(/version: 3\.2\.1/);
 		expect(phase0).toContain('protocol: 3.2.0');
 		expect(evidence).toContain('protocol: 3.2.0');
 		expect(phase0).toContain(
 			'The validator accepts `protocol` values `3.2.0`, `3.1.0`, and `3.0.0`, and `trace-init.sh` stamps `3.2.0`.',
 		);
-		expect(install).toContain('`metadata.version: 3.2.0`');
+		expect(install).toContain('`metadata.version: 3.2.1`');
 		expect(install).toContain('## Rollback of protocol 3.2.0');
 		expect(install).toContain('Downgrade the traces first, then revert.');
 		expect(install).toContain(

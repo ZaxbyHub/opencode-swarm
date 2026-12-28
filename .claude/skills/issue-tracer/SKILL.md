@@ -9,7 +9,7 @@ description: >
   no-gap fix planning, recurrence-class eradication, independent critic and
   implementation review, and PR-ready closure.
 metadata:
-  version: 3.2.0
+  version: 3.2.1
   audience: swarm-plugin
 ---
 
