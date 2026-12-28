@@ -123,6 +123,9 @@ export function createLaneFixture4217(
 	const emptyHooks = path.join(root, '.git', 'swarm-empty-hooks');
 	fs.mkdirSync(emptyHooks);
 	git(root, 'config', 'commit.gpgsign', 'false');
+	// `.env.test` does not reach the stripped env. A detached maintenance process
+	// can make the final delete stop early.
+	git(root, 'config', 'maintenance.auto', 'false');
 	git(root, 'config', 'core.hooksPath', toGitConfigPath(emptyHooks));
 	git(root, 'config', 'user.email', 'swarm-test@example.invalid');
 	git(root, 'config', 'user.name', 'Swarm Test');

@@ -7,8 +7,9 @@ import { load } from 'js-yaml';
  * Wiring pins for the docs-only merge-group fast path (detect-release's
  * `docs-only` output). A docs-only group still runs `quality` and the full
  * three-OS `unit` matrix; every other heavy job reports success without
- * running. `unit-passed` deliberately reads no detector output, so the
- * report-completeness check cannot be relaxed by this fast path. The
+ * running. `unit-passed` reads no detector directly and `unit` does not relay
+ * `docs-only` to it, so the report-completeness check cannot be relaxed by
+ * this fast path (ci-unit-passed-expected-matrix.test.ts). The
  * behavioral side of the classifier is pinned in
  * ci-merge-group-fast-paths.test.ts.
  */

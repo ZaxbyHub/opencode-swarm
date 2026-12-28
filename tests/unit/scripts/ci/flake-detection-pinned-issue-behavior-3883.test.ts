@@ -47,6 +47,11 @@ const OPEN_ISSUE_ROW = `3852\thttps://api.github.com/repos/${REPO}`;
 // post-filter value: a TSV row for an open issue, empty for closed/PR).
 const GH_STUB = `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$STUB_LOG"
+prev=
+for arg in "$@"; do
+	[ "$prev" = "--body-file" ] && cat "$arg" >> "$STUB_LOG.body"
+	prev="$arg"
+done
 case "$1 $2" in
 	"api repos/"*)
 		[ "\${STUB_API_FAIL:-0}" = "1" ] && exit 1
@@ -84,6 +89,8 @@ interface RunResult {
 	status: number | null;
 	stdout: string;
 	calls: string[];
+	/** The text of every --body-file passed to gh. */
+	body: string;
 }
 
 function run(extraEnv: Record<string, string>): RunResult {
@@ -135,6 +142,9 @@ function run(extraEnv: Record<string, string>): RunResult {
 		status: result.exitCode,
 		stdout: result.stdout.toString(),
 		calls,
+		body: fs.existsSync(`${log}.body`)
+			? fs.readFileSync(`${log}.body`, 'utf-8')
+			: '',
 	};
 }
 
@@ -264,6 +274,13 @@ describe('flake-detection pinned tracking issue (PR #3883)', () => {
 		expect(listed(r)).toHaveLength(1);
 		expect(created(r)).toHaveLength(1);
 		expect(commented(r)).toHaveLength(0);
+	});
+
+	test('the report body names the list that integration tests use', () => {
+		const r = run({ STUB_LIST_OUT: '' });
+		expect(created(r)).toHaveLength(1);
+		expect(r.body).toContain('scripts/ci/quarantined-integration-tests.txt');
+		expect(r.body).toContain('scripts/ci/quarantined-tests*.txt');
 	});
 
 	test('empty-string variable behaves as unset (non-upstream workflow expression)', () => {

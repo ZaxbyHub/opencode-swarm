@@ -11,9 +11,7 @@ function platformPathPattern(): RegExp {
 		'utf-8',
 	);
 	const patterns = [
-		...workflow.matchAll(
-			/git diff --name-only "\$BASE_SHA" "\$HEAD_SHA"[^\n]*? grep -E '([^'\n]+)'/g,
-		),
+		...workflow.matchAll(/grep -E '([^'\n]+)' "\$paths_file"/g),
 	];
 	expect(patterns).toHaveLength(1);
 	return new RegExp(patterns[0][1]);

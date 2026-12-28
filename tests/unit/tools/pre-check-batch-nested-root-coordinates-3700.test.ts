@@ -43,6 +43,7 @@ import {
 	getChangedLineAmbiguousFiles,
 	getChangedLineRanges,
 } from '../../../src/tools/pre-check-batch.js';
+import { initBareRemote } from '../../helpers/bare-remote';
 import {
 	canonicalMkdtemp,
 	canonicalTmpDir,
@@ -140,7 +141,7 @@ function buildNestedFixture(
 	const nested = path.join(repo, dirName);
 	const bare = path.join(root, 'zaxbyhub.git');
 	git(root, 'init', '-q', '-b', 'main', repo);
-	git(root, 'init', '-q', '--bare', '-b', 'main', bare);
+	initBareRemote(git, root, bare);
 	git(repo, 'remote', 'add', 'zaxbyhub', bare);
 	git(repo, 'config', 'core.autocrlf', 'false');
 	write(repo, `${dirName}/.opencode/marker.txt`, '');

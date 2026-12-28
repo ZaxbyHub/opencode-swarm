@@ -1,7 +1,7 @@
 # This deliberately drops only preloaded caches on a disposable GitHub VM.
 $ErrorActionPreference = 'Stop'
 $baseImage = 'mcr.microsoft.com/windows/servercore@sha256:0b20e2a69f6596cccca3921b52c6d7c3590fe462885b33c9b2e65f5205357764'
-& (Join-Path $PSScriptRoot 'Wait-Docker.ps1')
+& (Join-Path $PSScriptRoot 'Assert-DockerReady.ps1')
 $PSNativeCommandUseErrorActionPreference = $false
 $containerIds = @(docker --context default ps -aq)
 if ($LASTEXITCODE -ne 0 -or $containerIds.Count) { throw 'Refusing to clear a Docker graph with existing containers' }

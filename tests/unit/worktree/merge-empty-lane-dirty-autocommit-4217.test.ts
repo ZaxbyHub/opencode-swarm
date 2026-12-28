@@ -64,6 +64,17 @@ function failGitWhen(match: (args: string[]) => boolean): string[][] {
 	return calls;
 }
 
+test('the lane fixture turns auto-maintenance off in its own config', () => {
+	const f = createLaneFixture4217('cherry-pick', {
+		laneCommit: false,
+		label: 'maintenance',
+	});
+	// --local: a value from the environment must not satisfy this.
+	expect(git(f.root, 'config', '--local', '--get', 'maintenance.auto')).toBe(
+		'false',
+	);
+});
+
 describe('#4217 follow-up: empty cherry-pick lane with work left staged by a failed auto-commit', () => {
 	test('a rejected auto-commit is NOT reported merged and the lane keeps its staged edit', async () => {
 		const f = createLaneFixture4217('cherry-pick', {

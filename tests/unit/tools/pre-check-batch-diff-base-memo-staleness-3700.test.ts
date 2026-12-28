@@ -25,6 +25,7 @@ import {
 	getChangedLineAmbiguousFiles,
 	getChangedLineRanges,
 } from '../../../src/tools/pre-check-batch.js';
+import { initBareRemote } from '../../helpers/bare-remote';
 import {
 	canonicalMkdtemp,
 	canonicalTmpDir,
@@ -103,7 +104,7 @@ describe('diff-base memo staleness after a candidate ref move (#3700 item 1)', (
 		const bare = path.join(root, 'zaxbyhub.git');
 		try {
 			git(root, 'init', '-q', '-b', 'main', repo);
-			git(root, 'init', '-q', '--bare', '-b', 'main', bare);
+			initBareRemote(git, root, bare);
 			git(repo, 'remote', 'add', 'zaxbyhub', bare);
 			git(repo, 'config', 'core.autocrlf', 'false');
 
@@ -180,7 +181,7 @@ describe('diff-base memo staleness after a candidate ref move (#3700 item 1)', (
 		const bare = path.join(root, 'zaxbyhub.git');
 		try {
 			git(root, 'init', '-q', '-b', 'main', repo);
-			git(root, 'init', '-q', '--bare', '-b', 'main', bare);
+			initBareRemote(git, root, bare);
 			git(repo, 'remote', 'add', 'zaxbyhub', bare);
 			git(repo, 'config', 'core.autocrlf', 'false');
 

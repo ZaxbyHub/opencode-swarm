@@ -514,6 +514,12 @@ const WORKFLOWS_DIR = ['.github', 'workflows'] as const;
  */
 export const EXPECTED_CONSUMERS: ReadonlyArray<ConsumerClassification> = [
 	{
+		path: 'tests/helpers/workflow-step.ts',
+		alias: 'load',
+		fixtures: ['ci.yml'],
+		classes: ['F1'],
+	},
+	{
 		path: 'tests/integration/d12-n09-ac2.test.ts',
 		alias: 'load',
 		fixtures: [],

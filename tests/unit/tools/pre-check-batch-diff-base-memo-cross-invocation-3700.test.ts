@@ -37,6 +37,7 @@ import {
 	type PreCheckBatchInput,
 	runPreCheckBatch,
 } from '../../../src/tools/pre-check-batch';
+import { initBareRemote } from '../../helpers/bare-remote';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 
 const IDENTITY = [
@@ -76,7 +77,7 @@ describe('runPreCheckBatch diff-base memo cross-invocation freshness (F-4, #3700
 		};
 		try {
 			git(root, 'init', '-q', '-b', 'main', repo);
-			git(root, 'init', '-q', '--bare', '-b', 'main', bare);
+			initBareRemote(git, root, bare);
 			git(repo, 'remote', 'add', 'zaxbyhub', bare);
 			git(repo, 'config', 'core.autocrlf', 'false');
 
