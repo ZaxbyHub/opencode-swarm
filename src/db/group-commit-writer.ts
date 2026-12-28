@@ -28,6 +28,7 @@
  */
 
 import type { Database } from 'bun:sqlite';
+import { join } from 'node:path';
 import { warn } from '../utils/logger.js';
 import { isBlankDirectory } from '../utils/path-security.js';
 import { canonicalProjectKey } from './canonical-project.js';
@@ -40,7 +41,11 @@ import {
 	applySynchronousForClass,
 	batchDurabilityClass,
 } from './durability.js';
-import { assertProjectDbRoot, getProjectDb } from './project-db.js';
+import {
+	assertProjectDbRoot,
+	getProjectDb,
+	_internals as projectDbInternals,
+} from './project-db.js';
 
 /** A single durable write, applied inside a flush transaction. */
 export interface GroupCommitOp {
@@ -331,6 +336,10 @@ export class GroupCommitWriter {
  * A blank root throws `ProjectDbError` (`invalid_root`) before the lookup:
  * `canonicalProjectKey('')` is the cwd, so it would otherwise return (and
  * write through) the cwd project's cached writer (#3165 B).
+ *
+ * A cache hit whose `.swarm/swarm.db` is missing replaces the stale DB handle
+ * and keeps the writer and its queue (#4295). It throws `ProjectDbError`
+ * (`open_failed`) if the stale handle is inside an open transaction.
  */
 export function getGroupCommitWriter(directory: string): GroupCommitWriter {
 	assertProjectDbRoot(directory);
@@ -340,6 +349,13 @@ export function getGroupCommitWriter(directory: string): GroupCommitWriter {
 		writer = new GroupCommitWriter(getProjectDb(directory));
 		writer.bindRegistryKey(key);
 		_writers.set(key, writer);
+	} else if (
+		!projectDbInternals.dbFileExists(join(key, '.swarm', 'swarm.db'))
+	) {
+		// An unlinked handle still accepts commits on POSIX, so the flush
+		// self-heal never fires and rows are lost (#4295). getProjectDb closes
+		// the stale handle and reopens; the next flush rebinds, queue intact.
+		_internals.getProjectDb(directory);
 	}
 	return writer;
 }

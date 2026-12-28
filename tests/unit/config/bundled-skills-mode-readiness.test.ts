@@ -29,7 +29,7 @@ import {
 	ensureBundledWorkflowReady,
 	syncBundledProjectSkillsIfMissingAsync,
 } from '../../../src/config/bundled-skills';
-import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
+import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir.js';
 
 let root: string;
 let pkgRoot: string;
@@ -77,10 +77,15 @@ beforeEach(() => {
 	_test_exports.resetBundledProjectSkillSyncCache();
 });
 
-afterEach(() => {
+afterEach(async () => {
+	// A readiness 'timeout' leaves the sync writing into root. Drain it before
+	// the reset drops its handle.
+	expect(await awaitBundledSkillsMaterialization(root, 60_000)).not.toBe(
+		'timeout',
+	);
 	_test_exports.resetBundledProjectSkillSyncCache();
-	fs.rmSync(root, { recursive: true, force: true });
-	fs.rmSync(pkgRoot, { recursive: true, force: true });
+	removeTreeWithRetry(root);
+	removeTreeWithRetry(pkgRoot);
 });
 
 describe('ensureBundledWorkflowReady (destination verification)', () => {

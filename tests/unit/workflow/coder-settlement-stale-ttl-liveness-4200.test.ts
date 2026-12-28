@@ -32,7 +32,11 @@ import {
 } from '../../../src/workflow/coder-settlement';
 import { classifySettlementWalState } from '../../../src/workflow/task-recovery-status';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
-import { createSafeTestDir } from '../../helpers/safe-test-dir';
+import {
+	createSafeTestDir,
+	safeRmAllRecursive,
+	safeRmRecursive,
+} from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const TTL_MS = 2 * 60 * 60_000;
@@ -192,7 +196,7 @@ describe('stale-ttl reclaim liveness guard (#4200 review R1)', () => {
 		resetSwarmState();
 		settlementInternals.liveDispatches.clear();
 		cleanup();
-		fs.rmSync(otherRoot, { recursive: true, force: true });
+		safeRmRecursive(otherRoot);
 	});
 
 	test('a coder tool call in flight vetoes the reclaim, even when the coder looks idle', async () => {
@@ -347,8 +351,7 @@ describe('plugin init without tool-call tracking (#4200 review R1)', () => {
 	const roots: string[] = [];
 	afterEach(() => {
 		settlementInternals.staleTtlByRoot.clear();
-		for (const root of roots.splice(0))
-			fs.rmSync(root, { recursive: true, force: true });
+		safeRmAllRecursive(roots.splice(0));
 	});
 
 	test('toolCallsTracked: false registers the reclaim as disabled; the default and true keep the TTL', () => {

@@ -29,7 +29,6 @@ vi.mock('../../src/hooks/knowledge-store', () => ({
 	enforceKnowledgeCap: async () => {},
 	sweepAgedEntries: async () => {},
 	sweepStaleTodos: async () => {},
-	bumpKnowledgeConfidenceBatch: async () => {},
 	transactFile: async (
 		_filePath: string,
 		_read: (filePath: string) => Promise<unknown>,

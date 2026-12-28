@@ -20,6 +20,7 @@ import {
 	swarmState,
 } from '../../../src/state';
 import { installActiveScopeBinding } from '../../helpers/active-scope-binding';
+import { spawnAgainWhenExited } from '../../helpers/reviewer-scope-respawn';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const TASK_ID = '1.1';
@@ -28,6 +29,7 @@ Implement the task.`;
 
 let directory: string;
 const originalSpawn = receiptScopeInternals.spawn;
+const spawnRealGit = spawnAgainWhenExited(originalSpawn);
 
 function git(args: string[]): void {
 	const result = spawnSync('git', args, {
@@ -75,7 +77,7 @@ function currentBranchRef(): string {
 }
 
 beforeEach(() => {
-	receiptScopeInternals.spawn = originalSpawn;
+	receiptScopeInternals.spawn = spawnRealGit;
 	directory = canonicalMkdtemp('reviewer-scope-availability-3680-');
 });
 
@@ -300,7 +302,7 @@ describe('buildReviewerTaskScope git-environment denials (#3680)', () => {
 					return child;
 				}
 			}
-			return originalSpawn(command, args, options);
+			return spawnRealGit(command, args, options);
 		}) as typeof originalSpawn;
 		const result = await buildReviewerTaskScope(directory, [
 			path.join(directory, 'src', 'a.ts'),

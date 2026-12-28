@@ -3,7 +3,7 @@
  *
  * Verifies that receipt events (applied/violated/ignored) are aggregated
  * per knowledge entry and translated into bounded confidence deltas via
- * bumpKnowledgeConfidenceBatch.
+ * bumpKnowledgeConfidenceBatchResult.
  *
  * Covers: WP6-B (issue #1234).
  */

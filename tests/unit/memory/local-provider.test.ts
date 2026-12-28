@@ -11,7 +11,7 @@
  * 6. Adversarial: empty string, empty batch, concurrent calls, post-degradation calls
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
@@ -593,232 +593,191 @@ describe('adversarial — edge cases and robustness', () => {
 // and falls back to the safe platform default when .swarm is detected.
 // ---------------------------------------------------------------------------
 
-// bun:test does not support test.skip() inside test bodies.
-// Use two separate describe blocks gated on platform.
-// NOTE: the XDG_CACHE_HOME containment tests are LINUX-ONLY. On darwin,
-// production code (src/memory/embeddings/local-provider.ts) IGNORES
-// XDG_CACHE_HOME entirely and always returns ~/Library/Caches — so the .swarm
-// fallback path these tests assert never fires on macOS (issue #1729
-// merge_group: hardcoded ~/.cache expectation failed on darwin).
-const isLinux = process.platform === 'linux';
-const isWindows = process.platform === 'win32';
+// Run the host branch untouched. Supplemental cases exercise platform policy,
+// not foreign filesystem semantics: path.join and path.sep stay host-native.
+type CachePlatform = 'linux' | 'win32' | 'darwin';
 
-if (isLinux) {
-	describe('FR-011 — .swarm containment via XDG_CACHE_HOME (POSIX)', () => {
-		const savedEnv = {
-			XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
-			HOME: process.env.HOME,
-		};
-		const savedDebug = process.env.OPENCODE_SWARM_DEBUG;
+// The resolver is pure path construction. Keep unrelated TMPDIR segments
+// (e.g. .cache or .swarm) out of the fixture without creating directories.
+const homeDir = path.join(path.parse(process.cwd()).root, 'fr011-home');
 
-		beforeEach(() => {
-			process.env.OPENCODE_SWARM_DEBUG = '1';
-		});
+function useCacheFixture(platform: CachePlatform) {
+	const keys = [
+		'HOME',
+		'USERPROFILE',
+		'XDG_CACHE_HOME',
+		'LOCALAPPDATA',
+		'OPENCODE_SWARM_DEBUG',
+	] as const;
+	const saved = new Map<string, string | undefined>();
+	let restoreWarn: () => void;
 
-		afterEach(() => {
-			if (savedEnv.XDG_CACHE_HOME === undefined) {
-				delete process.env.XDG_CACHE_HOME;
-			} else {
-				process.env.XDG_CACHE_HOME = savedEnv.XDG_CACHE_HOME;
-			}
-			if (savedEnv.HOME === undefined) {
-				delete process.env.HOME;
-			} else {
-				process.env.HOME = savedEnv.HOME;
-			}
-			if (savedDebug === undefined) {
-				delete process.env.OPENCODE_SWARM_DEBUG;
-			} else {
-				process.env.OPENCODE_SWARM_DEBUG = savedDebug;
-			}
-		});
-
-		test('XDG_CACHE_HOME with .swarm segment — fallback to safe default', () => {
-			// Use realpathSync(os.tmpdir()) for canonical path on macOS
-			// (/var → /private/var symlink). Issue #1729.
-			const homeDir = realpathSync(os.tmpdir());
-			process.env.HOME = homeDir;
-			process.env.XDG_CACHE_HOME = path.join(
-				homeDir,
-				'repro',
-				'.swarm',
-				'cache',
-			);
-
-			const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
-
-			const resolved = _internals.resolveEmbeddingCacheDir();
-
-			// The returned path must NOT contain .swarm
-			expect(resolved).not.toContain('.swarm');
-
-			// Must be the safe platform default (~/.cache/opencode/embeddings on POSIX)
-			// Note: fallback uses os.homedir() which is NOT the same as homeDir (tmpdir)
-			const expectedSafe = path.resolve(
-				path.join(os.homedir(), '.cache', 'opencode', 'embeddings'),
-			);
-			expect(path.resolve(resolved)).toBe(expectedSafe);
-
-			// A warning must have fired
-			expect(warnSpy).toHaveBeenCalled();
-			const hasSwarmWarning = warnSpy.mock.calls.some(
-				(args) =>
-					args[0] &&
-					typeof args[0] === 'string' &&
-					args[0].includes('Embedding cache dir resolved under .swarm'),
-			);
-			expect(hasSwarmWarning).toBe(true);
-
-			warnSpy.mockRestore();
-		});
-
-		test('XDG_CACHE_HOME deeply nested under .swarm/ — fallback path still safe', () => {
-			const homeDir = realpathSync(os.tmpdir());
-			process.env.HOME = homeDir;
-			process.env.XDG_CACHE_HOME = path.join(
-				homeDir,
-				'.swarm',
-				'agent-42',
-				'session',
-				'.cache',
-			);
-
-			const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
-
-			const resolved = _internals.resolveEmbeddingCacheDir();
-
-			// Must absolutely not contain .swarm anywhere in the path segments
-			const segments = resolved.split(path.sep);
-			expect(segments).not.toContain('.swarm');
-
-			// Must be the safe fallback
-			const expectedSafe = path.resolve(
-				path.join(os.homedir(), '.cache', 'opencode', 'embeddings'),
-			);
-			expect(path.resolve(resolved)).toBe(expectedSafe);
-
-			expect(warnSpy).toHaveBeenCalled();
-			warnSpy.mockRestore();
-		});
-
-		test('non-.swarm XDG_CACHE_HOME — no fallback, normal path returned', () => {
-			const homeDir = realpathSync(os.tmpdir());
-			process.env.HOME = homeDir;
-			process.env.XDG_CACHE_HOME = path.join(homeDir, 'my-app-cache');
-
-			const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
-
-			const resolved = _internals.resolveEmbeddingCacheDir();
-
-			// Should be the XDG path, NOT the fallback
-			const expected = path.resolve(
-				path.join(homeDir, 'my-app-cache', 'opencode', 'embeddings'),
-			);
-			expect(path.resolve(resolved)).toBe(expected);
-
-			// Must not contain .swarm
-			expect(resolved).not.toContain('.swarm');
-
-			// No warning should have fired (path is safe)
-			expect(warnSpy).not.toHaveBeenCalled();
-
-			warnSpy.mockRestore();
-		});
+	beforeEach(() => {
+		for (const key of keys) saved.set(key, process.env[key]);
+		process.env.HOME = homeDir;
+		process.env.USERPROFILE = homeDir;
+		delete process.env.XDG_CACHE_HOME;
+		delete process.env.LOCALAPPDATA;
+		process.env.OPENCODE_SWARM_DEBUG = '1';
 	});
+
+	afterEach(() => {
+		for (const [key, value] of saved) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+		restoreWarn?.();
+	});
+
+	return () => {
+		const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
+		restoreWarn = () => warnSpy.mockRestore();
+		if (process.platform === platform) {
+			return {
+				resolved: _internals.resolveEmbeddingCacheDir(),
+				home: os.homedir(),
+				warnSpy,
+			};
+		}
+
+		// Bun can cache the startup home on POSIX but follow USERPROFILE on
+		// Windows. Isolate only the supplemental contracts from that difference.
+		const original = Object.getOwnPropertyDescriptor(process, 'platform');
+		if (!original) throw new Error('Missing process.platform descriptor');
+		const home = path.join(homeDir, 'contract');
+		const homeSpy = spyOn(os, 'homedir').mockReturnValue(home);
+		try {
+			Object.defineProperty(process, 'platform', { value: platform });
+			return { resolved: _internals.resolveEmbeddingCacheDir(), home, warnSpy };
+		} finally {
+			Object.defineProperty(process, 'platform', original);
+			homeSpy.mockRestore();
+		}
+	};
 }
 
-if (isWindows) {
-	describe('FR-011 — .swarm containment via LOCALAPPDATA (Windows)', () => {
-		const savedEnv = {
-			LOCALAPPDATA: process.env.LOCALAPPDATA,
-			HOME: process.env.HOME,
-		};
-		const savedDebug = process.env.OPENCODE_SWARM_DEBUG;
+describe('FR-011 — .swarm containment via XDG_CACHE_HOME (POSIX)', () => {
+	const resolveCache = useCacheFixture('linux');
 
-		beforeEach(() => {
-			process.env.OPENCODE_SWARM_DEBUG = '1';
-		});
+	test('XDG_CACHE_HOME with .swarm segment — fallback to safe default', () => {
+		process.env.XDG_CACHE_HOME = path.join(homeDir, 'repro', '.swarm', 'cache');
 
-		afterEach(() => {
-			if (savedEnv.LOCALAPPDATA === undefined) {
-				delete process.env.LOCALAPPDATA;
-			} else {
-				process.env.LOCALAPPDATA = savedEnv.LOCALAPPDATA;
-			}
-			if (savedEnv.HOME === undefined) {
-				delete process.env.HOME;
-			} else {
-				process.env.HOME = savedEnv.HOME;
-			}
-			if (savedDebug === undefined) {
-				delete process.env.OPENCODE_SWARM_DEBUG;
-			} else {
-				process.env.OPENCODE_SWARM_DEBUG = savedDebug;
-			}
-		});
+		const { resolved, home, warnSpy } = resolveCache();
 
-		test('LOCALAPPDATA with .swarm segment — fallback to safe default', () => {
-			const homeDir = realpathSync(os.tmpdir());
-			process.env.HOME = homeDir;
-			process.env.LOCALAPPDATA = path.join(
-				homeDir,
-				'.swarm',
-				'Local',
-				'opencode',
-			);
+		// The returned path must NOT contain .swarm
+		expect(resolved).not.toContain('.swarm');
 
-			const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
+		// Must be the safe platform default (~/.cache/opencode/embeddings on POSIX)
+		const expectedSafe = path.resolve(
+			path.join(home, '.cache', 'opencode', 'embeddings'),
+		);
+		expect(path.resolve(resolved)).toBe(expectedSafe);
 
-			const resolved = _internals.resolveEmbeddingCacheDir();
-
-			// The returned path must NOT contain .swarm
-			expect(resolved).not.toContain('.swarm');
-
-			// Must be the safe platform default (os.homedir()/AppData/Local/opencode/embeddings)
-			// Note: fallback uses os.homedir() which is NOT the same as homeDir (tmpdir)
-			const expectedSafe = path.resolve(
-				path.join(os.homedir(), 'AppData', 'Local', 'opencode', 'embeddings'),
-			);
-			expect(path.resolve(resolved)).toBe(expectedSafe);
-
-			// A warning must have fired
-			expect(warnSpy).toHaveBeenCalled();
-			const hasSwarmWarning = warnSpy.mock.calls.some(
-				(args) =>
-					args[0] &&
-					typeof args[0] === 'string' &&
-					args[0].includes('Embedding cache dir resolved under .swarm'),
-			);
-			expect(hasSwarmWarning).toBe(true);
-
-			warnSpy.mockRestore();
-		});
-
-		test('non-.swarm LOCALAPPDATA — no fallback, normal path returned', () => {
-			const homeDir = realpathSync(os.tmpdir());
-			process.env.HOME = homeDir;
-			process.env.LOCALAPPDATA = path.join(homeDir, 'MyAppData');
-
-			const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
-
-			const resolved = _internals.resolveEmbeddingCacheDir();
-
-			// Should be the LOCALAPPDATA path
-			const expected = path.resolve(
-				path.join(homeDir, 'MyAppData', 'opencode', 'embeddings'),
-			);
-			expect(path.resolve(resolved)).toBe(expected);
-
-			// Must not contain .swarm
-			expect(resolved).not.toContain('.swarm');
-
-			// No warning should have fired (path is safe)
-			expect(warnSpy).not.toHaveBeenCalled();
-
-			warnSpy.mockRestore();
-		});
+		// A warning must have fired
+		expect(warnSpy).toHaveBeenCalled();
+		const hasSwarmWarning = warnSpy.mock.calls.some(
+			(args) =>
+				args[0] &&
+				typeof args[0] === 'string' &&
+				args[0].includes('Embedding cache dir resolved under .swarm'),
+		);
+		expect(hasSwarmWarning).toBe(true);
 	});
-}
+
+	test('XDG_CACHE_HOME deeply nested under .swarm/ — fallback path still safe', () => {
+		process.env.XDG_CACHE_HOME = path.join(
+			homeDir,
+			'.swarm',
+			'agent-42',
+			'session',
+			'.cache',
+		);
+
+		const { resolved, home, warnSpy } = resolveCache();
+
+		// Must absolutely not contain .swarm anywhere in the path segments
+		const segments = resolved.split(path.sep);
+		expect(segments).not.toContain('.swarm');
+
+		// Must be the safe fallback
+		const expectedSafe = path.resolve(
+			path.join(home, '.cache', 'opencode', 'embeddings'),
+		);
+		expect(path.resolve(resolved)).toBe(expectedSafe);
+
+		expect(warnSpy).toHaveBeenCalled();
+	});
+
+	test('non-.swarm XDG_CACHE_HOME — no fallback, normal path returned', () => {
+		process.env.XDG_CACHE_HOME = path.join(homeDir, 'my-app-cache');
+
+		const { resolved, warnSpy } = resolveCache();
+
+		// Should be the XDG path, NOT the fallback
+		const expected = path.resolve(
+			path.join(homeDir, 'my-app-cache', 'opencode', 'embeddings'),
+		);
+		expect(path.resolve(resolved)).toBe(expected);
+
+		// Must not contain .swarm
+		expect(resolved).not.toContain('.swarm');
+
+		// No warning should have fired (path is safe)
+		expect(warnSpy).not.toHaveBeenCalled();
+	});
+});
+
+describe('FR-011 — .swarm containment via LOCALAPPDATA (Windows)', () => {
+	const resolveCache = useCacheFixture('win32');
+
+	test('LOCALAPPDATA with .swarm segment — fallback to safe default', () => {
+		process.env.LOCALAPPDATA = path.join(
+			homeDir,
+			'.swarm',
+			'Local',
+			'opencode',
+		);
+
+		const { resolved, home, warnSpy } = resolveCache();
+
+		// The returned path must NOT contain .swarm
+		expect(resolved).not.toContain('.swarm');
+
+		// Must be the safe platform default (os.homedir()/AppData/Local/opencode/embeddings)
+		const expectedSafe = path.resolve(
+			path.join(home, 'AppData', 'Local', 'opencode', 'embeddings'),
+		);
+		expect(path.resolve(resolved)).toBe(expectedSafe);
+
+		// A warning must have fired
+		expect(warnSpy).toHaveBeenCalled();
+		const hasSwarmWarning = warnSpy.mock.calls.some(
+			(args) =>
+				args[0] &&
+				typeof args[0] === 'string' &&
+				args[0].includes('Embedding cache dir resolved under .swarm'),
+		);
+		expect(hasSwarmWarning).toBe(true);
+	});
+
+	test('non-.swarm LOCALAPPDATA — no fallback, normal path returned', () => {
+		process.env.LOCALAPPDATA = path.join(homeDir, 'MyAppData');
+
+		const { resolved, warnSpy } = resolveCache();
+
+		// Should be the LOCALAPPDATA path
+		const expected = path.resolve(
+			path.join(homeDir, 'MyAppData', 'opencode', 'embeddings'),
+		);
+		expect(path.resolve(resolved)).toBe(expected);
+
+		// Must not contain .swarm
+		expect(resolved).not.toContain('.swarm');
+
+		// No warning should have fired (path is safe)
+		expect(warnSpy).not.toHaveBeenCalled();
+	});
+});
 
 // ---------------------------------------------------------------------------
 // NOTE: The model-loaded / available=true path is NOT tested here because
@@ -832,55 +791,13 @@ if (isWindows) {
 // return ~/Library/Caches on darwin (only static source analysis existed).
 // ---------------------------------------------------------------------------
 describe('FR-011 — darwin path (macOS ~/Library/Caches)', () => {
-	const savedPlatform = process.platform;
-	const savedXdgCacheHome = process.env.XDG_CACHE_HOME;
-	const savedHome = process.env.HOME;
-	const savedDebug = process.env.OPENCODE_SWARM_DEBUG;
-
-	beforeEach(() => {
-		// Force darwin platform via Object.defineProperty (required since we run on Windows)
-		Object.defineProperty(process, 'platform', {
-			value: 'darwin',
-			configurable: true,
-			writable: true,
-		});
-		// Ensure XDG_CACHE_HOME is unset so darwin falls back to ~/Library/Caches
-		delete process.env.XDG_CACHE_HOME;
-		// Set a known HOME so the path is deterministic.
-		// Use realpathSync for canonical path on macOS (/var → /private/var symlink). Issue #1729.
-		process.env.HOME = realpathSync(os.tmpdir());
-		process.env.OPENCODE_SWARM_DEBUG = '1';
-	});
-
-	afterEach(() => {
-		// Restore original platform
-		Object.defineProperty(process, 'platform', {
-			value: savedPlatform,
-			configurable: true,
-			writable: true,
-		});
-		// Restore env vars
-		if (savedXdgCacheHome === undefined) {
-			delete process.env.XDG_CACHE_HOME;
-		} else {
-			process.env.XDG_CACHE_HOME = savedXdgCacheHome;
-		}
-		if (savedHome === undefined) {
-			delete process.env.HOME;
-		} else {
-			process.env.HOME = savedHome;
-		}
-		if (savedDebug === undefined) {
-			delete process.env.OPENCODE_SWARM_DEBUG;
-		} else {
-			process.env.OPENCODE_SWARM_DEBUG = savedDebug;
-		}
-	});
+	const resolveCache = useCacheFixture('darwin');
 
 	test('darwin with XDG_CACHE_HOME unset — returns ~/Library/Caches/opencode/embeddings', () => {
-		const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
-
-		const resolved = _internals.resolveEmbeddingCacheDir();
+		const { resolved, home, warnSpy } = resolveCache();
+		expect(resolved).toBe(
+			path.join(home, 'Library', 'Caches', 'opencode', 'embeddings'),
+		);
 
 		// Must end with Library/Caches/opencode/embeddings (NOT .cache/opencode/embeddings)
 		expect(resolved).toContain(
@@ -890,21 +807,17 @@ describe('FR-011 — darwin path (macOS ~/Library/Caches)', () => {
 
 		// No warning should fire (path is safe)
 		expect(warnSpy).not.toHaveBeenCalled();
-
-		warnSpy.mockRestore();
 	});
 
 	test('darwin with XDG_CACHE_HOME set — XDG IGNORED, ~/Library/Caches used instead', () => {
 		// STRICT FR-011: On darwin, XDG_CACHE_HOME is IGNORED.
 		// darwin always resolves to ~/Library/Caches/opencode/embeddings, never XDG.
-		process.env.XDG_CACHE_HOME = path.join(
-			realpathSync(os.tmpdir()),
-			'my-xdg-cache',
+		process.env.XDG_CACHE_HOME = path.join(homeDir, 'my-xdg-cache');
+
+		const { resolved, home, warnSpy } = resolveCache();
+		expect(resolved).toBe(
+			path.join(home, 'Library', 'Caches', 'opencode', 'embeddings'),
 		);
-
-		const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
-
-		const resolved = _internals.resolveEmbeddingCacheDir();
 
 		// MUST use ~/Library/Caches, NOT the XDG path
 		const segments = resolved.split(path.sep);
@@ -919,8 +832,6 @@ describe('FR-011 — darwin path (macOS ~/Library/Caches)', () => {
 
 		// No warning should fire (darwin default path is safe, no .swarm)
 		expect(warnSpy).not.toHaveBeenCalled();
-
-		warnSpy.mockRestore();
 	});
 
 	test('darwin with XDG_CACHE_HOME set to .swarm path — XDG IGNORED, ~/Library/Caches used directly', () => {
@@ -928,15 +839,12 @@ describe('FR-011 — darwin path (macOS ~/Library/Caches)', () => {
 		// Setting XDG_CACHE_HOME to a .swarm path on darwin has NO effect — XDG is never consulted,
 		// so there is NO fallback path to trigger, NO warning fires, and the resolved path is
 		// ~/Library/Caches/opencode/embeddings directly (no .swarm segment at all).
-		process.env.XDG_CACHE_HOME = path.join(
-			realpathSync(os.tmpdir()),
-			'.swarm',
-			'xdg-cache',
+		process.env.XDG_CACHE_HOME = path.join(homeDir, '.swarm', 'xdg-cache');
+
+		const { resolved, home, warnSpy } = resolveCache();
+		expect(resolved).toBe(
+			path.join(home, 'Library', 'Caches', 'opencode', 'embeddings'),
 		);
-
-		const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
-
-		const resolved = _internals.resolveEmbeddingCacheDir();
 
 		// Must NOT contain .swarm anywhere — XDG was never consulted so there is no
 		// containment violation to trigger a fallback warning
@@ -952,7 +860,5 @@ describe('FR-011 — darwin path (macOS ~/Library/Caches)', () => {
 
 		// No warning fires — XDG was simply ignored (not read), so no fallback occurred
 		expect(warnSpy).not.toHaveBeenCalled();
-
-		warnSpy.mockRestore();
 	});
 });

@@ -38,6 +38,7 @@ import {
 import { cohortConfigFingerprint } from '../knowledge/config-fingerprint.js';
 import { buildConfigFingerprintInput } from '../knowledge/curation-policy.js';
 import { migrateKnowledgeFamily } from '../knowledge/family-migration.js';
+import { migrationFailureText } from '../knowledge/family-migration-shared.js';
 import { criticalWarn } from '../utils/logger.js';
 
 function formatStatus(directory: string): string {
@@ -163,9 +164,7 @@ export async function handleLinkCommand(
 			})
 			.join('\n');
 	} catch (error) {
-		return `❌ Failed to migrate the knowledge family into the link store: ${
-			error instanceof Error ? error.message : String(error)
-		}`;
+		return `❌ Failed to migrate the knowledge family into the link store: ${migrationFailureText(error)}`;
 	}
 
 	// v2 pointer carries cohort metadata (issue #1846). Bump generation so the
@@ -181,13 +180,13 @@ export async function handleLinkCommand(
 		degraded: cohort?.degraded,
 		generation: (existing?.generation ?? 0) + 1,
 	};
-	// Ordering is deliberate: migrate BEFORE writing the pointer. The migration
-	// is id-keyed and idempotent, so if writeLinkPointer fails the worktree stays
-	// unlinked while the local family is safely already in the shared store —
-	// re-running `/swarm link` re-merges (no-ops for already-present ids) and
-	// writes the pointer. The reverse order (pointer first) would, on a migration
-	// failure, leave the worktree linked to a shared store missing local family
-	// data, which is worse.
+	// Ordering is deliberate: migrate BEFORE writing the pointer. If
+	// writeLinkPointer fails the worktree stays unlinked while the local family
+	// is already in the shared store — re-running `/swarm link` re-merges and
+	// writes the pointer. That is a no-op for already-present ids, but it adds the
+	// counter file, and the counts and confidence of near-duplicate entries, again.
+	// The reverse order (pointer first) would, on a migration failure, leave the
+	// worktree linked to a shared store missing local family data, which is worse.
 	try {
 		await writeLinkPointer(directory, pointer);
 	} catch (error) {

@@ -85,10 +85,12 @@ test('a stale valid cache entry cannot hide unsupported bytes at save time', asy
 	expect(readFileSync(evidencePath, 'utf8')).toBe(incompatible);
 });
 
-test.each([
-	Object.assign(new Error('fixture I/O failure'), { code: 'EIO' }),
-	new Error('fixture decoder failure'),
-])('a read failure cannot turn an existing bundle into a new one: %s', async (failure) => {
+test.each(
+	[
+		Object.assign(new Error('fixture I/O failure'), { code: 'EIO' }),
+		new Error('fixture decoder failure'),
+	].map((failure) => [failure.message, failure] as const),
+)('a read failure cannot turn an existing bundle into a new one: %s', async (_label, failure) => {
 	const original = readFileSync(evidencePath, 'utf8');
 	managerInternals.readEvidenceFile = async (file) => {
 		if (file === evidencePath) throw failure;

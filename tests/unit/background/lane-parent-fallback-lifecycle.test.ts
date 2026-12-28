@@ -10,7 +10,6 @@
  *  - a record without a recoverable trace id fails closed (no fallback).
  */
 import { afterEach, describe, expect, it } from 'bun:test';
-import * as fs from 'node:fs';
 import { reconcileDelegationKnowledgeReceipts } from '../../../src/background/delegation-lifecycle.js';
 import type { BackgroundDelegationRecord } from '../../../src/background/pending-delegations.js';
 import {
@@ -19,6 +18,7 @@ import {
 } from '../../../src/hooks/delegate-directive-injection.js';
 import { readKnowledgeEvents } from '../../../src/hooks/knowledge-events.js';
 import { commitDisplayedMembership } from '../../../src/hooks/knowledge-receipt-ledger.js';
+import { safeRmAllRecursive } from '../../helpers/safe-test-dir.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 
 const CHILD = 'ses_child_lifecycle';
@@ -30,9 +30,7 @@ const ENTRY_CR = '33333333-3333-4333-8333-333333333333';
 
 const cleanups: string[] = [];
 afterEach(() => {
-	for (const dir of cleanups.splice(0)) {
-		fs.rmSync(dir, { recursive: true, force: true });
-	}
+	safeRmAllRecursive(cleanups.splice(0));
 });
 
 const promptWithTrace = (traceId: string) => {

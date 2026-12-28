@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.5",
+  "tagCommit": "daf01cc223a3a75ad27888d682db72050dcd08c8",
+  "targetCommitish": "daf01cc223a3a75ad27888d682db72050dcd08c8",
+  "releaseBodySha256": "c22cda022d47104befb900b0f84d9a36d814cea1c1dbae14e5bbae11b23b7e1f",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/issue-3957-3956-gate-dispatch-record.md",
+      "sha256": "add59a882d35b8045876cfa4b6c5e56d777c5e01f1c59b685687048f8ee8cad2"
+    },
+    {
+      "prNumber": null,
+      "order": 5,
+      "path": "docs/releases/pending/native-subagent-completion-wrapper-dialect.md",
+      "sha256": "13a60a518abb6cc0267f546fb332886f5c47a39a6016128f1d1636ffafb39d20"
+    },
+    {
+      "prNumber": null,
+      "order": 7,
+      "path": "docs/releases/pending/parked-completion-reconcile-latency.md",
+      "sha256": "f4afd0eb37e2f38b7d71377f55340636eeb41c990e025c13947bc2661b058b87"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/release-notes-pending-fragments.md",
+      "sha256": "eb7d03e4299ceaa1bdce8d0f7c157f4b855d5a5ce71c001dff4dbdec1bec9452"
+    },
+    {
+      "prNumber": null,
+      "order": 6,
+      "path": "docs/releases/pending/task-retry-infra-classification.md",
+      "sha256": "e9330915697944b959eaaf3492a12f3bed4357eabcf567dbb542e23e110a57ad"
+    },
+    {
+      "prNumber": null,
+      "order": 2,
+      "path": "docs/releases/pending/v7-192-3-provider-error-evidence-correction.md",
+      "sha256": "906232c3773d605bbd8654c218e999f1bf2487f323d378bfa4baf3184e9a8226"
+    },
+    {
+      "prNumber": null,
+      "order": 3,
+      "path": "docs/releases/pending/v7-195-0-checkout-line-endings-correction.md",
+      "sha256": "9b7a0e4d78b0ae3cae93d424d0a16c4df75a3fb8c429d7eec1018339af68e508"
+    },
+    {
+      "prNumber": null,
+      "order": 4,
+      "path": "docs/releases/pending/verified-release-package-publication.md",
+      "sha256": "2995916d4972ad18530ad94cd08e28eb91425c251951cd9702dccb2e414c0dc9"
+    }
+  ]
+}

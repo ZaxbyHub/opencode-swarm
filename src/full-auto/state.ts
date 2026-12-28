@@ -13,16 +13,16 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import lockfileImport from 'proper-lockfile';
 import { validateSwarmPath } from '../hooks/utils';
 import { renameSyncWithRetry } from '../utils/atomic-write';
 import { compositeSessionKey } from '../utils/canonical-root.js';
 import * as logger from '../utils/logger';
+import { lockfile as lockfileImport } from '../utils/safe-lockfile.js';
 import { FULL_AUTO_OVERSIGHT_EVIDENCE_FILE_RE } from './evidence-names';
 
-// proper-lockfile ships JS-only with no TS types; cast to a minimal interface
-// covering the `lockSync` API we use. The synchronous adapter rejects positive
-// retry options (ESYNC), so retries are owned by this module below.
+// Minimal interface covering the `lockSync` API we use, so that tests can
+// inject a fake. The synchronous adapter rejects positive retry options
+// (ESYNC), so retries are owned by this module below.
 type StateLockFile = {
 	lockSync: (
 		file: string,
@@ -32,7 +32,7 @@ type StateLockFile = {
 		},
 	) => () => void;
 };
-const lockfile = lockfileImport as unknown as StateLockFile;
+const lockfile: StateLockFile = lockfileImport;
 
 export type FullAutoStatus = 'idle' | 'running' | 'paused' | 'terminated';
 

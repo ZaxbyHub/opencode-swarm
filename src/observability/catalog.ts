@@ -1098,7 +1098,7 @@ const CATALOG_SOURCE: readonly (readonly [string, CatalogEntryInput])[] = [
 			// abort-reason codes, counts, hash/token prefixes. Entry IDs are
 			// pseudonymous; no lesson text, prose, or filesystem path is emitted.
 			privacyClass: 'pseudonymous',
-			producer: 'src/knowledge/hive-quarantine.ts:1265',
+			producer: 'src/knowledge/hive-quarantine.ts:1273',
 			consumers: NO_CONSUMERS,
 			futureOwnerIssue: ISSUE_SINK,
 			retentionOwnerIssue: ISSUE_LIFECYCLE_RETENTION,

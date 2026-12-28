@@ -11,7 +11,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { createKnowledgeInjectorHook } from '../../src/hooks/knowledge-injector.js';
+import { _internals as healthInternals } from '../../src/health/learning-health.js';
+import {
+	_internals,
+	createKnowledgeInjectorHook,
+} from '../../src/hooks/knowledge-injector.js';
 import type {
 	KnowledgeConfig,
 	MessageWithParts,
@@ -21,9 +25,30 @@ import type {
 // message. Fixtures set swarmState.activeAgent and stamp a consistent
 // sessionID on every message.
 import { swarmState } from '../../src/state';
-import { canonicalMkdtemp } from '../helpers/tmpdir';
+import { canonicalMkdtemp, removeTreeWithRetry } from '../helpers/tmpdir';
 
 const SESSION_ID = 'cf-session';
+
+// The hook starts these writes without awaiting them. Teardown must, or they
+// still write into the project directory while it is removed.
+const realWrites = {
+	recordKnowledgeShown: _internals.recordKnowledgeShown,
+	recordLessonsShown: _internals.recordLessonsShown,
+	confirmEntriesPhase: _internals.confirmEntriesPhase,
+};
+// The hook's model-limit lookup also starts a learning-health write.
+const realWriteArtifact = healthInternals.writeArtifact;
+const pendingWrites: Promise<unknown>[] = [];
+
+function tracked<A extends unknown[], R>(
+	write: (...args: A) => Promise<R>,
+): (...args: A) => Promise<R> {
+	return (...args) => {
+		const result = write(...args);
+		pendingWrites.push(result);
+		return result;
+	};
+}
 
 const PLAN = JSON.stringify({
 	schema_version: '1.0.0',
@@ -124,16 +149,18 @@ describe('confidence filter removed (Task 6.1)', () => {
 		fs.writeFileSync(path.join(dir, '.swarm', 'plan.json'), PLAN);
 		// (#1849) Map the session to the architect so identity resolves.
 		swarmState.activeAgent.set(SESSION_ID, 'architect');
+		_internals.recordKnowledgeShown = tracked(realWrites.recordKnowledgeShown);
+		_internals.recordLessonsShown = tracked(realWrites.recordLessonsShown);
+		_internals.confirmEntriesPhase = tracked(realWrites.confirmEntriesPhase);
+		healthInternals.writeArtifact = tracked(realWriteArtifact);
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		await Promise.allSettled(pendingWrites.splice(0));
+		Object.assign(_internals, realWrites);
+		healthInternals.writeArtifact = realWriteArtifact;
 		swarmState.activeAgent.delete(SESSION_ID);
-		fs.rmSync(dir, {
-			recursive: true,
-			force: true,
-			maxRetries: 5,
-			retryDelay: 50,
-		});
+		removeTreeWithRetry(dir);
 	});
 
 	it('surfaces a 0.55-confidence in-scope entry that the old filter would have dropped', async () => {

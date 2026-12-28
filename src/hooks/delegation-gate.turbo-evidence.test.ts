@@ -1,11 +1,14 @@
 /** Exact-lifecycle coverage for turbo propagation into durable gate evidence. */
 
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { createIsolatedTestEnv } from '../../tests/helpers/isolated-test-env.js';
-import { canonicalTmpDir } from '../../tests/helpers/tmpdir.js';
+import {
+	canonicalTmpDir,
+	removeTreeWithRetry,
+} from '../../tests/helpers/tmpdir.js';
 import type { PluginConfig } from '../config';
 import { closeProjectDb } from '../db/project-db.js';
 import {
@@ -39,10 +42,12 @@ beforeEach(() => {
 	mkdirSync(path.join(tmpDir, '.swarm'), { recursive: true });
 });
 
-afterEach(() => {
+afterEach(async () => {
+	// resetSwarmState() drops these handles while they still read tmpDir.
+	await Promise.allSettled([...swarmState.pendingRehydrations]);
 	resetSwarmState();
 	closeProjectDb(tmpDir);
-	rmSync(tmpDir, { recursive: true, force: true });
+	removeTreeWithRetry(tmpDir);
 	isolatedEnv?.cleanup();
 	isolatedEnv = undefined;
 });

@@ -906,13 +906,13 @@ describe('validateProjectRoot (Task 1.2)', () => {
 		expect(() => validateProjectRoot(linkDir)).toThrow('Cannot write evidence');
 	});
 
-	it.skip('ignores parent .swarm/ without project indicators', () => {
-		// SKIPPED: This test requires a temp directory that is NOT under a project root
-		// with .swarm/ + project indicators. This machine has .swarm/ + .opencode/ at
-		// BOTH C:\Users\Brett\ AND C:\, making it impossible to create an isolated temp
-		// directory. The implementation is correct — this is an environmental constraint.
-		// The heuristic is validated by the other 4 indicator-based rejection tests.
-		throw new Error('unreachable');
+	it('ignores parent .swarm/ without project indicators', () => {
+		writeFileSync(join(tempDir, 'package.json'), '{}');
+		mkdirSync(join(tempDir, 'subdir', '.swarm'));
+		const owner = _internals.realpathSync(tempDir);
+		expect(() => validateProjectRoot(subDir)).toThrow(
+			`parent directory "${owner}" already contains a .swarm/`,
+		);
 	});
 
 	it('fails closed when the ancestor search reaches MAX_DEPTH', () => {

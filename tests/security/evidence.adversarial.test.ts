@@ -29,6 +29,7 @@ import {
 	writeLaneEvidence,
 	writePhaseEvidence,
 } from '../../src/turbo/lean/evidence';
+import { canonicalMkdtemp } from '../helpers/tmpdir';
 
 // Test pattern: "project-root" + "subdir" to avoid polluting the actual .swarm directory
 async function mkSandbox(rootName: string): Promise<string> {
@@ -62,7 +63,6 @@ describe('Path Traversal Attacks', () => {
 	afterEach(() => {
 		rmSync(sandbox, { force: true, recursive: true });
 	});
-
 	test('rejects laneId with forward slash path separator', async () => {
 		const evidence = laneEvidence();
 		evidence.laneId = 'lane/../../../etc/passwd';
@@ -70,20 +70,17 @@ describe('Path Traversal Attacks', () => {
 			'path separators',
 		);
 	});
-
 	test('rejects laneId with backslash path separator', async () => {
 		const evidence = laneEvidence();
 		evidence.laneId = 'lane\\..\\..\\..\\windows\\system32';
 		await expect(writeLaneEvidence(sandbox, 1, evidence)).rejects.toThrow();
 	});
-
 	test('rejects laneId with parent-directory traversal', async () => {
 		const evidence = laneEvidence();
 		// Note: validation checks path separators first, so this rejects via "path separators"
 		evidence.laneId = '..\\..\\..\\etc\\passwd';
 		await expect(writeLaneEvidence(sandbox, 1, evidence)).rejects.toThrow();
 	});
-
 	test('rejects laneId that is just ".." ', async () => {
 		const evidence = laneEvidence();
 		evidence.laneId = '..';
@@ -481,21 +478,24 @@ describe('Oversized Payload Handling', () => {
 		expect(result?.taskIds[0].length).toBe(100000);
 	});
 
-	test.skipIf(
-		process.platform === 'win32',
-		'skipped on Windows due to MAX_PATH temp file limitation',
-	)('accepts laneId at maximum allowed length (128)', async () => {
-		const evidence = laneEvidence();
-		const maxLaneId = 'a'.repeat(128);
-		evidence.laneId = maxLaneId;
+	test('accepts laneId at maximum allowed length (128)', async () => {
+		// The final JSON path is longer than the writer's random temp path.
+		const root = canonicalMkdtemp('e-');
+		try {
+			const evidence = laneEvidence();
+			const maxLaneId = 'a'.repeat(128);
+			evidence.laneId = maxLaneId;
 
-		await expect(
-			writeLaneEvidence(sandbox, 1, evidence),
-		).resolves.toBeUndefined();
+			await expect(
+				writeLaneEvidence(root, 1, evidence),
+			).resolves.toBeUndefined();
 
-		const result = await readLaneEvidence(sandbox, 1, evidence.laneId);
-		expect(result).not.toBeNull();
-		expect(result?.laneId).toBe(maxLaneId);
+			const result = await readLaneEvidence(root, 1, evidence.laneId);
+			expect(result).not.toBeNull();
+			expect(result?.laneId).toBe(maxLaneId);
+		} finally {
+			rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+		}
 	});
 
 	test('rejects laneId exceeding maximum length (129)', async () => {

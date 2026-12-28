@@ -17,9 +17,9 @@
  */
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
-import lockfile from 'proper-lockfile';
 import { canonicalJson, sha256 } from '../../harness/hash.js';
 import { atomicWriteSwarmFile } from '../../utils/atomic-write.js';
+import { lockfile } from '../../utils/safe-lockfile.js';
 import type {
 	ComparativeExecutor,
 	ComparativeTaskDescriptor,
