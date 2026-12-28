@@ -284,6 +284,9 @@ test('AC6: the freeze gate matches a header-anchored oracle against the frozen p
 // "cannot establish the premise-rejection invariant" — failing this test.
 test('AC6: --verify skips the freeze gate on a green DISCRIMINATING check', () => {
 	const result = runGenerator('fixed', GREEN_TEST, true, '--verify');
+	// The run must get past the gate and stop at the artifact comparison.
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('stale generated checkpoint artifact');
 	expect(result.stderr).not.toContain('premise-rejection invariant');
 	expect(result.stderr).not.toContain('cannot run the frozen test');
 }, 90_000);
