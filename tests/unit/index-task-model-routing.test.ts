@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import type { Plan } from '../../src/config/plan-schema';
 import { _internals as severeInternals } from '../../src/full-auto/severe-result';
 import { startFullAutoRun } from '../../src/full-auto/state';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import OpenCodeSwarm from '../../src/index';
 import {
 	getTaskModelRoutingStateSnapshot,
@@ -136,7 +137,8 @@ describe('index task-model routing integration', () => {
 		writePlan(directory);
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(directory);
 		if (previousXdgConfigHome === undefined) {
 			delete process.env.XDG_CONFIG_HOME;
 		} else {

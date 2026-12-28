@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { findDelegationForCompletion } from '../../../src/background/pending-delegations';
 import { loadPluginConfigWithMetaAsync } from '../../../src/config/loader';
+import { drainKnowledgeInjectionWrites } from '../../../src/hooks/knowledge-injector';
 import OpenCodeSwarm, {
 	overrideIndexInternalsForTest,
 } from '../../../src/index';
@@ -24,7 +25,8 @@ beforeEach(() => {
 	});
 });
 
-afterEach(() => {
+afterEach(async () => {
+	await drainKnowledgeInjectionWrites(directory);
 	restoreInit();
 	restoreEnv();
 	resetSwarmState();

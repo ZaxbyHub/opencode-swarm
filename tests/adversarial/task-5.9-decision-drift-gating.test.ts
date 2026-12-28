@@ -5,11 +5,13 @@
  * assertions inspect the host-visible user-role guidance carrier rather than
  * the enhancer's internal output.system staging array.
  */
+
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { PluginConfig } from '../../src/config';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import {
 	isGuidanceCarrier,
 	messageTextOf,
@@ -36,6 +38,7 @@ describe('ATTACK VECTOR 4: Gating Bypass Attempts', () => {
 	});
 
 	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(tempDir);
 		try {
 			await rm(tempDir, { recursive: true, force: true });
 		} catch {}
@@ -212,6 +215,7 @@ describe('Additional Decision Drift Edge Cases', () => {
 	});
 
 	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(tempDir);
 		try {
 			await rm(tempDir, { recursive: true, force: true });
 		} catch {}

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { rmSync } from 'node:fs';
+import { drainKnowledgeInjectionWrites } from '../../../src/hooks/knowledge-injector';
 import { swarmState } from '../../../src/state';
 import {
 	bootSwarmPluginHost,
@@ -59,6 +60,7 @@ const createdDirs: string[] = [];
 
 afterEach(async () => {
 	for (const dir of createdDirs.splice(0)) {
+		await drainKnowledgeInjectionWrites(dir);
 		// Bounded retry: a freshly-booted plugin can hold open handles in the
 		// project dir on Windows (EBUSY). Hygiene never fails the test, but a
 		// dir that stays unreclaimed after the retries is reported, not

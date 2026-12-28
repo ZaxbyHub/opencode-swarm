@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { failScheduledBundledSkillsSync } from '../../src/config/bundled-skills';
 import { closeAllProjectDbs } from '../../src/db/project-db.js';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import OpenCodeSwarm, {
 	overrideIndexInternalsForTest,
 	schedulePostResolutionTasksForTest,
@@ -56,6 +57,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+	if (directory) await drainKnowledgeInjectionWrites(directory);
 	contractInternals.emitLine = REAL_EMIT;
 	contractInternals.isDebugEnabled = REAL_IS_DEBUG;
 	restoreEnv?.();

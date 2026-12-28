@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { PluginConfig } from '../../src/config';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import {
 	isGuidanceCarrier,
 	messageTextOf,
@@ -47,8 +48,9 @@ describe('SECURITY: Additional Handoff Attack Vectors', () => {
 		swarmState.activeAgent.set('test-session', 'architect');
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
 		if (testDir && fs.existsSync(testDir)) {
+			await drainKnowledgeInjectionWrites(testDir);
 			try {
 				safeRmRecursive(testDir);
 			} catch {

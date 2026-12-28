@@ -46,6 +46,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { drainKnowledgeInjectionWrites } from '../../../../src/hooks/knowledge-injector';
 import { registerV2ContextHook } from '../../../../src/host/v2/guidance';
 import type { V2Registration } from '../../../../src/host/v2/types';
 import { resolveMemoryConfig } from '../../../../src/memory/config';
@@ -323,6 +324,7 @@ describe('v2 guidance parity (issue #2910 residual scope item 2)', () => {
 			// above); the fence shape above is the single-destination guard.
 			expect(request.system.length).toBeGreaterThan(1);
 		} finally {
+			await drainKnowledgeInjectionWrites(directory);
 			resetSwarmState();
 			try {
 				safeRmRecursive(directory);

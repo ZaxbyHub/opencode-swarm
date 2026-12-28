@@ -26,6 +26,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { drainKnowledgeInjectionWrites } from '../../../src/hooks/knowledge-injector';
 import OpenCodeSwarmPlugin from '../../../src/index';
 import {
 	ensureAgentSession,
@@ -161,7 +162,8 @@ describe('host-rendered trace-turn guidance controls (issue #2526 AC4)', () => {
 		directory = createKnowledgeProject();
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(directory);
 		resetSwarmState();
 		try {
 			safeRmRecursive(directory);

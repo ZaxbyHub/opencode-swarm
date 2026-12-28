@@ -47,6 +47,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { drainKnowledgeInjectionWrites } from '../../../src/hooks/knowledge-injector';
 import { resolveMemoryConfig } from '../../../src/memory/config';
 import {
 	createConfiguredMemoryProvider,
@@ -271,6 +272,7 @@ export async function deriveCapturedRequest(): Promise<CapturedRequest> {
 			})),
 		};
 	} finally {
+		await drainKnowledgeInjectionWrites(directory);
 		resetSwarmState();
 		try {
 			safeRmRecursive(directory);

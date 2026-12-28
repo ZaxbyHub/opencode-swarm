@@ -16,7 +16,10 @@ import {
 } from '../../src/hooks/delegate-ack-collector.js';
 import { injectDelegateDirectivesBefore } from '../../src/hooks/delegate-directive-injection.js';
 import { readKnowledgeEvents } from '../../src/hooks/knowledge-events.js';
-import { DELEGATE_DIRECTIVE_BLOCK_TAG } from '../../src/hooks/knowledge-injector.js';
+import {
+	DELEGATE_DIRECTIVE_BLOCK_TAG,
+	drainKnowledgeInjectionWrites,
+} from '../../src/hooks/knowledge-injector.js';
 import type { KnowledgeConfig } from '../../src/hooks/knowledge-types.js';
 import { TASK_ID_RESOLUTION_LIMITS } from '../../src/hooks/task-id-resolver.js';
 import { canonicalMkdtemp } from '../helpers/tmpdir.js';
@@ -143,7 +146,9 @@ describe('Change 1 end-to-end: inject → ack → events', () => {
 		);
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		// The hook does not await its bookkeeping writes; they use this folder.
+		await drainKnowledgeInjectionWrites(dir);
 		fs.rmSync(dir, { recursive: true, force: true });
 	});
 

@@ -26,6 +26,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { drainKnowledgeInjectionWrites } from '../../../src/hooks/knowledge-injector';
 import {
 	ensureAgentSession,
 	resetSwarmState,
@@ -127,7 +128,8 @@ describe('host-rendered guidance on prefixed + child role surfaces (issue #2526 
 		directory = createKnowledgeProject();
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(directory);
 		resetSwarmState();
 		try {
 			safeRmRecursive(directory);

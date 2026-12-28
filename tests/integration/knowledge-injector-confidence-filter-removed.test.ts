@@ -15,6 +15,7 @@ import { _internals as healthInternals } from '../../src/health/learning-health.
 import {
 	_internals,
 	createKnowledgeInjectorHook,
+	drainKnowledgeInjectionWrites,
 } from '../../src/hooks/knowledge-injector.js';
 import type {
 	KnowledgeConfig,
@@ -156,6 +157,8 @@ describe('confidence filter removed (Task 6.1)', () => {
 	});
 
 	afterEach(async () => {
+		// The hook does not await its bookkeeping writes; they use this folder.
+		await drainKnowledgeInjectionWrites(dir);
 		await Promise.allSettled(pendingWrites.splice(0));
 		Object.assign(_internals, realWrites);
 		healthInternals.writeArtifact = realWriteArtifact;

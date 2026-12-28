@@ -25,6 +25,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { drainKnowledgeInjectionWrites } from '../../../src/hooks/knowledge-injector';
 import { resolveMemoryConfig } from '../../../src/memory/config';
 import {
 	createConfiguredMemoryProvider,
@@ -170,7 +171,8 @@ describe('host-rendered guidance (issue #2526 exit gate)', () => {
 		directory = createKnowledgeProject();
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(directory);
 		resetSwarmState();
 		try {
 			safeRmRecursive(directory);
