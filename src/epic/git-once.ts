@@ -16,6 +16,7 @@
  */
 
 import { _internals as gitBranchInternals } from '../git/branch.js';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
 
 /** Bounds for one spawn (same values as `gitExec`). */
 const GIT_ONCE_TIMEOUT_MS = 30_000;
@@ -37,7 +38,7 @@ function spawnOnce(
 			maxBuffer: GIT_ONCE_MAX_BUFFER_BYTES,
 			stdio: ['ignore', 'pipe', 'pipe'],
 			env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-			envOverrides: env,
+			envOverrides: { ...env, ...agentChildEnvOverrides() },
 		},
 	);
 }

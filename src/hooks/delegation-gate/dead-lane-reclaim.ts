@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import { closeProjectDb } from '../../db/project-db';
+import { agentChildEnvOverrides } from '../../utils/agent-shell-marker.js';
 import { atomicWriteSwarmFileSync } from '../../utils/atomic-write';
 import {
 	type BunCompatSpawnOptions,
@@ -208,6 +209,7 @@ async function isLaneDirty(lanePath: string): Promise<boolean> {
 			stderr: 'pipe',
 			timeout: LANE_DIRTY_CHECK_TIMEOUT_MS,
 			killProcessTree: true,
+			envOverrides: agentChildEnvOverrides(),
 		};
 		proc = _internals.bunSpawn(
 			[

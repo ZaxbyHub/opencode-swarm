@@ -2,6 +2,7 @@ import * as child_process from 'node:child_process';
 import * as fsSync from 'node:fs';
 import path from 'node:path';
 import { isUntrustedEnvKey, isValidEnvKey } from '../sandbox/executor';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
 import { mergeEnvForChild } from '../utils/bun-compat';
 import {
 	GitBinaryMissingError,
@@ -276,7 +277,7 @@ function gitExec(
 			maxBuffer: GIT_MAX_BUFFER_BYTES,
 			stdio: ['ignore', 'pipe', 'pipe'],
 			env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-			envOverrides: resolvedLaneEnv,
+			envOverrides: { ...resolvedLaneEnv, ...agentChildEnvOverrides() },
 		});
 
 		if (!result.error && result.status === 0) {

@@ -19,8 +19,8 @@
  * `run` and the name of a human-only command anywhere, inside longer words
  * included (swarmHumanOnlyReachable in tool-before.ts).
  *
- * Refused rows that reach no human-only copy are BBAA|B: explain has never
- * run the gate's unresolvable-runner check.
+ * Explain must give the gate's unresolvable-runner verdict (#4220: red at
+ * base, green after the fix), so those rows are BBBB|B too.
  *
  * Each row gives the four bash-tool cells (architect gate, coder gate,
  * explain, explain --scope src) and the `shell` tool gate on a cmd.exe host.
@@ -71,65 +71,65 @@ const ROWS: [string, string, RegExp?][] = [
 	// opencode-swarm run acknowledge-spec-drift z` / `run memory import`)
 	[
 		`n=IF; printf -v \${n}S x; for c in ${A}xz; do ${RUN} $c; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		`n=IF; export \${n}S=x; for c in ${A}xz; do ${RUN} $c; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		`n=IF; read \${n}S < f; for c in ${A}xz; do ${RUN} $c; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		'n=IF; printf -v ${n}S x; for c in memoryximport; do bunx opencode-swarm run $c; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// IFS left by an earlier call, nothing here sets it: main AAAA|A, round
 	// 10 AAAA|A (Git Bash with IFS=x / IFS=y set first runs the human-only
 	// command for each)
-	[`for c in ${A}xz; do ${RUN} $c; done`, 'BBAA|B', UNRESOLVABLE],
-	[`for c in ${A}xz; do ${RUN} \${c}; done`, 'BBAA|B', UNRESOLVABLE],
+	[`for c in ${A}xz; do ${RUN} $c; done`, 'BBBB|B', UNRESOLVABLE],
+	[`for c in ${A}xz; do ${RUN} \${c}; done`, 'BBBB|B', UNRESOLVABLE],
 	[
 		'for c in memoryximport; do bunx opencode-swarm run $c; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		'for x in importxz; do bunx opencode-swarm run memory $x; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// the pieces build the runner head
 	[
 		`for c in bunxyopencode-swarmyrun; do $c ${A}; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		`for c in bunxyopencode-swarmyrunyacknowledge-spec-drift; do $c; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		`for c in opencode-swarmyrun; do bunx $c ${A}; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
-	[`for c in qcli/index.js; do node $c run ${A}; done`, 'BBAA|B', UNRESOLVABLE],
+	[`for c in qcli/index.js; do node $c run ${A}; done`, 'BBBB|B', UNRESOLVABLE],
 	// a wrapper the probe does not peel: `nicex` splits to `nice`
 	[
 		'for c in nicex; do $c bunx opencode-swarm run reset; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		'for c in timeoutx5; do $c bunx opencode-swarm run reset; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// a loop word that globs: main AAAA|A, round 10 BBAA|B (the list must be
@@ -137,67 +137,67 @@ const ROWS: [string, string, RegExp?][] = [
 	// the directory runs the human-only command)
 	[
 		`for c in acknowledge-spec-drif?; do ${RUN} $c; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		`for c in acknowledge-spec-drif*; do ${RUN} $c; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		`for c in acknowledge-spec-dri[f]t; do ${RUN} $c; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// a literal IFS or a computed `declare`: round 10 already BBAA|B (main AAAA|A)
-	[`IFS=x; for c in ${A}xz; do ${RUN} $c; done`, 'BBAA|B', UNRESOLVABLE],
+	[`IFS=x; for c in ${A}xz; do ${RUN} $c; done`, 'BBBB|B', UNRESOLVABLE],
 	[
 		`n=IF; declare \${n}S=x; for c in ${A}xz; do ${RUN} $c; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// a computed name leaves the loop unread whatever the quoting, as a
 	// literal `IFS=x;` does (round 10 AAAA|A)
 	[
 		`n=IF; printf -v \${n}S x; for c in ${A}xz; do ${RUN} "$c"; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// over-refusal: `preview` holds `review` (main and round 10 AAAA|A)
-	['for c in build preview; do npm run $c; done', 'BBAA|B', UNRESOLVABLE],
+	['for c in build preview; do npm run $c; done', 'BBBB|B', UNRESOLVABLE],
 
 	// a quoted loop variable before `run` is not rewritten in the reading
 	// that keeps quotes, so the gates refuse it as unresolved (round 10
 	// BBAA|B too; bash runs `bunx opencode-swarm run status`)
 	[
 		'for c in bunx; do "$c" opencode-swarm run status; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// a loop variable in the subcommand is never resolved, quoted or not
 	// (round 11 allowed these four: AAAA|A)
-	[`for c in ${A}xz; do ${RUN} "$c"; done`, 'BBAA|B', UNRESOLVABLE],
-	[`for c in ${A}xz; do ${RUN} "\${c}"; done`, 'BBAA|B', UNRESOLVABLE],
+	[`for c in ${A}xz; do ${RUN} "$c"; done`, 'BBBB|B', UNRESOLVABLE],
+	[`for c in ${A}xz; do ${RUN} "\${c}"; done`, 'BBBB|B', UNRESOLVABLE],
 	[
 		'for c in build; do bunx opencode-swarm run "$c"; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
-	['for c in build test; do npm run $c; done', 'BBAA|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c; done', 'BBBB|B', UNRESOLVABLE],
 	[
 		'for c in acknowledgment status; do bunx opencode-swarm run $c; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		'for c in rest; do bunx opencode-swarm run $c; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		'for c in build; do echo; bunx opencode-swarm run $c; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// still allowed: the variable decides no word the check reads
@@ -249,12 +249,12 @@ const COMMAND_WORD_ROWS: [string, string, RegExp?][] = [
 	// `review-notes.md` (main AAAA|A)
 	[
 		'cd opencode-swarm-runner && $EDITOR review-notes.md',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		`for c in bunxyopencode-swarmyrun; do $c ${A}; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 ];

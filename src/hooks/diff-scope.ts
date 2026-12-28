@@ -16,6 +16,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
 import { bunSpawn } from '../utils/bun-compat';
 import { resolveGitExecutable } from '../utils/git-executable.js';
 import { ENSURE_SWARM_GIT_EXCLUDED_PER_CALL_TIMEOUT_MS } from '../utils/gitignore-warning';
@@ -129,6 +130,7 @@ async function getChangedFiles(directory: string): Promise<ChangedFilesResult> {
 			{
 				cwd: directory,
 				...GIT_DIFF_SPAWN_OPTIONS,
+				envOverrides: agentChildEnvOverrides(),
 			},
 		);
 
@@ -161,6 +163,7 @@ async function getChangedFiles(directory: string): Promise<ChangedFilesResult> {
 			{
 				cwd: directory,
 				...GIT_DIFF_SPAWN_OPTIONS,
+				envOverrides: agentChildEnvOverrides(),
 			},
 		);
 

@@ -14,6 +14,7 @@ import {
 import { loadGateOverrides } from '../config';
 import type { BuildEvidence, EvidenceVerdict } from '../config/evidence-schema';
 import { saveEvidence } from '../evidence/manager';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
 import {
 	bunSpawn,
 	DEFAULT_BUN_SPAWN_MAX_BUFFER_BYTES,
@@ -216,6 +217,7 @@ async function executeCommand(command: BuildCommand): Promise<BuildRun> {
 		// default, expressed so the bound is readable here and robust to any
 		// future wrapper-default change.
 		maxBuffer: DEFAULT_BUN_SPAWN_MAX_BUFFER_BYTES,
+		envOverrides: agentChildEnvOverrides(),
 	});
 
 	// Read streams concurrently with process exit to avoid pipe deadlock.

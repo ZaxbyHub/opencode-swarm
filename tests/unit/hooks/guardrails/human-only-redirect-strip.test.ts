@@ -140,24 +140,24 @@ const RUN = 'bunx opencode-swarm run';
 /** [command, cells, reason]; main cells in comments. */
 const REFUSED_ROWS: [string, string, RegExp][] = [
 	// main AAAA|A for each row below unless noted
-	[`${RUN} 2>&1 ${A}`, 'BBAA|B', HUMAN_ONLY],
-	[`${RUN} >/dev/null ${A}`, 'BBAA|B', HUMAN_ONLY],
+	[`${RUN} 2>&1 ${A}`, 'BBBB|B', HUMAN_ONLY],
+	[`${RUN} >/dev/null ${A}`, 'BBBB|B', HUMAN_ONLY],
 	[
 		`sh -c "SWARM_ALLOW_HUMAN_ONLY_CLI=1 ${RUN} 2>&1 ${A}"`,
-		'BBAA|B',
+		'BBBB|B',
 		HUMAN_ONLY,
 	],
-	[`for c in x; do ${RUN} 2>&1 ${A}; done`, 'BBAA|B', HUMAN_ONLY],
+	[`for c in x; do ${RUN} 2>&1 ${A}; done`, 'BBBB|B', HUMAN_ONLY],
 	// a redirection between the runner and the CLI, and before `run`
-	[`bunx 2>&1 opencode-swarm run ${A}`, 'BBAA|B', HUMAN_ONLY],
-	[`bunx opencode-swarm 2>&1 run ${A}`, 'BBAA|B', HUMAN_ONLY],
+	[`bunx 2>&1 opencode-swarm run ${A}`, 'BBBB|B', HUMAN_ONLY],
+	[`bunx opencode-swarm 2>&1 run ${A}`, 'BBBB|B', HUMAN_ONLY],
 	// the operators, spaced and glued
-	[`${RUN} 2> /dev/null ${A}`, 'BBAA|B', HUMAN_ONLY],
-	[`${RUN} &>/dev/null ${A}`, 'BBAA|B', HUMAN_ONLY],
-	[`${RUN} >&2 ${A}`, 'BBAA|B', HUMAN_ONLY],
-	[`${RUN} 0<&- ${A}`, 'BBAA|B', HUMAN_ONLY],
-	[`${RUN} 0<&3 ${A}`, 'BBAA|B', HUMAN_ONLY],
-	[`${RUN} <in.txt ${A}`, 'BBAA|B', HUMAN_ONLY],
+	[`${RUN} 2> /dev/null ${A}`, 'BBBB|B', HUMAN_ONLY],
+	[`${RUN} &>/dev/null ${A}`, 'BBBB|B', HUMAN_ONLY],
+	[`${RUN} >&2 ${A}`, 'BBBB|B', HUMAN_ONLY],
+	[`${RUN} 0<&- ${A}`, 'BBBB|B', HUMAN_ONLY],
+	[`${RUN} 0<&3 ${A}`, 'BBBB|B', HUMAN_ONLY],
+	[`${RUN} <in.txt ${A}`, 'BBBB|B', HUMAN_ONLY],
 	// main ABBB|A (the coder and explain cells refused the write to `log`)
 	[`${RUN} &>>log ${A}`, 'BBBB|B', HUMAN_ONLY],
 	[`${RUN} 2>>err.log ${A}`, 'BBBB|B', HUMAN_ONLY],
@@ -165,43 +165,41 @@ const REFUSED_ROWS: [string, string, RegExp][] = [
 	// main BBBB|B (explain read the here-string already)
 	[`${RUN} <<<x ${A}`, 'BBBB|B', HUMAN_ONLY],
 	// main AABA|A
-	[`${RUN} <<EOF ${A}\nEOF`, 'BBBA|B', HUMAN_ONLY],
+	[`${RUN} <<EOF ${A}\nEOF`, 'BBBB|B', HUMAN_ONLY],
 	// two-word human-only commands and the other CLI spellings
-	[`${RUN} memory 2>&1 import`, 'BBAA|B', HUMAN_ONLY],
+	[`${RUN} memory 2>&1 import`, 'BBBB|B', HUMAN_ONLY],
 	[
 		'npx opencode-swarm run 2>&1 knowledge hive-quarantine',
-		'BBAA|B',
+		'BBBB|B',
 		HUMAN_ONLY,
 	],
-	[`node dist/cli/index.js run 2>&1 ${A}`, 'BBAA|B', HUMAN_ONLY],
-	[`opencode-swarm run 2>&1 ${A}`, 'BBAA|B', HUMAN_ONLY],
+	[`node dist/cli/index.js run 2>&1 ${A}`, 'BBBB|B', HUMAN_ONLY],
+	[`opencode-swarm run 2>&1 ${A}`, 'BBBB|B', HUMAN_ONLY],
 	// a variable subcommand behind a redirection
-	[`${RUN} 2>&1 $x`, 'BBAA|B', UNRESOLVABLE],
+	[`${RUN} 2>&1 $x`, 'BBBB|B', UNRESOLVABLE],
 	// a named handle and a process-substitution target (main AAAA|A)
-	[`${RUN} {fd}>/dev/null ${A}`, 'BBAA|B', HUMAN_ONLY],
-	[`${RUN} {fd}<&- ${A}`, 'BBAA|B', HUMAN_ONLY],
-	[`${RUN} > >(cat) ${A}`, 'BBAA|B', HUMAN_ONLY],
+	[`${RUN} {fd}>/dev/null ${A}`, 'BBBB|B', HUMAN_ONLY],
+	[`${RUN} {fd}<&- ${A}`, 'BBBB|B', HUMAN_ONLY],
+	[`${RUN} > >(cat) ${A}`, 'BBBB|B', HUMAN_ONLY],
 	// a process substitution whose body holds `;`, `|`, `&&`, a line end or
 	// another substitution: the segment split cut inside it before the strip
 	// ran (main AAAA|A; 0f040658d AAAA|B)
-	[`${RUN} < <(true;true) ${A}`, 'BBAA|B', HUMAN_ONLY],
-	[`${RUN} > >(true;true) ${A}`, 'BBAA|B', HUMAN_ONLY],
-	[`${RUN} 2> >(true;true) ${A}`, 'BBAA|B', HUMAN_ONLY],
-	[`${RUN} > >(cat | cat) ${A}`, 'BBAA|B', HUMAN_ONLY],
-	[`${RUN} > >(cat\ncat) ${A}`, 'BBAA|B', HUMAN_ONLY],
-	[`${RUN} > >(true && true) ${A}`, 'BBAA|B', HUMAN_ONLY],
-	[`${RUN} < <(cat <(true;true)) ${A}`, 'BBAA|B', HUMAN_ONLY],
-	[`for c in x; do ${RUN} < <(true;true) ${A}; done`, 'BBAA|B', HUMAN_ONLY],
-	[`sh -c "${RUN} < <(true;true) ${A}"`, 'BBAA|B', HUMAN_ONLY],
-	[`bash -c '${RUN} > >(true;true) ${A}'`, 'BBAA|B', HUMAN_ONLY],
+	[`${RUN} < <(true;true) ${A}`, 'BBBB|B', HUMAN_ONLY],
+	[`${RUN} > >(true;true) ${A}`, 'BBBB|B', HUMAN_ONLY],
+	[`${RUN} 2> >(true;true) ${A}`, 'BBBB|B', HUMAN_ONLY],
+	[`${RUN} > >(cat | cat) ${A}`, 'BBBB|B', HUMAN_ONLY],
+	[`${RUN} > >(cat\ncat) ${A}`, 'BBBB|B', HUMAN_ONLY],
+	[`${RUN} > >(true && true) ${A}`, 'BBBB|B', HUMAN_ONLY],
+	[`${RUN} < <(cat <(true;true)) ${A}`, 'BBBB|B', HUMAN_ONLY],
+	[`for c in x; do ${RUN} < <(true;true) ${A}; done`, 'BBBB|B', HUMAN_ONLY],
+	[`sh -c "${RUN} < <(true;true) ${A}"`, 'BBBB|B', HUMAN_ONLY],
+	[`bash -c '${RUN} > >(true;true) ${A}'`, 'BBBB|B', HUMAN_ONLY],
 	// main AABB|B (the cmd.exe host cell refuses first, on the unread
 	// `if` head, so the reason is not pinned). Both live gates refuse on
-	// every platform; explain reads the `if` head as cmd.exe text only on
-	// a win32 host (refused there), so its cells are AA elsewhere, the
-	// same split as the other compound rows above.
+	// every platform; explain must give the same verdict (#4220).
 	[
 		`if true; then ${RUN} > >(true;true) ${A}; fi`,
-		process.platform === 'win32' ? 'BBBB|B' : 'BBAA|B',
+		'BBBB|B',
 		/human-only swarm command|8 places/,
 	],
 	// a human-only call inside the body (main BBBB|B)

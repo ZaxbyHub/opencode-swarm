@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import type { ToolContext, tool } from '@opencode-ai/plugin';
 import { z } from 'zod';
 import { estimateCyclomaticComplexity } from '../quality/metrics';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker';
 import { bunSpawn } from '../utils/bun-compat';
 import { resolveGitExecutable } from '../utils/git-executable.js';
 import { createSwarmTool } from './create-tool';
@@ -194,6 +195,7 @@ async function getGitChurn(
 			// git non-interactive and restores live-env semantics under Bun's
 			// process-start env snapshot.
 			env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+			envOverrides: agentChildEnvOverrides(),
 		},
 	);
 

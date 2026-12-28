@@ -29,6 +29,7 @@ import {
 import { resolvePrWorkflowControllerSession } from '../hooks/pr-workflow-session-resolver';
 import { validateSwarmPath } from '../hooks/utils';
 import { deriveVerdictAttemptCounts } from '../pr-review/verdict-settlement.js';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
 import { bunSpawn } from '../utils/bun-compat';
 import { resolveGitExecutableAsync } from '../utils/git-executable.js';
 import { createSwarmTool } from './create-tool';
@@ -370,6 +371,7 @@ async function runGitCapture(
 		stdout: 'pipe',
 		stderr: 'ignore',
 		timeout: GIT_TIMEOUT_MS,
+		envOverrides: agentChildEnvOverrides(),
 	});
 	try {
 		const [exitCode, stdout] = await Promise.all([
