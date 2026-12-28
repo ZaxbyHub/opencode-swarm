@@ -157,6 +157,8 @@ interface RebindCase {
 	change?: (dir: string) => void;
 	/** Whether a plain `git diff --quiet HEAD` misses the change on this Git. */
 	plainMisses?: boolean;
+	/** Text that the non-quiet patch must not show while the change is hidden. */
+	patchHides?: string;
 }
 
 /** Git 2.46 and later trust the exit code of an external diff driver. */
@@ -172,7 +174,10 @@ function quietDiffUsesTextconv(): boolean {
 	const { dir } = repo();
 	textconv(dir);
 	editRoot(dir);
-	return run(['git', 'diff', '--quiet', 'HEAD', '--'], dir).code === 0;
+	const { code } = run(['git', 'diff', '--quiet', 'HEAD', '--'], dir);
+	if (code !== 0 && code !== 1)
+		throw new Error(`git diff --quiet exited with ${code}`);
+	return code === 0;
 }
 
 const rebindCases: RebindCase[] = [
@@ -181,6 +186,7 @@ const rebindCases: RebindCase[] = [
 		name: 'a textconv driver',
 		hide: textconv,
 		plainMisses: quietDiffUsesTextconv(),
+		patchHides: 'uncommitted',
 	},
 	{
 		name: 'a trusted external diff driver',
@@ -228,12 +234,18 @@ const rebindCases: RebindCase[] = [
 describe('rebind-identities.sh refuses a change that Git could hide', () => {
 	for (const item of rebindCases) {
 		const { name, hide, change = editRoot, plainMisses = true } = item;
+		const { patchHides } = item;
 
 		test(`refuses a change behind ${name}`, () => {
 			const box = traced();
 			hide?.(box.dir);
 			const before = fs.readFileSync(box.state, 'utf8');
 			change(box.dir);
+			if (patchHides)
+				expect(
+					git(box.dir, 'diff', 'HEAD', '--', 'root.txt'),
+					'fixture: the textconv driver is not active',
+				).not.toContain(patchHides);
 			if (plainMisses && hide)
 				expect(
 					run(['git', 'diff', '--quiet', 'HEAD', '--'], box.dir).code,
