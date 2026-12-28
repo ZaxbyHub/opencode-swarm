@@ -22,6 +22,7 @@ const {
 	baseOps,
 	cleanupTempDirs,
 	makeTempDir,
+	pinCollectionClock,
 	recordPending,
 	restoreInternals,
 	// Real clock deliberately (see the wait:true scenarios below): these tests
@@ -342,6 +343,9 @@ describe('revision snapshot failure leaves lanes pending with a diagnostic (#238
 			error: undefined,
 		}));
 		_internals.getSessionOps = () => ({ ...baseOps(), status, messages });
+		// One wait:false pass needs no clock progression. On the real clock a stall
+		// longer than timeout_ms also starves the healthy lane.
+		pinCollectionClock();
 
 		const result = await executeCollectLaneResults(
 			{ batch_id: batchId, wait: false, timeout_ms: 50, include_pending: true },
