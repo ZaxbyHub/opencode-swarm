@@ -4,6 +4,10 @@
  * With GIT_DIR (or a sibling variable) inherited, for example from a git hook,
  * every fixture `git init` / `commit` / `checkout` exits 0 but acts on the
  * repository the variable names. Delete the keys; an empty value is not unset.
+ *
+ * Stripping GIT_CONFIG_COUNT also drops `.env.test`. A fixture that commits and
+ * is deleted by a delete that throws must set maintenance.auto=false in its repo
+ * config; a local bare push target needs receive.autogc=false.
  */
 
 /**
