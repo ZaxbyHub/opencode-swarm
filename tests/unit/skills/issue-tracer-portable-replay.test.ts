@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bashCommand } from '../../helpers/bash';
+import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
@@ -50,7 +51,7 @@ function fixture(layout: Layout) {
 		const result = spawnSync(file, args, {
 			cwd: root,
 			env: {
-				...process.env,
+				...envWithoutGitRedirects(),
 				HOME: home,
 				GIT_AUTHOR_DATE: '2000-01-01T00:00:00Z',
 				GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z',
@@ -152,6 +153,7 @@ function fixture(layout: Layout) {
 	git('init', '-q', '-b', 'main');
 	git('config', 'user.name', 'Issue tracer fixture');
 	git('config', 'user.email', 'trace@example.invalid');
+	git('config', 'maintenance.auto', 'false');
 	git('config', 'core.autocrlf', 'false');
 	write('.gitignore', '.agents/issue-traces/\n');
 	write('feature.txt', 'base\n');

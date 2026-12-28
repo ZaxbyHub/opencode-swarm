@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bashCommand } from '../../helpers/bash';
+import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
@@ -19,6 +20,7 @@ function git(cwd: string, ...args: string[]): string {
 	const result = Bun.spawnSync({
 		cmd: ['git', ...args],
 		cwd,
+		env: envWithoutGitRedirects(),
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
@@ -33,6 +35,7 @@ test('merged trace binds the reviewed patch to the squash parent and detects div
 	roots.push(root);
 	git(root, 'init', '-q', '-b', 'main');
 	git(root, 'config', 'user.email', 'trace@example.invalid');
+	git(root, 'config', 'maintenance.auto', 'false');
 	git(root, 'config', 'user.name', 'Trace fixture');
 
 	function commit(file: string, contents: string, title: string) {
@@ -143,6 +146,7 @@ test('merged trace binds the reviewed patch to the squash parent and detects div
 				slug,
 			],
 			cwd: root,
+			env: envWithoutGitRedirects(),
 			stdin: 'ignore',
 			stdout: 'pipe',
 			stderr: 'pipe',

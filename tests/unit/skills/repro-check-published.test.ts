@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bashCommand } from '../../helpers/bash';
+import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
@@ -19,6 +20,7 @@ function git(cwd: string, ...args: string[]): string {
 	const result = Bun.spawnSync({
 		cmd: ['git', ...args],
 		cwd,
+		env: envWithoutGitRedirects(),
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
@@ -40,6 +42,7 @@ test('compares the fetched receipt bytes and reports a divergent digest', () => 
 		'https://github.com/Example/Project.git',
 	);
 	git(root, 'config', 'user.email', 'trace@example.invalid');
+	git(root, 'config', 'maintenance.auto', 'false');
 	git(root, 'config', 'user.name', 'Trace fixture');
 	fs.writeFileSync(
 		path.join(root, 'check.sh'),
@@ -79,6 +82,7 @@ test('compares the fetched receipt bytes and reports a divergent digest', () => 
 		const result = Bun.spawnSync({
 			cmd: bashCommand(launcher, script, ...args),
 			cwd: root,
+			env: envWithoutGitRedirects(),
 			stdin: 'ignore',
 			stdout: 'pipe',
 			stderr: 'pipe',

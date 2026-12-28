@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bashCommand } from '../../helpers/bash';
+import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
@@ -32,6 +33,7 @@ function fixture() {
 		const result = Bun.spawnSync({
 			cmd: ['git', ...args],
 			cwd: root,
+			env: envWithoutGitRedirects(),
 			stdin: 'ignore',
 			stdout: 'pipe',
 			stderr: 'pipe',
@@ -45,6 +47,7 @@ function fixture() {
 		const result = Bun.spawnSync({
 			cmd: bashCommand(path.resolve(root, script), ...args),
 			cwd: root,
+			env: envWithoutGitRedirects(),
 			stdin: 'ignore',
 			stdout: 'pipe',
 			stderr: 'pipe',
@@ -59,6 +62,7 @@ function fixture() {
 	git('init', '-q', '-b', 'main');
 	git('config', 'user.name', 'Trace fixture');
 	git('config', 'user.email', 'trace@example.invalid');
+	git('config', 'maintenance.auto', 'false');
 	git('config', 'core.autocrlf', 'false');
 	write('.gitignore', '.agents/issue-traces/\n');
 	write('feature.txt', 'base\n');

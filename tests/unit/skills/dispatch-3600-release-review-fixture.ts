@@ -27,6 +27,7 @@ import {
 import { createSwarmCommandTool } from '../../../src/tools/swarm-command';
 import { executeWritePrReviewArtifact } from '../../../src/tools/write-pr-review-artifact';
 import { bashCommand } from '../../helpers/bash';
+import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 import {
 	artifactRecord,
 	establishPrReviewPrerequisites,
@@ -72,6 +73,7 @@ export async function runReleaseAdmission(
 		const result = Bun.spawnSync({
 			cmd,
 			cwd: root,
+			env: envWithoutGitRedirects(),
 			stdin: 'ignore',
 			stdout: 'pipe',
 			stderr: 'pipe',
@@ -91,6 +93,7 @@ export async function runReleaseAdmission(
 	git('init', '-q', '-b', 'main');
 	git('config', 'user.name', 'Trace fixture');
 	git('config', 'user.email', 'trace@example.invalid');
+	git('config', 'maintenance.auto', 'false');
 	git(
 		'remote',
 		'add',

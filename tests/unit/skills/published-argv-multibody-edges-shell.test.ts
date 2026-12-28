@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bashCommand } from '../../helpers/bash';
+import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
@@ -25,6 +26,7 @@ function run(cmd: string[], cwd: string, input?: string) {
 	return Bun.spawnSync({
 		cmd,
 		cwd,
+		env: envWithoutGitRedirects(),
 		input,
 		stdin: input === undefined ? 'ignore' : 'pipe',
 		stdout: 'pipe',
@@ -83,6 +85,7 @@ function createFixture(
 			['git', 'init', '-q'],
 			['git', 'config', 'user.name', 'Trace fixture'],
 			['git', 'config', 'user.email', 'trace@example.invalid'],
+			['git', 'config', 'maintenance.auto', 'false'],
 			['git', 'commit', '--allow-empty', '-qm', 'base'],
 			[
 				'git',
@@ -128,7 +131,7 @@ function createFixture(
 	return root;
 }
 
-function runPhase4(root: string, slug: string): string {
+function runPhase4(root: string, slug: string) {
 	const result = run(
 		[
 			bashCommand(VALIDATOR)[0],
@@ -143,7 +146,10 @@ function runPhase4(root: string, slug: string): string {
 		],
 		root,
 	);
-	return result.stdout.toString() + result.stderr.toString();
+	return {
+		output: result.stdout.toString() + result.stderr.toString(),
+		exitCode: result.exitCode,
+	};
 }
 
 test('invalid published-on URL fails the shell rule (PC-2)', () => {
@@ -154,7 +160,8 @@ test('invalid published-on URL fails the shell rule (PC-2)', () => {
 		bodies: { '3': body('AC1', 'bash a.sh').split('\n') },
 	});
 	try {
-		const output = runPhase4(root, slug);
+		const { output, exitCode } = runPhase4(root, slug);
+		expect(exitCode, output).toBe(1);
 		expect(output, output).toContain('FAIL published-argv');
 		expect(output, output).toContain(
 			'published-on issue repository differs from origin',
@@ -172,7 +179,8 @@ test('malformed published-on URL fails the shell rule (PC-2)', () => {
 		bodies: { '3': body('AC1', 'bash a.sh').split('\n') },
 	});
 	try {
-		const output = runPhase4(root, slug);
+		const { output, exitCode } = runPhase4(root, slug);
+		expect(exitCode, output).toBe(1);
 		expect(output, output).toContain('FAIL published-argv');
 		expect(output, output).toContain('invalid published-on URL');
 	} finally {
@@ -194,7 +202,8 @@ test('blank published-on entries are skipped alongside valid URLs (PC-2)', () =>
 		},
 	});
 	try {
-		const output = runPhase4(root, slug);
+		const { output, exitCode } = runPhase4(root, slug);
+		expect(exitCode, output).toBe(1);
 		expect(output, output).toContain('OK published-argv');
 	} finally {
 		safeRmRecursive(root);
@@ -209,7 +218,8 @@ test('empty-only published-on list fails the shell rule (PC-2)', () => {
 		bodies: { '3': body('AC1', 'bash a.sh').split('\n') },
 	});
 	try {
-		const output = runPhase4(root, slug);
+		const { output, exitCode } = runPhase4(root, slug);
+		expect(exitCode, output).toBe(1);
 		expect(output, output).toContain('FAIL published-argv');
 		expect(output, output).toContain('published-on lists no valid issue URLs');
 	} finally {
@@ -231,7 +241,8 @@ test('fetch failure for a bound issue fails the shell rule (PC-2)', () => {
 		},
 	});
 	try {
-		const output = runPhase4(root, slug);
+		const { output, exitCode } = runPhase4(root, slug);
+		expect(exitCode, output).toBe(1);
 		expect(output, output).toContain('FAIL published-argv');
 	} finally {
 		safeRmRecursive(root);
@@ -256,7 +267,8 @@ test('complete-looking body from a failing fetch aborts the rule (R1)', () => {
 		},
 	});
 	try {
-		const output = runPhase4(root, slug);
+		const { output, exitCode } = runPhase4(root, slug);
+		expect(exitCode, output).toBe(1);
 		expect(output, output).toContain('FAIL published-argv');
 		expect(output, output).toContain('fetch failed for issue 4');
 	} finally {
@@ -272,7 +284,8 @@ test('published-ac-map with a single bound issue fails closed (R2)', () => {
 		bodies: { '3': body('AC1', 'bash a.sh').split('\n') },
 	});
 	try {
-		const output = runPhase4(root, slug);
+		const { output, exitCode } = runPhase4(root, slug);
+		expect(exitCode, output).toBe(1);
 		expect(output, output).toContain('FAIL published-argv');
 		expect(output, output).toContain(
 			'published-ac-map requires at least two bound issues',

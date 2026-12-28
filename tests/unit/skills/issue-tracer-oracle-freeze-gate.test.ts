@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { gitOut, initFreezeRepo } from '../../helpers/freeze-gate-repo';
+import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
@@ -219,6 +220,7 @@ function runGenerator(
 				publishedHash,
 			],
 			cwd: root,
+			env: envWithoutGitRedirects(),
 			stdin: 'ignore',
 			stdout: 'pipe',
 			stderr: 'pipe',
@@ -414,29 +416,13 @@ const DEP_SRC = `import { value } from 'fakedep';\nexport const get = () => valu
 const DEP_BASE_TEST = `import { expect, test } from 'bun:test';\n\ntest('GT: base green', () => {\n\texpect(1).toBe(1); // vacuous-ok: fixture green placeholder (always-pass base test source)\n});\n`;
 const DEP_HEAD_TEST = `import { expect, test } from 'bun:test';\nimport { get } from '../../../src/lib';\n\ntest('GT: dep premise and target', () => {\n\texpect(get()).toBe(2);\n\texpect(get()).toBe(1);\n});\n`;
 
-function gitRun(cwd: string, args: string[]): string {
-	const r = Bun.spawnSync({
-		cmd: ['git', ...args],
-		cwd,
-		stdin: 'ignore',
-		stdout: 'pipe',
-		stderr: 'pipe',
-		timeout: 60_000,
-	});
-	if (r.exitCode !== 0) {
-		throw new Error(
-			`git ${args.join(' ')} exited ${r.exitCode}: ${r.stderr.toString()}`,
-		);
-	}
-	return r.stdout.toString().trim();
-}
-
 test('AC6: the freeze gate exercises the base-worktree path with a dependency-importing test (FC-1/FC-3)', () => {
 	const root = canonicalMkdtemp('oracle-freeze-gate-base-');
 	try {
-		gitRun(root, ['init', '-q']);
-		gitRun(root, ['config', 'user.email', 'gate@test']);
-		gitRun(root, ['config', 'user.name', 'gate']);
+		gitOut(root, ['init', '-q']);
+		gitOut(root, ['config', 'user.email', 'gate@test']);
+		gitOut(root, ['config', 'maintenance.auto', 'false']);
+		gitOut(root, ['config', 'user.name', 'gate']);
 		fs.mkdirSync(path.join(root, 'node_modules', 'fakedep'), {
 			recursive: true,
 		});
@@ -453,14 +439,14 @@ test('AC6: the freeze gate exercises the base-worktree path with a dependency-im
 		fs.mkdirSync(path.join(root, path.dirname(TEST_REL)), { recursive: true });
 		// Base revision: a GREEN test and the dependency-importing source.
 		fs.writeFileSync(path.join(root, TEST_REL), DEP_BASE_TEST);
-		gitRun(root, ['add', 'src/lib.ts', TEST_REL]);
-		gitRun(root, ['commit', '-q', '-m', 'base']);
-		const baseSha = gitRun(root, ['rev-parse', 'HEAD']);
+		gitOut(root, ['add', 'src/lib.ts', TEST_REL]);
+		gitOut(root, ['commit', '-q', '-m', 'base']);
+		const baseSha = gitOut(root, ['rev-parse', 'HEAD']);
 		// Head revision: the frozen blob is a RED-at-base test importing the source.
 		fs.writeFileSync(path.join(root, TEST_REL), DEP_HEAD_TEST);
-		gitRun(root, ['add', TEST_REL]);
-		gitRun(root, ['commit', '-q', '-m', 'head']);
-		const headBlob = gitRun(root, ['rev-parse', `HEAD:${TEST_REL}`]);
+		gitOut(root, ['add', TEST_REL]);
+		gitOut(root, ['commit', '-q', '-m', 'head']);
+		const headBlob = gitOut(root, ['rev-parse', `HEAD:${TEST_REL}`]);
 
 		const traceDir = path.join(root, '.agents', 'issue-traces', SLUG);
 		fs.mkdirSync(path.join(traceDir, 'repro'), { recursive: true });
@@ -483,6 +469,7 @@ test('AC6: the freeze gate exercises the base-worktree path with a dependency-im
 				'',
 			],
 			cwd: root,
+			env: envWithoutGitRedirects(),
 			stdin: 'ignore',
 			stdout: 'pipe',
 			stderr: 'pipe',

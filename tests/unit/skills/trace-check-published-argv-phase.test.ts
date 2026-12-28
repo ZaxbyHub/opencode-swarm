@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bashCommand } from '../../helpers/bash';
+import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
@@ -12,6 +13,7 @@ test('phase 4 reports the acceptance command that diverges from the live issue',
 			Bun.spawnSync({
 				cmd,
 				cwd: root,
+				env: envWithoutGitRedirects(),
 				stdin: 'ignore',
 				stdout: 'pipe',
 				stderr: 'pipe',
@@ -21,6 +23,7 @@ test('phase 4 reports the acceptance command that diverges from the live issue',
 			['git', 'init', '-q'],
 			['git', 'config', 'user.name', 'Trace fixture'],
 			['git', 'config', 'user.email', 'trace@example.invalid'],
+			['git', 'config', 'maintenance.auto', 'false'],
 			['git', 'commit', '--allow-empty', '-qm', 'base'],
 			[
 				'git',
@@ -117,6 +120,7 @@ test('phase 4 reports the acceptance command that diverges from the live issue',
 			'# issue-tracer checkpoint manifest v3 rows=1\n',
 		);
 		const checkpointPhase = phase('2.5');
+		expect(checkpointPhase.exitCode, checkpointPhase.stderr.toString()).toBe(1);
 		expect(checkpointPhase.stdout.toString()).toContain(
 			'OK checkpoint-manifest',
 		);
@@ -149,6 +153,7 @@ test('phase 4 reports the acceptance command that diverges from the live issue',
 		expect(verifyTampered.stderr.toString()).toContain('generated');
 		fs.unlinkSync(runner);
 		const missing = phase('4');
+		expect(missing.exitCode, missing.stderr.toString()).toBe(1);
 		expect(missing.stderr.toString()).toContain(
 			'AC1 published argv was green at both ends',
 		);

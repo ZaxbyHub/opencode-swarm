@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { gitOut, initFreezeRepo } from '../../helpers/freeze-gate-repo';
+import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp, canonicalTmpDir } from '../../helpers/tmpdir';
 
@@ -51,6 +52,7 @@ function gitRun(cwd: string, args: string[]): string {
 	const r = Bun.spawnSync({
 		cmd: ['git', ...args],
 		cwd,
+		env: envWithoutGitRedirects(),
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
@@ -133,6 +135,7 @@ function runGenerator(
 				publishedHash,
 			],
 			cwd: root,
+			env: envWithoutGitRedirects(),
 			stdin: 'ignore',
 			stdout: 'pipe',
 			stderr: 'pipe',
@@ -156,6 +159,7 @@ test('AC6: the freeze gate fails closed when the base probe cannot load its depe
 	try {
 		gitRun(root, ['init', '-q']);
 		gitRun(root, ['config', 'user.email', 'gate@test']);
+		gitRun(root, ['config', 'maintenance.auto', 'false']);
 		gitRun(root, ['config', 'user.name', 'gate']);
 		// No node_modules: the generator cannot link the dependency, so the probe
 		// fails on module resolution.
@@ -192,6 +196,7 @@ test('AC6: the freeze gate fails closed when the base probe cannot load its depe
 				'',
 			],
 			cwd: root,
+			env: envWithoutGitRedirects(),
 			stdin: 'ignore',
 			stdout: 'pipe',
 			stderr: 'pipe',
@@ -252,6 +257,7 @@ test('AC6: the base-worktree probe does not leak its worktree (FC-11)', () => {
 	try {
 		gitRun(root, ['init', '-q']);
 		gitRun(root, ['config', 'user.email', 'gate@test']);
+		gitRun(root, ['config', 'maintenance.auto', 'false']);
 		gitRun(root, ['config', 'user.name', 'gate']);
 		fs.mkdirSync(path.join(root, 'node_modules', 'fakedep'), {
 			recursive: true,
@@ -302,6 +308,7 @@ test('AC6: the base-worktree probe does not leak its worktree (FC-11)', () => {
 				'',
 			],
 			cwd: root,
+			env: envWithoutGitRedirects(),
 			stdin: 'ignore',
 			stdout: 'pipe',
 			stderr: 'pipe',
