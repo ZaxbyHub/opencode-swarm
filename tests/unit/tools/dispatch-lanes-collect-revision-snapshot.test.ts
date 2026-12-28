@@ -22,12 +22,14 @@ const {
 	baseOps,
 	cleanupTempDirs,
 	makeTempDir,
+	pinCollectionClock,
 	recordPending,
 	restoreInternals,
 	// Real clock deliberately (see the wait:true scenarios below): these tests
 	// exercise multi-poll deadline progression against the record's real
 	// updatedAt, so the fixture's deterministic collection clock (issue #2572)
-	// must stay off here.
+	// must stay off here. The hung-digest test alone pins it, for one
+	// wait:false pass.
 } = createCollectLaneTimeoutFixture({ deterministicClock: false });
 
 afterEach(async () => {
@@ -342,6 +344,9 @@ describe('revision snapshot failure leaves lanes pending with a diagnostic (#238
 			error: undefined,
 		}));
 		_internals.getSessionOps = () => ({ ...baseOps(), status, messages });
+		// One wait:false pass needs no clock progression. On the real clock a stall
+		// longer than timeout_ms also starves the healthy lane.
+		pinCollectionClock();
 
 		const result = await executeCollectLaneResults(
 			{ batch_id: batchId, wait: false, timeout_ms: 50, include_pending: true },
