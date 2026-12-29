@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
@@ -28,6 +29,7 @@ function run(cmd: string[], cwd: string, input?: string) {
 		cmd,
 		cwd,
 		input,
+		env: envWithoutGitRedirects(),
 		stdin: input === undefined ? 'ignore' : 'pipe',
 		stdout: 'pipe',
 		stderr: 'pipe',

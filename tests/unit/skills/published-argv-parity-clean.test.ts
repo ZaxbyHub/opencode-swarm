@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bashCommand } from '../../helpers/bash';
+import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
@@ -57,6 +58,7 @@ test('published argv parity — confirms each shared executable criterion once (
 				issue,
 			),
 			cwd: root,
+			env: envWithoutGitRedirects(),
 			stdin: 'ignore',
 			stdout: 'pipe',
 			stderr: 'pipe',

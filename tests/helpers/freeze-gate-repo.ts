@@ -1,8 +1,11 @@
+import { envWithoutGitRedirects } from './hermetic-git-env';
+
 /** Real throwaway git history for the freeze-gate fixtures. */
 export function gitOut(cwd: string, args: string[], stdin?: string): string {
 	const r = Bun.spawnSync({
 		cmd: ['git', ...args],
 		cwd,
+		env: envWithoutGitRedirects(),
 		stdin: stdin === undefined ? 'ignore' : Buffer.from(stdin),
 		stdout: 'pipe',
 		stderr: 'pipe',
@@ -19,6 +22,7 @@ export function gitOut(cwd: string, args: string[], stdin?: string): string {
 /** Two empty base commits: a freeze row needs a base the gate can check out. */
 export function initFreezeRepo(root: string): { base: string; base2: string } {
 	gitOut(root, ['init', '-q']);
+	gitOut(root, ['config', 'maintenance.auto', 'false']);
 	const commit = (message: string) => {
 		gitOut(root, [
 			'-c',

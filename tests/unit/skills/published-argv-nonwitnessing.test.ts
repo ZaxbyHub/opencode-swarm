@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bashCommand } from '../../helpers/bash';
+import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
@@ -13,6 +14,7 @@ function git(cwd: string, ...args: string[]): string {
 	const result = Bun.spawnSync({
 		cmd: ['git', ...args],
 		cwd,
+		env: envWithoutGitRedirects(),
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
@@ -26,6 +28,7 @@ function check(cwd: string, file: string): number {
 	const result = Bun.spawnSync({
 		cmd: bashCommand(file),
 		cwd,
+		env: envWithoutGitRedirects(),
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
@@ -43,6 +46,7 @@ test('published argv parity — identifies proven false-green but not an unchang
 		fs.mkdirSync(repo);
 		git(repo, 'init', '-q', '-b', 'main');
 		git(repo, 'config', 'user.email', 'trace@example.invalid');
+		git(repo, 'config', 'maintenance.auto', 'false');
 		git(repo, 'config', 'user.name', 'Trace');
 		fs.writeFileSync(path.join(repo, 'feature.txt'), 'broken\n');
 		fs.writeFileSync(path.join(repo, 'published-pass.sh'), 'exit 0\n');
@@ -120,6 +124,7 @@ test('published argv parity — identifies proven false-green but not an unchang
 					manifest,
 				),
 				cwd: repo,
+				env: envWithoutGitRedirects(),
 				stdin: 'ignore',
 				stdout: 'pipe',
 				stderr: 'pipe',

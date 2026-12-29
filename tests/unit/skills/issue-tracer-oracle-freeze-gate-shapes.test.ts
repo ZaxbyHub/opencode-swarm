@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { gitOut, initFreezeRepo } from '../../helpers/freeze-gate-repo';
+import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
@@ -75,6 +76,7 @@ function freeze(expectPattern: string, source: string, options: Options = {}) {
 				publishedHash,
 			],
 			cwd: root,
+			env: envWithoutGitRedirects(),
 			stdin: options.table ? Buffer.from(options.table) : 'ignore',
 			stdout: 'pipe',
 			stderr: 'pipe',
@@ -91,6 +93,12 @@ function freeze(expectPattern: string, source: string, options: Options = {}) {
 	}
 }
 
+/** The gate must refuse with status 1; the message alone does not prove that. */
+function expectRejected(result: ReturnType<typeof freeze>, message: string) {
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain(message);
+}
+
 const MULTI_LINE = `${HEADER}
 test('GT: shape', () => {
 	const observed = 'broken';
@@ -104,7 +112,7 @@ test('GT: shape', () => {
 
 test('a multi-line target does not hide a premise-satisfiable oracle', () => {
 	const rejected = freeze('\\(fail\\) GT', MULTI_LINE);
-	expect(rejected.stderr).toContain('satisfied by a premise failure');
+	expectRejected(rejected, 'satisfied by a premise failure');
 	const admitted = freeze('fixed-and-verified', MULTI_LINE);
 	expect(admitted.exitCode, admitted.stderr).toBe(0);
 }, 180_000);
@@ -119,7 +127,7 @@ test('GT: shape', () => {
 });
 `;
 	const rejected = freeze('\\(fail\\) GT', source);
-	expect(rejected.stderr).toContain('satisfied by a premise failure');
+	expectRejected(rejected, 'satisfied by a premise failure');
 }, 90_000);
 
 test("a later test's assertion is not mistaken for the target", () => {
@@ -141,7 +149,8 @@ test('GT: shape', () => {
 	throw new Error('broken');
 });
 `;
-	expect(freeze('broken', source).stderr).toContain(
+	expectRejected(
+		freeze('broken', source),
 		'cannot identify the target assertion',
 	);
 }, 90_000);
@@ -152,35 +161,32 @@ test('GT: shape', () => {
 	expect('fixed').toBe('fixed'); // vacuous-ok: fixture green placeholder
 });
 `;
-	expect(freeze('fixed', source).stderr).toContain(
-		'produced no failure to compare',
-	);
+	expectRejected(freeze('fixed', source), 'produced no failure to compare');
 }, 90_000);
 
 test("'-' is not an oracle for a DISCRIMINATING check", () => {
 	const table = `AC1\tDISCRIMINATING\tC1\tbun test ./${REL}\t-\n`;
 	const result = freeze('-', MULTI_LINE, { table });
-	expect(result.exitCode).toBe(1);
-	expect(result.stderr).toContain('--expect must be a pattern');
+	expectRejected(result, '--expect must be a pattern');
 }, 90_000);
 
 test('frozen bytes that cannot be read fail closed', () => {
 	const result = freeze('fixed-and-verified', MULTI_LINE, {
 		blob: 'a'.repeat(40),
 	});
-	expect(result.stderr).toContain('cannot read the frozen bytes');
+	expectRejected(result, 'cannot read the frozen bytes');
 }, 90_000);
 
 test('a missing repository root fails closed', () => {
 	const result = freeze('fixed-and-verified', MULTI_LINE, { gitRepo: false });
-	expect(result.stderr).toContain('no repository root found');
+	expectRejected(result, 'no repository root found');
 }, 90_000);
 
 test('a manifest path outside the repository is refused', () => {
 	const result = freeze('fixed-and-verified', MULTI_LINE, {
 		rel: '../outside.test.ts',
 	});
-	expect(result.stderr).toContain('invalid checkpoint row');
+	expectRejected(result, 'invalid checkpoint row');
 }, 90_000);
 
 test('only NEW-SURFACE base legs run without the frozen copy', () => {
@@ -211,7 +217,7 @@ test('type arguments and unbalanced-looking literals do not hide a premise', () 
 		premiseThenTarget("if ('o') /'/.test('o');", ''),
 	]) {
 		const result = freeze('Expected: "premise2"', source);
-		expect(result.stderr).toContain('satisfied by a premise failure');
+		expectRejected(result, 'satisfied by a premise failure');
 	}
 }, 180_000);
 
@@ -244,14 +250,24 @@ test('GT: slow', async () => {
 			);
 			const child = Bun.spawn(
 				['node', GENERATOR, candidate, trace, 'shape', '--publish', ''],
-				{ cwd: root, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' },
+				{
+					cwd: root,
+					env: envWithoutGitRedirects(),
+					stdin: 'ignore',
+					stdout: 'ignore',
+					stderr: 'pipe',
+				},
 			);
 			const deadline = performance.now() + 60_000;
 			while (!fs.existsSync(marker) && performance.now() < deadline) {
 				await Bun.sleep(50);
 			}
+			const probeStarted = fs.existsSync(marker);
 			child.kill('SIGTERM');
 			await child.exited;
+			expect(probeStarted, 'the signal must arrive during the probe').toBe(
+				true,
+			);
 			expect(child.exitCode).not.toBe(0);
 			expect(
 				fs.existsSync(path.join(trace, 'repro', 'checkpoint.manifest')),
@@ -268,7 +284,7 @@ test('an argv-only change to a frozen row is gated again', () => {
 	const gated = freeze('\\(fail\\) GT', MULTI_LINE, {
 		publishedArgv: 'bun test ./other.test.ts',
 	});
-	expect(gated.stderr).toContain('satisfied by a premise failure');
+	expectRejected(gated, 'satisfied by a premise failure');
 	const skipped = freeze('\\(fail\\) GT', MULTI_LINE, {
 		publishedArgv: `bun test ./${REL}`,
 	});
@@ -279,7 +295,7 @@ test('an unavailable base commit fails closed', () => {
 	const result = freeze('fixed-and-verified', MULTI_LINE, {
 		base: 'e'.repeat(40),
 	});
-	expect(result.stderr).toContain('cannot create a base worktree');
+	expectRejected(result, 'cannot create a base worktree');
 }, 90_000);
 
 test('frozen data files are present when the probe runs', () => {
@@ -291,7 +307,7 @@ test('GT: shape', () => {
 });
 `;
 	const result = freeze('Expected: "premise"', source, { data: 'broken' });
-	expect(result.stderr).toContain('satisfied by a premise failure');
+	expectRejected(result, 'satisfied by a premise failure');
 }, 90_000);
 
 test('a premise probe that cannot run fails closed', () => {
@@ -303,7 +319,7 @@ test('GT: shape', () => {
 	expect('broken').toBe('fixed-and-verified');
 });
 `;
-	expect(freeze('fixed-and-verified', source).stderr).toContain('did not run');
+	expectRejected(freeze('fixed-and-verified', source), 'did not run');
 }, 90_000);
 
 test.skipIf(process.platform === 'win32')(
@@ -316,7 +332,8 @@ test('GT: shape', () => {
 	expect('broken').toBe('fixed-and-verified');
 });
 `;
-		expect(freeze('fixed-and-verified', source).stderr).toContain(
+		expectRejected(
+			freeze('fixed-and-verified', source),
 			'cannot run the frozen test',
 		);
 	},

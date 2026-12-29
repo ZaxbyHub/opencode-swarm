@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bashCommand } from '../../helpers/bash';
+import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
@@ -36,6 +37,7 @@ function run(cmd: string[], cwd: string) {
 	return Bun.spawnSync({
 		cmd,
 		cwd,
+		env: envWithoutGitRedirects(),
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
@@ -97,6 +99,7 @@ function createFixture(
 			['git', 'init', '-q'],
 			['git', 'config', 'user.name', 'Trace fixture'],
 			['git', 'config', 'user.email', 'trace@example.invalid'],
+			['git', 'config', 'maintenance.auto', 'false'],
 			['git', 'commit', '--allow-empty', '-qm', 'base'],
 			[
 				'git',
@@ -149,7 +152,7 @@ function createFixture(
 }
 
 /** Run `trace-check.sh phase 4` against the fixture, with the shim on PATH. */
-function runPhase4(root: string, slug: string): string {
+function runPhase4(root: string, slug: string) {
 	const result = run(
 		[
 			bashCommand(VALIDATOR)[0],
@@ -164,7 +167,10 @@ function runPhase4(root: string, slug: string): string {
 		],
 		root,
 	);
-	return result.stdout.toString() + result.stderr.toString();
+	return {
+		output: result.stdout.toString() + result.stderr.toString(),
+		exitCode: result.exitCode,
+	};
 }
 
 /**
@@ -197,7 +203,8 @@ test('AC1: rows split across two bound published issues report OK published-argv
 		},
 	});
 	try {
-		const output = runPhase4(root, slug);
+		const { output, exitCode } = runPhase4(root, slug);
+		expect(exitCode, output).toBe(1);
 		expect(output, output).toContain('OK published-argv');
 		expect(output, output).not.toContain('FAIL published-argv');
 	} finally {
@@ -220,7 +227,8 @@ test('AC2: a row in neither bound body fails naming the row and the issues searc
 		},
 	});
 	try {
-		const output = runPhase4(root, slug);
+		const { output, exitCode } = runPhase4(root, slug);
+		expect(exitCode, output).toBe(1);
 		expect(output, output).toContain('FAIL published-argv');
 		expect(output, output).toContain('AC2');
 		expect(mentionsIssue(output, ANCHOR_ISSUE), output).toBe(true);
@@ -239,7 +247,8 @@ test('AC3: a trace bound to one published issue still verifies its rows', () => 
 		},
 	});
 	try {
-		const output = runPhase4(root, slug);
+		const { output, exitCode } = runPhase4(root, slug);
+		expect(exitCode, output).toBe(1);
 		expect(output, output).toContain('OK published-argv');
 		expect(output, output).not.toContain('FAIL published-argv');
 	} finally {
