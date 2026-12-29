@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { advisoryWarn } from '../services/warning-buffer.js';
+import { agentChildEnvOverrides } from './agent-shell-marker';
 import { bunSpawn } from './bun-compat';
 import { resolveGitExecutableAsync } from './git-executable.js';
 
@@ -340,7 +341,7 @@ export async function ensureSwarmGitExcluded(
 						'-q',
 						'.swarm/.gitkeep',
 					],
-					GIT_SPAWN_OPTIONS,
+					{ ...GIT_SPAWN_OPTIONS, envOverrides: agentChildEnvOverrides() },
 				);
 				try {
 					return await proc.exited;
@@ -363,7 +364,7 @@ export async function ensureSwarmGitExcluded(
 						'-q',
 						'.swarm-worktrees/.gitkeep',
 					],
-					GIT_SPAWN_OPTIONS,
+					{ ...GIT_SPAWN_OPTIONS, envOverrides: agentChildEnvOverrides() },
 				);
 				try {
 					return await proc.exited;
@@ -443,7 +444,7 @@ export async function ensureSwarmGitExcluded(
 		// NOTE: ignore rules have no effect on tracked files; git rm --cached is required.
 		const trackedProc = _internals.bunSpawn(
 			[gitExecutable, '-C', directory, 'ls-files', '--', '.swarm'],
-			GIT_SPAWN_OPTIONS,
+			{ ...GIT_SPAWN_OPTIONS, envOverrides: agentChildEnvOverrides() },
 		);
 		let trackedExitCode: number;
 		let trackedOutput: string;

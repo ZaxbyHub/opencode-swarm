@@ -6,6 +6,8 @@ import { promisify } from 'node:util';
 import type { tool } from '@opencode-ai/plugin';
 import { z } from 'zod';
 import type { SwarmKnowledgeEntry } from '../hooks/knowledge-types.js';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
+import { mergeEnvForChild } from '../utils/bun-compat.js';
 import { resolveGitExecutable } from '../utils/git-executable.js';
 import { createSwarmTool } from './create-tool.js';
 
@@ -60,7 +62,11 @@ export async function parseGitLog(
 				'--no-merges',
 				`-n${maxCommits}`,
 			],
-			{ cwd: directory, timeout: 10_000 },
+			{
+				cwd: directory,
+				timeout: 10_000,
+				env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
+			},
 		);
 
 		let currentCommit: string | null = null;

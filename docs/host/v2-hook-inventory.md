@@ -55,6 +55,7 @@ The native async subagent dialect remains explicitly qualified only for OpenCode
 | 17 | `ctx.client` OpencodeClient consumers | since #3169 Phase 2: the **session-client shim** (`src/host/v2/session-client.ts`) supplies a narrow `session.{create,prompt,abort,delete,get}` subset over `ctx.session`, installed as the synthetic PluginInput's `client` — see per-consumer table below | Deltas per consumer |
 | 18 | plugin config (`.opencode/opencode-swarm.json` via `loadPluginConfigWithMeta`) | unchanged — file-based config loaded via `ctx.location.directory`; `ctx.options` not consumed | Ported (single source across hosts) |
 | 19 | `ctx.storage` | not used — `.swarm/` containment remains authoritative (invariant 4) | Deliberate (ADR-0003) |
+| 20 | `shell.env` (agent shell mark, `src/index.ts`) — sets `SWARM_AGENT_SHELL=1` and blanks `SWARM_ALLOW_HUMAN_ONLY_CLI` for a shell call whose callID `tool.execute.before` saw; a human `!cmd` and a pty are left alone | **no equivalent** — the plugin adds nothing to a v2 shell environment. The CLI reads the host's own `OPENCODE_SESSION_ID`, which a v2 host sets for agent shell calls only (`src/utils/agent-shell-marker.ts`) | **Delta:** the CLI refuses human-only commands on both hosts, but on v2 the override is not blanked; it has no effect there, because the CLI tests the mark first |
 
 ## AGENTS.md invariant-10 contract sentences (coverage map)
 

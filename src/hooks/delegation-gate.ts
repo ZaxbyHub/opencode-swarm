@@ -6305,10 +6305,20 @@ export function createDelegationGateHook(
 								' (architect-only, audited; requires green secretscan AND sast_scan evidence newer than the verdict — normally from a fresh pre_check_batch run; unavailable when SAST is disabled), then re-dispatch. ' +
 								'Otherwise delegate the coder to repair the code, re-run pre_check_batch, and re-dispatch once stage_a_passed has fired.'
 							: `Remediation: run pre_check_batch on the task's changed files first. If pre_check_batch passes but the task remains coder_delegated (typical after /swarm reset-session), run /swarm recover ${taskId} to repair Stage A attribution, then re-dispatch.`;
+					const handoff =
+						targetAgent === 'reviewer'
+							? (
+									await import('./reviewer-scope-lifecycle.js')
+								).describeCollectingReviewerHandoff(
+									directory,
+									input.sessionID,
+									taskId,
+								)
+							: undefined;
 					throw new Error(
 						`TASK_WORKFLOW_STAGE_A_REQUIRED: cannot dispatch ${targetAgent} for task ${taskId} from ${workflow.state}. ` +
 							`Stage B (${targetAgent}) requires the task to be at pre_check_passed (or later) — a state written only by the stage_a_passed transition, which is emitted when pre_check_batch completes with the task correctly attributed. ` +
-							stageARemediation +
+							(handoff ?? stageARemediation) +
 							(targetAgent === 'reviewer' || targetAgent === 'test_engineer'
 								? ` For PR-review re-entry outside the task workflow, issue a one-use authorization with authorize_pr_review_reentry immediately before the Task dispatch.`
 								: ''),

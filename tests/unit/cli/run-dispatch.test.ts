@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import { useOperatorEnv } from '../../helpers/operator-env';
 import { useSuiteCwdSandbox } from '../../helpers/suite-cwd-sandbox';
 
 // Mock console methods BEFORE importing
@@ -466,16 +467,14 @@ describe('run() dispatch function', () => {
 		});
 
 		it('reset: calls handleResetCommand', async () => {
-			const prev = process.env.SWARM_ALLOW_HUMAN_ONLY_CLI;
-			process.env.SWARM_ALLOW_HUMAN_ONLY_CLI = '1';
+			const restore = useOperatorEnv('1');
 			try {
 				const result = await run(['reset']);
 				expect(result).toBe(0);
 				expect(mockHandleResetCommand).toHaveBeenCalledWith(cwd, []);
 				expect(mockConsoleLog).toHaveBeenCalledWith('reset output');
 			} finally {
-				if (prev === undefined) delete process.env.SWARM_ALLOW_HUMAN_ONLY_CLI;
-				else process.env.SWARM_ALLOW_HUMAN_ONLY_CLI = prev;
+				restore();
 			}
 		});
 
@@ -512,16 +511,14 @@ describe('run() dispatch function', () => {
 		});
 
 		it('checkpoint: calls handleCheckpointCommand', async () => {
-			const prev = process.env.SWARM_ALLOW_HUMAN_ONLY_CLI;
-			process.env.SWARM_ALLOW_HUMAN_ONLY_CLI = '1';
+			const restore = useOperatorEnv('1');
 			try {
 				const result = await run(['checkpoint']);
 				expect(result).toBe(0);
 				expect(mockHandleCheckpointCommand).toHaveBeenCalledWith(cwd, []);
 				expect(mockConsoleLog).toHaveBeenCalledWith('checkpoint output');
 			} finally {
-				if (prev === undefined) delete process.env.SWARM_ALLOW_HUMAN_ONLY_CLI;
-				else process.env.SWARM_ALLOW_HUMAN_ONLY_CLI = prev;
+				restore();
 			}
 		});
 

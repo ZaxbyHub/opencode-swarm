@@ -32,6 +32,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import * as path from 'node:path';
 import picomatch from 'picomatch';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
 import { bunSpawn } from '../utils/bun-compat.js';
 import { warn } from '../utils/logger.js';
 
@@ -159,6 +160,7 @@ export async function runArgv(argv: string[], cwd: string): Promise<RunResult> {
 		stderr: 'pipe',
 		cwd,
 		env: safeChildEnv(),
+		envOverrides: agentChildEnvOverrides(),
 	});
 	let finished = false;
 	try {

@@ -127,7 +127,9 @@ not every event schedules every scope. A skipped or missing counterpart blocks
 that scope. The runtime step records only Git and job identifiers, Bun version
 and full revision, platform, architecture and cwd. The upload action must bind
 name, ID, URL and digest in the exact job log; the run-wide artifact list alone
-cannot establish an attempt. Original ZIP sizes and digests are checked again
+cannot establish an attempt. A run in which an upload was retried is rejected,
+because the artifact name appears twice in the job log, so it gives no evidence
+credit. Original ZIP sizes and digests are checked again
 before offline comparison. No raw logs are saved.
 
 Only a complete comparison with exit 0 publishes `new-round/round.json` and

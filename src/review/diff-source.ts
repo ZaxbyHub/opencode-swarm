@@ -10,6 +10,7 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
 import {
 	type BunCompatSpawnOptions,
 	type BunCompatStream,
@@ -546,6 +547,7 @@ async function runGit(
 		stdout: 'pipe',
 		stderr: 'pipe',
 		timeout: options.timeoutMs,
+		envOverrides: agentChildEnvOverrides(),
 	};
 	let proc: ReturnType<typeof bunSpawn>;
 	try {

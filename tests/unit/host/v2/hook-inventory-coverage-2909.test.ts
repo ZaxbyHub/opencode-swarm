@@ -35,7 +35,7 @@ const ADR = path.join(
 const SPIKE_DIR = path.join(REPO_ROOT, 'spikes', 'v2-dual-shape');
 
 const HOOK_KEY_RE =
-	/'(experimental\.[a-zA-Z0-9.]+|tool\.execute\.before|tool\.execute\.after|chat\.message|command\.execute\.before)'/g;
+	/'(experimental\.[a-zA-Z0-9.]+|tool\.execute\.before|tool\.execute\.after|chat\.message|command\.execute\.before|shell\.env)'/g;
 
 /** The registration surfaces the v2 adapter is allowed to use; mirrors the
  * frozen C7 census (trace 2909) — extend deliberately, never by regex drift. */

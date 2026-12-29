@@ -1,5 +1,23 @@
 # Changelog
 
+## [7.208.8](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.7...v7.208.8) (2026-12-28)
+
+
+### Bug Fixes
+
+* **close:** keep the sqlite sidecars of a swarm.db that close cannot remove ([89e22b8](https://github.com/ZaxbyHub/opencode-swarm/commit/89e22b8dc4da897d4590916bb4a5b666d89f9e68)), refs [#4204](https://github.com/ZaxbyHub/opencode-swarm/issues/4204)
+* **delegations:** close the review findings on over-budget recovery ([2e071dd](https://github.com/ZaxbyHub/opencode-swarm/commit/2e071dd0cbe012c93dfaa3fe644aec66cc98986b)), refs [#4204](https://github.com/ZaxbyHub/opencode-swarm/issues/4204)
+* **delegations:** recover the pending-delegation store when it is over budget ([8df9350](https://github.com/ZaxbyHub/opencode-swarm/commit/8df9350de8839f9d2a3be69e01f1c95c257cac58))
+* **guardrails:** refuse human-only calls and forced pushes in more shell spellings ([e5974b8](https://github.com/ZaxbyHub/opencode-swarm/commit/e5974b8848431313aad23429634677322f43cceb))
+* **issue-tracer:** make evidence gates fail closed on bad input ([4d3fe72](https://github.com/ZaxbyHub/opencode-swarm/commit/4d3fe7218848f26c7d01714cedd8833866887e51))
+* **knowledge:** finish injection records before the plugin closes ([075b90b](https://github.com/ZaxbyHub/opencode-swarm/commit/075b90b2edf5b7a151beead71962db1591ea95c5))
+* **locks:** report a lost directory lock instead of throwing from a timer ([b1c328b](https://github.com/ZaxbyHub/opencode-swarm/commit/b1c328b14ea1b6781a1ecd2c6803a2778ef77a12))
+* **scope:** report the right reason when two sessions claim one scope ([48c31cf](https://github.com/ZaxbyHub/opencode-swarm/commit/48c31cf6e3b8d23069c0458f14869d470d18e6c6))
+* **security:** charge a long chain of wrappers to the work limit ([#4220](https://github.com/ZaxbyHub/opencode-swarm/issues/4220)) ([bf0c8db](https://github.com/ZaxbyHub/opencode-swarm/commit/bf0c8db7e4fcf8ca523d3141f09236ad08f31b72))
+* **security:** read what follows an inner shell script ([#4220](https://github.com/ZaxbyHub/opencode-swarm/issues/4220)) ([20d03ca](https://github.com/ZaxbyHub/opencode-swarm/commit/20d03ca1372ce69437cddafc3a0918f9eed24849))
+* **session:** bound worktree pointer reads and stop at a filesystem boundary ([01eaa71](https://github.com/ZaxbyHub/opencode-swarm/commit/01eaa71bdc2dac33e7f8c6e559494f438435a036))
+* **skills:** renew the contract digest of swarm-pr-review ([7c7261c](https://github.com/ZaxbyHub/opencode-swarm/commit/7c7261c08cf5091a9977c9ae824effe9f87e702d))
+
 ## [7.208.7](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.6...v7.208.7) (2026-12-26)
 
 
