@@ -32,6 +32,7 @@ import {
 import { bunSpawn, collectGarbageBestEffort } from '../utils/bun-compat';
 import { canonicalExistingFilesystemPath } from '../utils/filesystem-identity';
 import { resolveGitExecutable } from '../utils/git-executable.js';
+import { removeDirWithWindowsLockRetry } from '../utils/windows-lock-retry';
 import {
 	assertSettlementArtifactsRemovable,
 	withSettlementArtifactLifecycle,
@@ -3549,13 +3550,6 @@ async function removeLandedWorktreeUnderLifecycleLock(
 	return { success: true };
 }
 
-const WINDOWS_LOCK_RM_RETRY_DELAYS_MS = [50, 150, 350] as const;
-
-function isWindowsLockErrno(error: unknown): boolean {
-	const code = (error as NodeJS.ErrnoException | null)?.code;
-	return code === 'EBUSY' || code === 'EPERM' || code === 'ENOTEMPTY';
-}
-
 function isWindowsGitLockError(message: string): boolean {
 	return (
 		message.includes('EBUSY') ||
@@ -3563,57 +3557,6 @@ function isWindowsGitLockError(message: string): boolean {
 		message.includes('Device or resource busy') ||
 		message.includes('Permission denied')
 	);
-}
-
-/**
- * Seams used by {@link removeDirWithWindowsLockRetry}. Each caller passes its
- * own module `_internals` object so tests can stub the module they exercise.
- */
-export interface WindowsLockRetryDeps {
-	readonly platform: string;
-	readonly rmSync: typeof fs.rmSync;
-	readonly collectGarbageBestEffort: () => void;
-	readonly sleep: (ms: number) => Promise<void>;
-}
-
-/**
- * Remove a directory with a bounded Windows EBUSY/EPERM/ENOTEMPTY retry that
- * runs a best-effort GC before each retry (issue #3932 F-a): evicted SQLite
- * Statement wrappers in Bun can briefly keep `.swarm/swarm.db` locked on
- * Windows even after `closeProjectDb`.
- *
- * `isStillTrusted` is re-checked before EVERY attempt, so a directory that
- * stops being a safe removal target between retries (containment or marker
- * change) is never removed; it throws `untrustedMessage` instead. Non-lock
- * errors, non-Windows hosts, and an exhausted retry budget rethrow the last
- * `rmSync` error.
- */
-export async function removeDirWithWindowsLockRetry(
-	dirPath: string,
-	isStillTrusted: () => boolean,
-	untrustedMessage: string,
-	deps: WindowsLockRetryDeps,
-): Promise<void> {
-	for (let attempt = 0; ; attempt += 1) {
-		if (!isStillTrusted()) {
-			throw new Error(untrustedMessage);
-		}
-		try {
-			deps.rmSync(dirPath, { recursive: true, force: true });
-			return;
-		} catch (error) {
-			const delay = WINDOWS_LOCK_RM_RETRY_DELAYS_MS[attempt];
-			if (
-				deps.platform !== 'win32' ||
-				!isWindowsLockErrno(error) ||
-				delay === undefined
-			) {
-				throw error;
-			}
-			deps.collectGarbageBestEffort();
-			await deps.sleep(delay);
-		}
-	}
 }
 
 function removeResidualWorktreeDir(

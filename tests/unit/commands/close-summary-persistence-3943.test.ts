@@ -4,9 +4,9 @@
  *
  * Non-frozen companion to the frozen checks
  * `close-clean-stage-3943-ac1-quarantine-render.test.ts` (quarantine-failure
- * catch, clean-stage.ts:489-501) and
+ * catch in `runCleanStage`) and
  * `close-clean-stage-3943-ac2-postmortem-render.test.ts` (post-mortem
- * cleanup-failure catch, clean-stage.ts:325-341). Those assert the in-memory
+ * cleanup-failure catch in `runCleanStage`). Those assert the in-memory
  * `ctx.warnings` string; THIS file closes the gap the approved plan named for
  * the durable artifact: `handleCloseCommand` writes every `ctx.warnings` entry
  * VERBATIM as a `- ${w}` line under `## Warnings` of `.swarm/close-summary.md`
@@ -39,7 +39,7 @@
  * `promises.unlink`, and only for the single EVIL_POST_MORTEM_NAME (every
  * other call delegates to the real module, including the archive stage's
  * `copyFile` and the summary's own atomic write). The ENOENT silent-skip
- * branch at clean-stage.ts:330 is deliberately not exercised (no failure to
+ * branch of the post-mortem cleanup catch is deliberately not exercised (no failure to
  * render there); the non-ENOENT branch is the AC2 render site.
  */
 

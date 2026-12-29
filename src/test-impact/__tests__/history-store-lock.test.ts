@@ -72,10 +72,9 @@ describe('history-store', () => {
 				}
 			}
 
-			test('Windows EPERM without a lock directory remains fatal', () => {
+			test('Windows EPERM on a lock path that is not a directory remains fatal', () => {
 				fs.mkdirSync(path.dirname(lock()), { recursive: true });
 				const attempt = () => appendWithFault('win32', 'EPERM');
-				expect(attempt).toThrow('Failed to acquire test history lock: EPERM');
 				fs.writeFileSync(lock(), 'not a directory');
 				expect(attempt).toThrow('Failed to acquire test history lock: EPERM');
 				expect(fs.readFileSync(lock(), 'utf8')).toBe('not a directory');

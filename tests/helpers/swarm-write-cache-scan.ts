@@ -320,19 +320,20 @@
  *     caller that names the artifact through a helper call or an uninitialised
  *     `let` was not seen either. `EVIDENCE_WRITE_BLIND_SPOTS` is now that
  *     registry, scoped to the `.swarm/evidence/` class.
- *   - Shapes the pattern engine still folds to null, each with a live instance
- *     (all are enumerated by `collectEvidenceBlindSpots`, so none of them can
+ *   - Shapes the pattern engine still folds to null (live instances
+ *     are enumerated by `collectEvidenceBlindSpots`, so none of them can
  *     hide a NEW evidence writer — a new one fails the gate until registered):
  *       * a path built by a string operation the engine does not model, e.g.
  *         `validateSwarmPath(directory, path.relative(...))` in
  *         src/review/evidence.ts:143. `path.relative` is not a path PRODUCER;
  *         modelling it would require knowing both operands.
  *       * a path from a MULTI-statement same-file helper —
- *         `getHistoryPath()` (src/test-impact/history-store.ts:27) validates
+ *         `getHistoryPath()` (src/test-impact/history-store.ts) validates
  *         its argument before returning, so it is not a single-`return`
  *         producer. Only single-`return` helpers are folded, on purpose: a
  *         multi-statement body can return different paths on different
- *         branches, and picking one would be a guess.
+ *         branches, and picking one would be a guess. (No live instance now:
+ *         that file renames through renameSyncWithRetry.)
  *       * a path whose directory is a runtime tool ARGUMENT with a default
  *         applied at call time — `outputDir` in src/tools/sbom-generate.ts:306,
  *         whose default is the module constant `.swarm/evidence/sbom` but whose
@@ -3048,10 +3049,10 @@ export function collectWriteSitesFromSource(
  * real but matches no cached artifact name, e.g. `path.join(dir, '.swarm', sub,
  * `${id}.json`)` folding to `*.json` when `sub` is a parameter — is collected by
  * neither axis: no rule fires (nothing matches) and no registry entry is
- * demanded (the fold is non-null). Two live sites are in that state today, both
- * benign temp files (src/test-impact/history-store.ts:226 and :354, folding to
- * `*.tmp`). Widening this filter to "null OR matches no cached name" is the next
- * ratchet; it would require registering those two first.
+ * demanded (the fold is non-null). One known live example is a benign temp file:
+ * `publishHistory` in src/test-impact/history-store.ts, folding to `*.tmp.*.*`.
+ * Widening this filter to "null OR matches no cached name" is the next ratchet;
+ * it would require registering every such site first.
  */
 export function collectEvidenceBlindSpots(): WriteSiteRecord[] {
 	const out: WriteSiteRecord[] = [];
@@ -3262,18 +3263,6 @@ export const EVIDENCE_WRITE_BLIND_SPOTS: readonly EvidenceWriteBlindSpot[] = [
 			'-> .swarm/background-delegation-fallback/<digest>.json. The file is a ' +
 			'candidate only because it imports ../evidence/lock.js, which the ' +
 			'deliberately generous mentionsEvidencePath() filter also matches.',
-	},
-	{
-		file: 'src/test-impact/history-store.ts',
-		rule: 'R',
-		target: 'historyPath',
-		status: 'not-an-evidence-artifact',
-		reason:
-			'getHistoryPath() returns .swarm/cache/test-history.jsonl. It is a ' +
-			'multi-statement function (it validates workingDir first), so it is not a ' +
-			'single-return path producer and folds to null. No cached reader consumes ' +
-			'that file; the candidate filter matched only the ../evidence/manager.js ' +
-			'import.',
 	},
 	{
 		file: 'src/review/evidence.ts',

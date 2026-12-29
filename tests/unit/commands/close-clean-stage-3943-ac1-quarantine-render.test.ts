@@ -4,22 +4,23 @@
  *
  * Frozen discriminating check (RED at base 18c09e03e, GREEN after the fix).
  *
- * src/commands/close/clean-stage.ts:485-494 interpolates the raw
+ * The quarantine-failure catch in `runCleanStage`
+ * (src/commands/close/clean-stage.ts) interpolates the raw
  * `quarantineSwarmResidue` failure message (`err.message`) into
  * `ctx.warnings` without the control-character neutralization PR #3942
- * applied to every other residue-derived render site (siblings clean-stage
- * 379/400/479, archive-stage 396, doctor 442-446/468-470 all route through
+ * applied to every other residue-derived render site (its siblings in
+ * clean-stage, archive-stage and doctor all route through
  * `neutralizeResidueName`). `handleCloseCommand` persists `ctx.warnings`
  * VERBATIM into `.swarm/close-summary.md` (orchestrator.ts:712-714, the
  * `## Warnings` block maps each warning to a `- ${w}` line), so producer-side
  * neutralization is the contract; at base the raw bytes reach the operator
  * warning and the persisted summary.
  *
- * Injection route: the quarantine catch at 485-494 is reachable only via an
+ * Injection route: the quarantine catch is reachable only via an
  * inventory/manifest-level throw (per-entry moves are guarded, PRR-005). The
  * allowlisted seam `src/services/swarm-residue.ts:_internals.queryTracked`
  * runs OUTSIDE any try/catch inside `inventorySwarmResidue`
- * (src/services/swarm-residue.ts:266), so a throw from it propagates through
+ * (src/services/swarm-residue.ts), so a throw from it propagates through
  * the REAL `quarantineSwarmResidue` into the REAL clean-stage catch — no
  * module mock needed (the `src/services/swarm-residue` mock.module target is
  * NOT allowlisted, so the primary route from the brief was rejected; the
@@ -102,7 +103,7 @@ describe('close clean-stage quarantine-failure warning — regression: raw contr
 		// Reachability: the injected failure DID reach the clean-stage catch.
 		expect(
 			warning,
-			'expected the quarantine-failure warning (catch at clean-stage.ts:485-494) to be emitted',
+			'expected the quarantine-failure warning (catch in runCleanStage) to be emitted',
 		).toBeDefined();
 
 		// AC1 core: the operator warning carries no C0/DEL/C1 byte. This

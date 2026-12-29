@@ -34,10 +34,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveWorktreeRepoOwnership } from '../config/lane-context';
 import { collectGarbageBestEffort, sleep } from '../utils/bun-compat';
+import { removeDirWithWindowsLockRetry } from '../utils/windows-lock-retry';
 import {
 	isLandedCleanupArtifact,
 	isPathUnderSwarmWorktreeBase,
-	removeDirWithWindowsLockRetry,
 	removeWorktree,
 } from './core';
 import {
