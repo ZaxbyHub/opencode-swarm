@@ -644,6 +644,7 @@ run_one() {
   # Close the reserved descriptors in the PARENT before the child is forked, so
   # the child never inherits them. The child-side call below remains a backstop.
   close_reserved_fds
+  started=$SECONDS
   # Redirect the reserved range to /dev/null in the child: on macOS bash 3.2
   # closing alone was observed to leave the log descriptor open.
   if [ "${REPRO_CHECK_FORCE_FALLBACK:-0}" != "1" ] && command -v timeout >/dev/null 2>&1; then
@@ -661,6 +662,9 @@ run_one() {
     child_pid=$!
     REPRO_CHECK_PID="$child_pid"
     wait "$child_pid" || status=$?
+    # Since coreutils 9.1, timeout returns 137 when it had to send KILL. Past the
+    # deadline that is a timeout, not the check's own failure.
+    if [ "$status" -eq 137 ] && [ "$((SECONDS - started))" -ge "$seconds" ]; then status=124; fi
     # The check's group stays on record until the capture is over: a
     # descendant that inherited the output is still part of the tree the
     # runner owns, and the teardown stops it.
@@ -676,7 +680,6 @@ run_one() {
     fi
     pid=$!
     REPRO_CHECK_PID="$pid"
-    started=$SECONDS
     while kill -0 "$pid" 2>/dev/null; do
       if [ "$((SECONDS - started))" -ge "$seconds" ]; then
         timed=1
