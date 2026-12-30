@@ -1,5 +1,15 @@
 # Changelog
 
+## [7.208.9](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.8...v7.208.9) (2026-12-29)
+
+
+### Bug Fixes
+
+* **retention:** update worktree core line citations after the merge of main ([b4233fb](https://github.com/ZaxbyHub/opencode-swarm/commit/b4233fb9f1d8d22451bf92ce98a450013c256a90))
+* **sandbox:** run multi-line windows commands when cmd.exe skips the current directory ([17a1e65](https://github.com/ZaxbyHub/opencode-swarm/commit/17a1e658fad2ceece15d56f91433e064a3bc9194))
+* **skills:** report a check killed at its deadline as a timeout ([3093a64](https://github.com/ZaxbyHub/opencode-swarm/commit/3093a64a4153edb6f64eec3a2dd605d36dcdda36))
+* **test-impact:** keep test history and cleanups working through short windows locks ([e95f7d6](https://github.com/ZaxbyHub/opencode-swarm/commit/e95f7d610d38f5bc43f0f79c434958272b88606e))
+
 ## [7.208.8](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.7...v7.208.8) (2026-12-28)
 
 
