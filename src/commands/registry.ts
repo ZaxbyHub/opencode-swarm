@@ -1718,7 +1718,7 @@ export const COMMAND_REGISTRY = {
 			'Round 2 MAINTAIN/CONCEDE/NUANCE for disagreements). ' +
 			'The architect synthesizes the final answer directly from convene_general_council output. ' +
 			'--spec-review switches to single-pass advisory mode for spec review. ' +
-			'Requires council.general.enabled: true and a search key (Keenable: none; SpecStream: SPECSTREAM_API_KEY only) in the resolved config: global ~/.config/opencode/opencode-swarm.json, then project .opencode/opencode-swarm.json overrides.' +
+			'Requires council.general.enabled and a search key (Keenable: none; env: SPECSTREAM_API_KEY, SEARCHAPI_API_KEY) in the resolved config: global ~/.config/opencode/opencode-swarm.json, project .opencode/opencode-swarm.json overrides.' +
 			BUNDLED_WORKFLOW_REFUSAL_NOTE,
 		category: 'agent',
 		toolPolicy: 'none',
@@ -1949,7 +1949,7 @@ export const COMMAND_REGISTRY = {
 			'Launch a multi-source, fact-checked deep research pass and synthesize a cited report [question]',
 		args: '<question> [--depth standard|exhaustive] [--max-researchers 1..6] [--rounds 1..4] [--brief]',
 		details:
-			'Runs the orchestrator-worker deep-research protocol: the architect decomposes the question into subtopics, gathers evidence with web_search and web_fetch across up to N iterative rounds, dispatches parallel sme synthesis workers, verifies every claim against cited sources with dual reviewers, challenges high-stakes claims with the critic, and presents a cited report in chat. Read-only — does not mutate source code, delegate to coder, or call declare_scope. Requires council.general.enabled and a search key (Keenable: none; SpecStream: SPECSTREAM_API_KEY only).' +
+			'Runs the orchestrator-worker deep-research protocol: the architect decomposes the question into subtopics, gathers evidence with web_search and web_fetch across up to N iterative rounds, dispatches parallel sme synthesis workers, verifies every claim against cited sources with dual reviewers, challenges high-stakes claims with the critic, and presents a cited report in chat. Read-only — does not mutate source code, delegate to coder, or call declare_scope. Requires council.general.enabled and a search key (Keenable: none; env: SPECSTREAM_API_KEY, SEARCHAPI_API_KEY).' +
 			BUNDLED_WORKFLOW_REFUSAL_NOTE,
 		category: 'agent',
 		toolPolicy: 'none',

@@ -4199,7 +4199,8 @@
                 "tavily",
                 "brave",
                 "keenable",
-                "specstream"
+                "specstream",
+                "searchapi"
               ]
             },
             "searchApiKey": {

@@ -48,6 +48,6 @@ describe('council.general.searchProvider keenable', () => {
 		};
 		expect(
 			json.properties.council.properties.general.properties.searchProvider.enum,
-		).toEqual(['tavily', 'brave', 'keenable', 'specstream']);
+		).toEqual(['tavily', 'brave', 'keenable', 'specstream', 'searchapi']);
 	});
 });

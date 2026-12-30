@@ -1,16 +1,19 @@
 /**
  * Web search provider abstraction for the General Council Mode.
  *
- * Four concrete providers (Tavily, Brave, Keenable, SpecStream) plus a factory that
- * selects one based on `GeneralCouncilConfig.searchProvider`. Pure HTTP
+ * Five concrete providers (Tavily, Brave, Keenable, SpecStream, SearchApi) plus a
+ * factory that selects one based on `GeneralCouncilConfig.searchProvider`. Pure HTTP
  * layer — no tool wiring or prompt rendering. Uses the native `fetch` API
  * (Bun-compatible); no external HTTP libraries. Keenable is opt-in and
  * works without a key. SpecStream is opt-in and needs SPECSTREAM_API_KEY.
+ * SearchApi is opt-in and needs SEARCHAPI_API_KEY.
  *
  * Errors are surfaced as typed exceptions:
  *   - WebSearchConfigError — missing API key (factory)
  *   - WebSearchError       — HTTP failure (4xx/5xx, network, timeout)
  * Malformed but successful responses produce an empty result array, never throw.
+ * SearchApi is the exception: it can report a failed search inside a 200 reply,
+ * so a reply that is neither results nor a confirmed empty search throws.
  */
 
 import { withTimeoutSignal } from '../utils/timeout.js';
@@ -81,6 +84,8 @@ interface BraveResponse {
  * Node >= 17.3; this repo pins Node >= 22.13).
  */
 const SEARCH_TIMEOUT_MS = 6_000;
+/** A live Google search through SearchApi can take longer than 6 s. */
+const SEARCHAPI_TIMEOUT_MS = 15_000;
 
 export class TavilyProvider implements WebSearchProvider {
 	constructor(private readonly apiKey: string) {}
@@ -462,13 +467,188 @@ export class SpecStreamProvider implements WebSearchProvider {
 	}
 }
 
+interface SearchApiRow {
+	title?: unknown;
+	link?: unknown;
+	snippet?: unknown;
+	domain?: unknown;
+	source?: unknown;
+}
+
+interface SearchApiResponse {
+	search_metadata?: { status?: unknown };
+	error?: unknown;
+	organic_results?: unknown;
+}
+
+/** The `error` text SearchApi sends when Google found nothing for the query. */
+const SEARCHAPI_NO_RESULTS = "Google didn't return any results.";
+
+/**
+ * SearchApi Google Search API (`GET /api/v1/search?engine=google`). Results are
+ * built field by field from `organic_results`: rows also carry inline base64
+ * images (`favicon`, `thumbnail`), which must never reach a prompt.
+ */
+export class SearchApiProvider implements WebSearchProvider {
+	readonly supportsFreshness = true;
+
+	constructor(private readonly apiKey: string) {}
+
+	async search(
+		query: string,
+		maxResults: number,
+		options: WebSearchOptions = {},
+	): Promise<WebSearchResult[]> {
+		const url = new URL('https://www.searchapi.io/api/v1/search');
+		url.searchParams.set('engine', 'google');
+		url.searchParams.set('q', query);
+		if (options.freshness) {
+			// day | week | month | year -> last_day | last_week | last_month | last_year
+			url.searchParams.set('time_period', `last_${options.freshness}`);
+		}
+
+		const timeoutError = new WebSearchError(
+			`SearchApi search timed out after ${SEARCHAPI_TIMEOUT_MS}ms`,
+		);
+		type Outcome =
+			| { kind: 'http'; status: number }
+			| { kind: 'json-error'; error: unknown }
+			| { kind: 'ok'; status: number; body: unknown };
+		let outcome: Outcome;
+		try {
+			// The body is read inside the deadline, as for SpecStream above.
+			outcome = await withTimeoutSignal<Outcome>(
+				async (signal) => {
+					const res = await fetch(url.toString(), {
+						method: 'GET',
+						headers: {
+							Authorization: `Bearer ${this.apiKey}`,
+							Accept: 'application/json',
+						},
+						signal,
+						// The Authorization header must never follow a redirect off
+						// www.searchapi.io (same policy as Keenable and SpecStream).
+						redirect: 'error',
+					});
+					if (!res.ok) return { kind: 'http', status: res.status };
+					try {
+						return { kind: 'ok', status: res.status, body: await res.json() };
+					} catch (error) {
+						return { kind: 'json-error', error };
+					}
+				},
+				SEARCHAPI_TIMEOUT_MS,
+				timeoutError,
+			);
+		} catch (err) {
+			if (err === timeoutError) throw err;
+			if (
+				err instanceof Error &&
+				((err as { code?: unknown }).code === 'UnexpectedRedirect' ||
+					/redirect/i.test(err.message))
+			) {
+				throw new WebSearchError(
+					'SearchApi request was redirected (refused)',
+					err,
+				);
+			}
+			throw new WebSearchError(
+				`SearchApi network error for query "${query}"`,
+				err,
+			);
+		}
+
+		if (outcome.kind === 'http') {
+			const hint = outcome.status === 401 ? ' (check SEARCHAPI_API_KEY)' : '';
+			throw new WebSearchError(
+				`SearchApi HTTP ${outcome.status} for query "${query}"${hint}`,
+			);
+		}
+		if (outcome.kind === 'json-error') {
+			throw new WebSearchError(
+				'SearchApi returned non-JSON response',
+				outcome.error,
+			);
+		}
+
+		const body = outcome.body as SearchApiResponse | null;
+		const rows = body?.organic_results;
+		const succeeded = body?.search_metadata?.status === 'Success';
+		const reportedError = body?.error ?? undefined;
+		// `error` is checked before the rows: a failed search must not be reported
+		// as an empty one, or the council would treat it as "nothing was found".
+		if (
+			!succeeded ||
+			(reportedError !== undefined && reportedError !== SEARCHAPI_NO_RESULTS)
+		) {
+			throw new WebSearchError(
+				`SearchApi did not complete the search (HTTP ${outcome.status}) for query "${query}"`,
+			);
+		}
+		if (reportedError !== undefined || rows === undefined || rows === null) {
+			return [];
+		}
+
+		const mapped: WebSearchResult[] = [];
+		if (Array.isArray(rows)) {
+			for (const row of rows as Array<SearchApiRow | null>) {
+				const result = toSearchApiResult(row, query);
+				if (result) mapped.push(result);
+			}
+			if (rows.length === 0) return [];
+		}
+		if (mapped.length === 0) {
+			throw new WebSearchError(
+				`SearchApi returned no usable results (HTTP ${outcome.status}) for query "${query}"`,
+			);
+		}
+		// The request has no result-count parameter, so the cap is applied here.
+		return mapped.slice(0, maxResults);
+	}
+}
+
+function toSearchApiResult(
+	row: SearchApiRow | null,
+	query: string,
+): WebSearchResult | undefined {
+	const link = row?.link;
+	if (typeof link !== 'string' || !/^https?:\/\//i.test(link)) return undefined;
+	// Parity with the other providers: results without a snippet are dropped.
+	if (typeof row?.snippet !== 'string' || row.snippet === '') return undefined;
+	const title =
+		typeof row.title === 'string' && row.title !== '' ? row.title : link;
+	return {
+		title: withSiteForRedirect(title, link, row),
+		url: link,
+		snippet: row.snippet,
+		query,
+	};
+}
+
+/**
+ * Google sometimes returns `https://www.google.com/goto?url=...` instead of the
+ * page URL. The link is kept as it came, and the site goes in the title so the
+ * source can still be recognized.
+ */
+function withSiteForRedirect(
+	title: string,
+	link: string,
+	row: SearchApiRow,
+): string {
+	if (!/^https?:\/\/(www\.)?google\.com\/goto\?/i.test(link)) return title;
+	const site = [row.domain, row.source].find(
+		(value): value is string => typeof value === 'string' && value !== '',
+	);
+	return site ? `${title} (${site})` : title;
+}
+
 /**
  * Resolve the API key from config first, then env var fallback (Tavily and
- * Brave). Keenable is env-only (see below). Returns undefined if no key is
- * set so callers can decide how to surface that.
+ * Brave). Keenable, SpecStream and SearchApi are env-only (see below). Returns
+ * undefined if no key is set so callers can decide how to surface that.
  */
 function resolveApiKey(
-	provider: 'tavily' | 'brave' | 'keenable' | 'specstream',
+	provider: 'tavily' | 'brave' | 'keenable' | 'specstream' | 'searchapi',
 	configKey?: string,
 ): string | undefined {
 	// Credential scoping: `council.general.searchApiKey` is a single shared
@@ -484,6 +664,11 @@ function resolveApiKey(
 	// sent to it as a Bearer token.
 	if (provider === 'specstream') {
 		const fromEnv = process.env.SPECSTREAM_API_KEY?.trim();
+		return fromEnv && fromEnv.length > 0 ? fromEnv : undefined;
+	}
+	// SearchApi too: its key comes only from SEARCHAPI_API_KEY.
+	if (provider === 'searchapi') {
+		const fromEnv = process.env.SEARCHAPI_API_KEY?.trim();
 		return fromEnv && fromEnv.length > 0 ? fromEnv : undefined;
 	}
 	if (configKey && configKey.length > 0) {
@@ -510,6 +695,22 @@ export function createWebSearchProvider(
 			);
 		}
 		return new SpecStreamProvider(key);
+	}
+	if (config.searchProvider === 'searchapi') {
+		const key = resolveApiKey('searchapi');
+		if (!key) {
+			throw new WebSearchConfigError(
+				'No API key for search provider "searchapi". Export SEARCHAPI_API_KEY ' +
+					'(council.general.searchApiKey is not used for SearchApi). Docs: https://www.searchapi.io/docs/google',
+			);
+		}
+		// fetch rejects such a header value with an error that can quote it.
+		if (!/^[\x21-\x7e]+$/.test(key)) {
+			throw new WebSearchConfigError(
+				'SEARCHAPI_API_KEY contains characters that are not valid in an HTTP header. Export the key again without spaces, line breaks or quotes from another alphabet.',
+			);
+		}
+		return new SearchApiProvider(key);
 	}
 	const apiKey = resolveApiKey(config.searchProvider, config.searchApiKey);
 	if (!apiKey) {

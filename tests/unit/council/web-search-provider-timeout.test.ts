@@ -3,6 +3,7 @@ import http from 'node:http';
 import {
 	BraveProvider,
 	KeenableProvider,
+	SearchApiProvider,
 	SpecStreamProvider,
 	TavilyProvider,
 	WebSearchError,
@@ -125,6 +126,38 @@ describe('web-search provider fetch timeout (#2476 AC6)', () => {
 			await new Promise<void>((resolve) => stallServer.close(() => resolve()));
 		}
 	}, 9_000);
+
+	test('SearchApiProvider bounds a body that stalls after headers and aborts the fetch', async () => {
+		// SearchApi has its own 15s deadline, so this budget is longer than the others.
+		const stallServer = http.createServer((_req, res) => {
+			// Send status and headers plus the start of a body, then never finish.
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.write('{"organic_results":[');
+		});
+		await new Promise<void>((resolve) =>
+			stallServer.listen(0, '127.0.0.1', resolve),
+		);
+		const stallPort = (stallServer.address() as { port: number }).port;
+		const priorFetch = globalThis.fetch;
+		let signal: AbortSignal | null | undefined;
+		globalThis.fetch = ((_url: string | URL | Request, init?: RequestInit) => {
+			signal = init?.signal;
+			return realFetch(`http://127.0.0.1:${stallPort}/stall`, init);
+		}) as typeof fetch;
+		try {
+			const provider = new SearchApiProvider('test-key');
+			const startedAt = performance.now();
+			await expect(provider.search('query', 1)).rejects.toThrow(
+				/SearchApi search timed out after 15000ms/,
+			);
+			expect(performance.now() - startedAt).toBeLessThan(17_000);
+			expect(signal?.aborted).toBe(true);
+		} finally {
+			globalThis.fetch = priorFetch;
+			stallServer.closeAllConnections();
+			await new Promise<void>((resolve) => stallServer.close(() => resolve()));
+		}
+	}, 18_000);
 
 	test('a fast successful response still parses normally', async () => {
 		// Restore real fetch routed to a server that answers instantly, to

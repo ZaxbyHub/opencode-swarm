@@ -85,7 +85,7 @@ describe('Keenable wiring surfaces (PR #3753)', () => {
 		);
 	});
 
-	test('every command help line that says "Requires council.general.enabled" mentions Keenable and SpecStream', () => {
+	test('every command help line that says "Requires council.general.enabled" mentions Keenable, SpecStream and SearchApi', () => {
 		let checked = 0;
 		for (const rel of [
 			'src/commands/registry.ts',
@@ -98,6 +98,7 @@ describe('Keenable wiring surfaces (PR #3753)', () => {
 			for (const line of lines) {
 				expect(line.toLowerCase()).toContain('keenable');
 				expect(line.toLowerCase()).toContain('specstream');
+				expect(line.toLowerCase()).toContain('searchapi');
 				checked++;
 			}
 		}
