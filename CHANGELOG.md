@@ -1,5 +1,17 @@
 # Changelog
 
+## [7.209.0](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.9...v7.209.0) (2026-12-31)
+
+
+### Features
+
+* **council:** add searchapi as an opt-in web search provider ([96ae247](https://github.com/ZaxbyHub/opencode-swarm/commit/96ae247fa8f4df685fc022dcee231bbb83b95f02))
+
+
+### Bug Fixes
+
+* **council:** classify searchapi emptiness by status and rows, validate specstream keys ([9591a6f](https://github.com/ZaxbyHub/opencode-swarm/commit/9591a6fe075a728496fdf699b2c3c59231c66bb2))
+
 ## [7.208.9](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.8...v7.208.9) (2026-12-29)
 
 
