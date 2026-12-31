@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.209.0",
+  "tagCommit": "ec0a3238a88ef474a8d0e92133e576ab82d44307",
+  "targetCommitish": "ec0a3238a88ef474a8d0e92133e576ab82d44307",
+  "releaseBodySha256": "8a24a27c34fc1bcbac75ff5b6a77ff1ed1dd5544e296bd7b2795af8dd16ff353",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/searchapi-council-search-provider.md",
+      "sha256": "33e7bf7eafb8ebee4c622d044427b8b962c01f4f3b4f8cc5151410e8c4c18741"
+    }
+  ]
+}
