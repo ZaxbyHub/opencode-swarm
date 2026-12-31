@@ -28,8 +28,11 @@ the documented repair failed at the same read (issue #4328).
 - No action is needed. The first compaction moves old rows.
 - No receipt is dropped or summarized. Disk use grows with the number of
   receipts.
-- Do not downgrade a project after a second archive file exists or after an
-  archived row was brought back. Older versions report such a store as corrupt.
+- Do not downgrade the plugin after this version has compacted a project, and do
+  not keep an older version open on the same project. Older versions can report
+  the receipt store as corrupt.
+- Never delete an archive file, including the numbered ones. Restore a missing or
+  damaged one from a backup.
 - A phase preflight that is in progress during the upgrade goes stale once. Run
   the phase-close check again.
 - A damaged archive file now blocks every receipt write. Before, only compaction
@@ -42,7 +45,8 @@ the documented repair failed at the same read (issue #4328).
 
 - The first receipt call of a process takes longer as the history grows. A test
   with 195,000 archived rows needed about 16 seconds.
-- If receipts that can still block a gate exceed 32 MiB on their own, repair
-  refuses and changes nothing. Restore the receipt files from a backup.
+- Receipts that can still block a gate never leave the journal. If they fill it
+  to 28 MiB on their own, new receipts are refused and repair cannot free space.
+  Above 32 MiB, repair refuses and changes nothing.
 - A journal that is both corrupt and very large can still exceed the capture
   limit of the corrupt-journal repair.
