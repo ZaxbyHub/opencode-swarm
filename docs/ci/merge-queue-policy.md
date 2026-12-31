@@ -485,7 +485,7 @@ can do the work. The readings do not show that merge groups end earlier, so
 that record's rule for the time after a pass turns the switch off.
 
 The switch was on from 2026-12-31 05:13 UTC to 19:18 UTC. `UNIT_MAC_POOL`
-did not change, and every counted run had three unit cells on the Mac pool.
+and the number of Mac runners (four) did not change.
 Baseline: pool run 52898905398, 58.7 minutes, slowest shard 54.1 minutes,
 merged coverage 78.32%.
 
@@ -528,9 +528,10 @@ Longest runner wait of the unit cells, minutes:
 - Run 53017138938 counts. Its pull request left the queue at 18:54 UTC, but the
   run was not cancelled and every job succeeded.
 - Runs 52998314555 and 53000828262 are release-notes archive pull requests.
-  Their files are all under `docs/releases/`, but the workflow did not treat
-  them as documentation only.
-  They count because they ran every coverage step. Without them only three runs
+  Their own files are all under `docs/releases/`, but both groups also
+  contained the code change of PR 4363, which had not merged yet. They were not
+  documentation-only groups and ran every coverage step, so they count. Without
+  them only three runs
   count and the trial has no pass yet; the switch would be off all the same
   once the trial ended.
 - Two runs do not count. Run 52971572052 was a release and skipped the
@@ -543,7 +544,10 @@ runs created from 2026-12-21 to 2026-12-31 and the four successful hosted
 runs. Load is the average number of other CI merge-group and pull-request runs
 active during the run. A run that was rerun hours or days later counts only
 while its jobs ran. Group times and waits are minutes. Each wait is the median
-of the longest unit-cell wait per run.
+of the longest unit-cell wait per run. The loads of the four hosted runs, in
+the order of the tables above, are 3.0, 2.7, 2.4 and 0.0. One pool run,
+50709169423, still had six unit shards per operating system; without it the
+first row is 11 runs with a median of 57.
 
 | load | runners | runs | group median | group range | other jobs, median | wait Ubuntu / Windows / macOS |
 |---|---|---|---|---|---|---|
@@ -554,15 +558,18 @@ of the longest unit-cell wait per run.
 | 2 to 4 | hosted | 3 | 75 | 69–78 | 73 | 34.5 / 26.9 / 35.6 |
 | 4 or more | pool | 14 | 98 | 60–168 | 88 | 31.6 / 32.6 / 60.6 |
 
-- With little load the one hosted run ended about 12 minutes earlier than the
-  pool median, and earlier than all 12 pool runs. One run is not enough.
+- With little load the one successful hosted run ended about 12 minutes earlier
+  than the pool median, and earlier than all 12 pool runs. Run 52980604519 also
+  had little load. It is not in the table because a Windows unit cell reached
+  its time limit and the group took 60.0 minutes; its coverage ended at 29.7
+  minutes. This is not enough to decide.
 - At load 2 to 4 the medians are 75 and 77 minutes. That difference is far
   inside the pool's range.
 - At that load the Ubuntu and Windows unit cells waited longer in the hosted
   runs. Three runs do not show whether the six extra hosted jobs caused it.
 
 The load measure does not count other workflows. The readings do not show that
-groups end earlier under load, and that is what a permanent move needs.
+groups end earlier, and that is what a permanent move needs.
 
 **When to try again.** When fewer hosted jobs run per merge group, when most
 groups run with little load, or when the organization's limit of concurrent
