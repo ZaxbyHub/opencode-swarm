@@ -278,7 +278,7 @@ const parkedReconcileFollowUpTimers = new Map<
 >();
 /**
  * #4331: one timer per root that replays a coder settlement whose git call
- * timed out. A quiet session has no other maintenance trigger. `passesLeft`
+ * failed. A quiet session has no other maintenance trigger. `passesLeft`
  * bounds the passes since the last real attempt.
  */
 const settlementRetries = new Map<string, SettlementRetry>();
@@ -413,9 +413,9 @@ export function scheduleParkedCompletionReconcile(directory: string): void {
 }
 
 /**
- * Schedule the maintenance pass that replays a timed-out coder settlement
- * (#4331). Single-flight per directory. Called after each attempt that timed
- * out, so it gives back all passes: the closeout budget bounds the attempts, and
+ * Schedule the maintenance pass that replays an open coder settlement
+ * (#4331). Single-flight per directory. Called after each attempt that must be
+ * retried, so it gives back all passes: the closeout budget bounds the attempts, and
  * the passes bound only a run of passes that attempt nothing. After a pass the
  * next one is armed while `hasRetryable` reports an open settlement. When the
  * passes are spent, the other maintenance triggers remain.

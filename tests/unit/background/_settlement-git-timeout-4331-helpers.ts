@@ -76,7 +76,11 @@ export interface Fixture {
 	dispose: () => void;
 }
 
-export function createFixture(options: { worktree: boolean }): Fixture {
+export function createFixture(options: {
+	worktree: boolean;
+	/** Leave the shared root without any commit. */
+	unborn?: boolean;
+}): Fixture {
 	resetSwarmState();
 	const safe = createSafeTestDir('swarm-4331-git-timeout-');
 	const directory = safe.dir;
@@ -87,8 +91,12 @@ export function createFixture(options: { worktree: boolean }): Fixture {
 	git(directory, ['config', 'core.autocrlf', 'false']);
 	git(directory, ['config', 'commit.gpgsign', 'false']);
 	fs.writeFileSync(path.join(directory, 'base.txt'), 'base\n');
-	git(directory, ['add', 'base.txt']);
-	git(directory, ['commit', '-m', 'test: seed repository']);
+	if (options.unborn) {
+		fs.rmSync(path.join(directory, 'base.txt'));
+	} else {
+		git(directory, ['add', 'base.txt']);
+		git(directory, ['commit', '-m', 'test: seed repository']);
+	}
 	fs.appendFileSync(
 		path.join(directory, '.git', 'info', 'exclude'),
 		'\n.swarm/\n.swarm-worktrees/\n',
@@ -202,6 +210,8 @@ export interface DispatchOptions {
 	reservation?: boolean;
 	/** Damage the attribution baseline the record keeps. */
 	baselineChangedFiles?: null;
+	/** Files the coder declared; defaults to its one file. */
+	declaredFiles?: string[];
 	/** Record the PR head (`@{upstream}`) in the baseline. */
 	trackPrHead?: boolean;
 	/** Uncommitted file present before the baseline is captured. */
@@ -294,7 +304,10 @@ export async function dispatchCoder(
 		evidenceTaskId: TASK_ID,
 		...(reservationId ? { coderReservationId: reservationId } : {}),
 		workspace: baseline,
-		taskChangeContext: { declaredFiles: [CODER_FILE], baseline },
+		taskChangeContext: {
+			declaredFiles: options.declaredFiles ?? [CODER_FILE],
+			baseline,
+		},
 		...(worktree ? { worktree } : {}),
 	});
 	fs.mkdirSync(path.join(workdir, 'src'), { recursive: true });

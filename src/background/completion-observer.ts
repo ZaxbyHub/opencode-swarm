@@ -3005,8 +3005,8 @@ function isSettleCoderTerminalByFence(outcome: string): boolean {
  * runtime paths, mirroring changedFilesSinceSnapshot's strip) lies within the
  * task's declared scope. A mixed or fully external commit range (any
  * out-of-scope file) or an empty declared scope is 'foreign', and a diff that
- * git could not list is 'unknown' (#4331: the caller can try again after a
- * timeout). Both still fail closed — attribution to a non-empty declared scope
+ * git could not list is 'unknown' (#4331: the caller can try again after
+ * that). Both still fail closed — attribution to a non-empty declared scope
  * remains the settle path's core invariant. An unmoved head is trivially owned.
  */
 async function classifyHeadMovement(

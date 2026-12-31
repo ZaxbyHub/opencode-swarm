@@ -5,6 +5,7 @@ import {
 	CODER_BYTES,
 	createFixture,
 	createMaintenance,
+	type DispatchOptions,
 	deliverCompletion,
 	dispatchCoder,
 	EXHAUSTING_PASSES,
@@ -24,8 +25,8 @@ describe('#4331 git fails without a timeout on the first attempt', () => {
 		fixture = undefined;
 	});
 
-	function start(worktree: boolean): Fixture {
-		fixture = createFixture({ worktree });
+	function start(worktree: boolean, unborn = false): Fixture {
+		fixture = createFixture({ worktree, unborn });
 		return fixture;
 	}
 
@@ -70,7 +71,38 @@ describe('#4331 git fails without a timeout on the first attempt', () => {
 		});
 	}
 
-	/** The upstream read fails for real; every other git call works. */
+	test('shared root without a commit at launch: retried, then settled', async () => {
+		const fx = start(false, true);
+		await dispatchCoder(fx);
+		fx.setGit('fail');
+		await deliverCompletion(fx);
+		expect(readRecord(fx).coderSettlement?.state).toBe('settling');
+
+		fx.setGit('healthy');
+		await createMaintenance(fx)();
+		expect(readRecord(fx).coderSettlement?.state).toBe('settled');
+	});
+
+	const NEVER_ATTRIBUTABLE: Array<[string, DispatchOptions]> = [
+		['an empty declared scope', { declaredFiles: [] }],
+		['unknown files at launch', { baselineChangedFiles: null }],
+	];
+	for (const [name, options] of NEVER_ATTRIBUTABLE) {
+		test(`shared root, ${name}: a git failure is final at once`, async () => {
+			const fx = start(false);
+			await dispatchCoder(fx, options);
+			fx.setGit('fail');
+			await deliverCompletion(fx);
+			expect(fx.faultHits()).toBeGreaterThan(0);
+			expect(readRecord(fx).coderSettlement?.state).toBe('preserved');
+			expect(readRecord(fx).status).toBe('stale');
+		});
+	}
+
+	/**
+	 * The upstream read fails for real; every other git call works. The gate
+	 * records no PR head for a coder today, but the settlement supports one.
+	 */
 	async function loseUpstream(dirtyBeforeBaseline: boolean): Promise<Fixture> {
 		const fx = start(false);
 		git(fx.directory, ['branch', 'tracked']);
@@ -92,10 +124,9 @@ describe('#4331 git fails without a timeout on the first attempt', () => {
 		expect(readRecord(fx).status).toBe('stale');
 	});
 
-	test('worktree lane: a dirty baseline stays final when git fails', async () => {
+	test('worktree lane: a dirty baseline is final before git is asked', async () => {
 		const fx = start(true);
 		await dispatchCoder(fx, { wal: true, dirtyBeforeBaseline: true });
-		fx.setGit('fail');
 		await deliverCompletion(fx);
 		expect(readRecord(fx).coderSettlement?.state).toBe('preserved');
 		expect(fx.mergeCount()).toBe(0);
