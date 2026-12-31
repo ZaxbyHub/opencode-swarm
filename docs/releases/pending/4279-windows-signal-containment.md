@@ -13,7 +13,8 @@ group stayed alive after the runner had ended. A `set -m` job and a nested `time
 - The runner does not select a process by its name, its folder or its command line. This new
   step sends KILL only, and to one process at a time, so a process that the check did not start
   stays alive.
-- If the runner cannot confirm that all marked processes have stopped, it prints a message.
+- If the scans still find marked processes at the end, or cannot finish, the runner prints a
+  message.
 
 ## Why
 
@@ -32,13 +33,14 @@ None.
 ## Known caveats
 
 - After a signal on Windows, the runner takes some seconds longer to end, because it reads
-  the running processes several times. We measured about 4 to 6 seconds for this step. A caller
-  that sends TERM and then KILL must wait longer than that. If not, the runner can end before it
-  removes its disposable worktree and its temporary folder.
+  the running processes several times. We measured about 4 to 6 seconds for this step, and up
+  to 13 seconds under heavy CPU load. A caller that sends TERM and then KILL must wait longer than
+  that. If not, the runner can end before it removes its disposable worktree and its temporary folder.
 - Some processes are not found, and no message tells you: a process that clears its environment
-  (`env -i`), a suspended process, and a native Windows process that another native program
-  started when that program has already ended (for example with `Start-Process`) or ends in this
-  step.
+  (`env -i`), a suspended process, a chain of short-lived processes in which each one starts the
+  next and ends before a scan can read it, and a native Windows process that another native
+  program started when that program has already ended (for example with `Start-Process`) or ends
+  in this step.
 - The stop of the process group did not change. It sends TERM first, and Git Bash passes TERM on
   to every process that Windows lists as a child of a native process in the group. Windows
   reuses process numbers, so in rare cases that can be an unrelated process.
