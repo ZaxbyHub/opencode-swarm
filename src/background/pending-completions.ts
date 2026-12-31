@@ -276,12 +276,13 @@ const parkedReconcileFollowUpTimers = new Map<
 /**
  * #4331: one timer per root that replays a coder settlement whose git call
  * timed out. A quiet session has no other maintenance trigger. `passesLeft`
- * bounds the passes until every retryable settlement of the root is closed.
+ * bounds the passes since the last real attempt.
  */
-const settlementRetries = new Map<
-	string,
-	{ timer?: ReturnType<typeof setTimeout>; passesLeft: number }
->();
+const settlementRetries = new Map<string, SettlementRetry>();
+interface SettlementRetry {
+	timer?: ReturnType<typeof setTimeout>;
+	passesLeft: number;
+}
 let parkedReconcileCapRefusalLogged = false;
 
 function scheduledReconcileCount(): number {
@@ -409,23 +410,36 @@ export function scheduleParkedCompletionReconcile(directory: string): void {
 
 /**
  * Schedule the maintenance pass that replays a timed-out coder settlement
- * (#4331). Single-flight per directory. After a pass it arms the next one while
- * `hasRetryable` reports an open settlement and passes are left; the closeout
- * budget normally closes the settlement first. When the passes are spent, the
- * other maintenance triggers remain.
+ * (#4331). Single-flight per directory. Called after each attempt that timed
+ * out, so it gives back all passes: the closeout budget bounds the attempts, and
+ * the passes bound only a run of passes that attempt nothing. After a pass the
+ * next one is armed while `hasRetryable` reports an open settlement. When the
+ * passes are spent, the other maintenance triggers remain.
  */
 export function scheduleSettlementRetry(
 	directory: string,
 	hasRetryable: () => boolean,
 ): void {
 	if (!parkedReconcileRunners.has(directory)) return;
-	const retry = settlementRetries.get(directory) ?? {
-		passesLeft: _internals.maxSettlementRetryPasses,
+	const retry: SettlementRetry = settlementRetries.get(directory) ?? {
+		passesLeft: 0,
 	};
-	if (retry.timer !== undefined || retry.passesLeft <= 0) return;
-	if (reconcileTimerCapReached()) return;
-	retry.passesLeft -= 1;
+	retry.passesLeft = _internals.maxSettlementRetryPasses;
 	settlementRetries.set(directory, retry);
+	armSettlementRetry(directory, retry, hasRetryable);
+}
+
+function armSettlementRetry(
+	directory: string,
+	retry: SettlementRetry,
+	hasRetryable: () => boolean,
+): void {
+	if (retry.timer !== undefined) return;
+	if (retry.passesLeft <= 0 || reconcileTimerCapReached()) {
+		settlementRetries.delete(directory);
+		return;
+	}
+	retry.passesLeft -= 1;
 	retry.timer = setTimeout(() => {
 		retry.timer = undefined;
 		void (async () => {
@@ -433,14 +447,14 @@ export function scheduleSettlementRetry(
 				await parkedReconcileRunners.get(directory)?.();
 				// A disposer or a test reset during the pass dropped this entry.
 				if (settlementRetries.get(directory) !== retry) return;
-				if (hasRetryable()) scheduleSettlementRetry(directory, hasRetryable);
+				if (hasRetryable()) armSettlementRetry(directory, retry, hasRetryable);
 				else if (retry.timer === undefined) settlementRetries.delete(directory);
 			} catch (err) {
 				logger.warn(
 					`[pending-completions] settlement retry pass failed: ${err instanceof Error ? err.message : String(err)}`,
 				);
 				if (settlementRetries.get(directory) === retry) {
-					scheduleSettlementRetry(directory, hasRetryable);
+					armSettlementRetry(directory, retry, hasRetryable);
 				}
 			}
 		})();

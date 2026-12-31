@@ -236,6 +236,21 @@ describe('#4331 settlement retry edges', () => {
 			expect(readRecord(fx).coderSettlement?.state).toBe('settling');
 		}, 120_000);
 
+		test('a new timed-out attempt after the bound arms the timer again', async () => {
+			const fx = await outage(true);
+			setParkedCompletionReconcileRunner(fx.directory, async () => {});
+			pendingInternals.settlementRetryDelayMs = 1;
+			pendingInternals.maxSettlementRetryPasses = 2;
+			await deliverCompletion(fx);
+			await untilIdle();
+			pendingInternals.settlementRetryDelayMs = settlementRetryDelayMs;
+
+			await createMaintenance(fx)();
+
+			expect(readRecord(fx).coderSettlement?.state).toBe('settling');
+			expect(parkedCompletionReconcileTimerCountForTests()).toBe(1);
+		}, 120_000);
+
 		test('the disposer cancels the pending pass', async () => {
 			const fx = await outage(true);
 			const dispose = setParkedCompletionReconcileRunner(

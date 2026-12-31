@@ -67,6 +67,7 @@ import {
 	type BackgroundWorktreeDescriptor,
 	bindBackgroundCoderReservation,
 	buildBackgroundCompletionEventId,
+	CODER_SETTLEMENT_ALREADY_RECOVERED_REASON,
 	claimCoderSettlement,
 	claimDelegationIngestion,
 	claimTerminalCloseoutStep,
@@ -94,6 +95,7 @@ import {
 	putTerminalCloseoutAdvisory,
 	type ReplacePendingBackgroundAdvisoryResult,
 	readDurableIngestionOutcome,
+	readOpenCoderSettlementRecovered,
 	recordDelegationIngestionResult,
 	registerLegacyCoderSettlementReconciler,
 	registerTerminalCloseoutReconciler,
@@ -3133,6 +3135,40 @@ async function settleCoder(
 		// A durable successful post-Git receipt authorizes only handoff,
 		// terminal publication and cleanup; never invoke the merge adapter again.
 		return finishPublishedCoderWorktree(directory, record, operationId);
+	}
+	if (resumed && (await readOpenCoderSettlementRecovered(directory, record))) {
+		// #4331: `/swarm recover` finished the work between two attempts. Another
+		// attempt would read a removed lane or ingest the same mutation again.
+		const reason = CODER_SETTLEMENT_ALREADY_RECOVERED_REASON;
+		const closed = await observerInternals.updateCoderSettlement(
+			directory,
+			record.correlationId,
+			{
+				operationId,
+				state: 'preserved',
+				observedFiles: null,
+				outcome: {
+					kind: record.worktree ? 'standard-worktree' : 'shared-root',
+					result: 'failed',
+					reason,
+				},
+			},
+		);
+		if (!closed) {
+			return { ok: false, record, outcome: 'settlement persistence failed' };
+		}
+		// INTENTIONAL-EVENTLESS: post-claim terminal→terminal flip (issue #2700
+		// disposition), same as the shared-root failure path below.
+		const flipped = await appendDelegationTransition(
+			directory,
+			record.correlationId,
+			{ status: 'stale', expectedCurrentStatuses: ['completed'] },
+		);
+		return {
+			ok: false,
+			record: flipped ?? closed,
+			outcome: `stale: ${reason}`,
+		};
 	}
 
 	if (!record.worktree) {

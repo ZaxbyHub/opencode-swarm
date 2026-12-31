@@ -8853,6 +8853,10 @@ export function noteCoderSettlementRetry(
 	}
 }
 
+/** Reason of a settlement whose work `/swarm recover` recorded while it was open. */
+export const CODER_SETTLEMENT_ALREADY_RECOVERED_REASON =
+	'the work of this coder was already recovered and recorded, so there is nothing left to settle';
+
 /** Completed, claimed, and without any receipt that Git already changed state. */
 function isUnresolvedCoderSettlement(
 	record: BackgroundDelegationRecord,
@@ -8864,6 +8868,17 @@ function isUnresolvedCoderSettlement(
 		settlement?.state === 'settling' &&
 		settlement.outcome === undefined &&
 		settlement.sourceHeadAfterCommit === undefined
+	);
+}
+
+/** True when a recovery already recorded the work of an open settlement (#4331). */
+export async function readOpenCoderSettlementRecovered(
+	directory: string,
+	record: BackgroundDelegationRecord,
+): Promise<boolean> {
+	return (
+		isUnresolvedCoderSettlement(record) &&
+		(await isRecordLaunchProvenSettledByWorkflow(directory, record))
 	);
 }
 
@@ -8880,11 +8895,13 @@ function settlementReleaseOutcome(
 	reason: string,
 ): string {
 	const lane = record.worktree;
-	const task = record.planTaskId ?? record.evidenceTaskId ?? '';
-	const recover = `run /swarm recover ${task}, with --force if it reports that this process still owns the settlement`;
+	const task = record.planTaskId ?? record.evidenceTaskId;
+	const recover = task
+		? `run /swarm recover ${task}, with --force if it reports that this process still owns the settlement. If it finds nothing to recover, `
+		: '';
 	return lane
-		? `not settled: ${reason}. The work was not merged. It is kept in ${lane.worktreePath} on branch ${lane.branchName}. The coder slot is free for other tasks, but this session can still refuse a new dispatch of the same task while that lane exists. To recover the work, ${recover}. If it finds nothing to recover, review the lane, commit the work there, and merge the branch by hand`
-		: `not settled: ${reason}. The changes are kept in ${record.coderSettlement?.provenance.baseline.directory ?? 'the project directory'}, but they are not recorded as finished work. The coder slot is free. Review the changes, then ${recover}. If it finds nothing to recover, commit the changes by hand or dispatch the task again`;
+		? `not settled: ${reason}. The work was not merged. The lane is ${lane.worktreePath} on branch ${lane.branchName}. The coder slot is free for other tasks, but this session can still refuse a new dispatch of the same task while that lane exists. To recover the work, ${recover}review the lane, commit the work there, and merge the branch by hand`
+		: `not settled: ${reason}. The changes stay in ${record.coderSettlement?.provenance.baseline.directory ?? 'the project directory'}, but this settlement did not record them as finished work. The coder slot is free. Review the changes, then ${recover}commit the changes by hand or dispatch the task again`;
 }
 
 /**
@@ -8901,6 +8918,7 @@ function releaseUnresolvedCoderSettlement(
 	steps: BackgroundDelegationCloseout['steps'],
 	terminalEventId: string,
 	now: number,
+	recovered: boolean,
 ): Partial<BackgroundDelegationRecord> | null {
 	const settlement = record.coderSettlement;
 	if (!settlement || !isUnresolvedCoderSettlement(record)) return null;
@@ -8908,17 +8926,22 @@ function releaseUnresolvedCoderSettlement(
 	const cause = coderSettlementRetryReasons.get(
 		coderSettlementRetryKey(directory, record.correlationId),
 	);
-	const reason = `${cause ? `${cause}; ` : ''}the settlement did not finish in ${MAX_CLOSEOUT_REDRIVE_ATTEMPTS} retries`;
+	const reason = recovered
+		? CODER_SETTLEMENT_ALREADY_RECOVERED_REASON
+		: `${cause ? `${cause}; ` : ''}the settlement did not finish in ${MAX_CLOSEOUT_REDRIVE_ATTEMPTS} retries`;
 	const inbox = record.advisoryInbox;
 	const existing = record.closeoutAdvisories ?? [];
 	const eventId =
 		inbox === undefined
 			? terminalEventId
 			: `bgc1:settlement-released:${record.correlationId}`;
-	const entry = [
-		settlementReleaseOutcome(record, reason),
-		`not settled: ${reason}. The work was not merged and is kept. The coder slot is free`,
-	]
+	const messages = recovered
+		? [`closed: ${reason}. The coder slot is free`]
+		: [
+				settlementReleaseOutcome(record, reason),
+				`not settled: ${reason}. The work was not merged. The coder slot is free`,
+			];
+	const entry = messages
 		.map((outcome) =>
 			AdvisoryInboxSchema.safeParse({
 				eventId,
@@ -9064,6 +9087,7 @@ export async function noteTerminalCloseoutRedriveAttempt(
 							giveUp.steps,
 							current.terminalResult.eventId,
 							now,
+							await readOpenCoderSettlementRecovered(directory, current),
 						)
 					: null;
 				if (attempts === prior && !giveUp.changed && !release) return;

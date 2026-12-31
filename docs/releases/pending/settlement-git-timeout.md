@@ -11,6 +11,7 @@ issue: 4331
 - If every attempt fails, the plugin frees the coder slot, keeps the work where it is, and sends one notice. The notice names the git command that timed out, the lane path and branch, and the recovery steps. Nothing is merged.
 - The reason "shared-root HEAD changed before coder completion" is now used only when HEAD really changed. An unknown or unreadable HEAD has its own reason.
 - An attribution that is really unproven is still never merged.
+- If `/swarm recover` records the work while a retry is pending, the next replay closes the settlement and says so. It does not report the work as lost.
 
 ## Why
 
