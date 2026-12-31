@@ -473,17 +473,15 @@ async function recoverLockIfSafe(
 	if (owner) {
 		// Taking the token out is the right to recover an abandoned lock. Only one
 		// call of this process gets it: a second one could move the lock of the
-		// next holder. Other processes see a live pid and wait.
+		// next holder. Other processes see a live pid and wait. The first read can
+		// be older than an earlier recovery, so read again under this right.
 		if (abandonedLockTokens.delete(owner.owner_token)) {
 			let recovered = false;
 			try {
-				recovered = await claimAndRemoveLock(
-					paths,
-					parent,
-					owner,
-					true,
-					deadline,
-				);
+				const current = await readLockOwner(lockPath, expectedRoot);
+				recovered =
+					current?.owner_token === owner.owner_token &&
+					(await claimAndRemoveLock(paths, parent, owner, true, deadline));
 			} finally {
 				if (!recovered) recordAbandonedLock(owner.owner_token);
 			}

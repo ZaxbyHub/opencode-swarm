@@ -155,6 +155,36 @@ describe('receipt lock release (#4366)', () => {
 		expect(renames).toBe(1);
 	});
 
+	test('a late read of an abandoned lock never moves the next live lock', async () => {
+		const { directory, paths } = project();
+		_internals.isProcessAlive = async () => true;
+		_internals.rm = async () => {
+			throw lockError('EIO');
+		};
+		await withReceiptLedgerLock(directory, async () => undefined);
+		_internals.rm = original.rm;
+		const abandoned = fs.readFileSync(paths.lockTarget, 'utf8');
+		const live = JSON.stringify({
+			...JSON.parse(abandoned),
+			owner_token: 'next-live-holder',
+		});
+		fs.writeFileSync(paths.lockTarget, live);
+
+		let reads = 0;
+		_internals.readLockFile = async (lockPath) => {
+			reads += 1;
+			return reads === 1 ? abandoned : await original.readLockFile(lockPath);
+		};
+		let renames = 0;
+		_internals.rename = async (from, to) => {
+			renames += 1;
+			await original.rename(from, to);
+		};
+		await _internals.recoverLockIfSafe(paths);
+		expect(renames).toBe(0);
+		expect(fs.readFileSync(paths.lockTarget, 'utf8')).toBe(live);
+	});
+
 	test('a failed recovery leaves the abandoned lock recoverable', async () => {
 		const { directory } = project();
 		_internals.isProcessAlive = async () => true;
