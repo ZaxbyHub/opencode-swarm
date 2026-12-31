@@ -12,6 +12,7 @@ issue: 4331
 - The reason "shared-root HEAD changed before coder completion" is now used only when HEAD really changed. An unknown or unreadable HEAD has its own reason.
 - An attribution that is really unproven is still never merged.
 - If `/swarm recover` records the work while a retry is pending, the next replay closes the settlement and says so. It does not report the work as lost.
+- If a newer launch of the same task already uses the lane, the retry merges nothing, leaves the lane alone, and closes the older settlement with a notice.
 
 ## Why
 

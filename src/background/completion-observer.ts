@@ -21,6 +21,7 @@ import {
 	abortStandardWorktreeDispatch,
 	awaitingMergeByCallID,
 	cleanupStandardWorktreeForCallId,
+	findSupersedingLaneDispatch,
 	finishStandardWorktreeDispatch,
 	type StandardWorktreeDispatch,
 	standardWorktreeByCallID,
@@ -93,6 +94,7 @@ import {
 	promoteDelegationFallback,
 	putPendingBackgroundAdvisory,
 	putTerminalCloseoutAdvisory,
+	RECOVERY_SUPERSEDED_REASON,
 	type ReplacePendingBackgroundAdvisoryResult,
 	readCoderSettlementRecovery,
 	readDurableIngestionOutcome,
@@ -3136,35 +3138,48 @@ async function settleCoder(
 		// terminal publication and cleanup; never invoke the merge adapter again.
 		return finishPublishedCoderWorktree(directory, record, operationId);
 	}
-	let recovery: string | null = null;
-	if (resumed) {
-		try {
-			recovery = await readCoderSettlementRecovery(directory, record, {
-				strict: true,
-			});
-		} catch {
-			// The work can be recovered already: do not settle it a second time.
-			return retryPending(
-				`the recovery record .swarm/coder-settlements/${record.planTaskId ?? '<task>'}.json could not be read. Repair that file or move it aside before a recovery`,
-			);
+	// #4331: `/swarm recover` or a newer launch of the task can take the work or
+	// the lane between two attempts. Then this attempt must not read or merge it.
+	const closeIfTakenOver = async () => {
+		let reason: string | null = null;
+		if (resumed) {
+			try {
+				reason = await readCoderSettlementRecovery(directory, record, {
+					strict: true,
+				});
+			} catch {
+				return retryPending(
+					`the recovery record .swarm/coder-settlements/${record.planTaskId ?? '<task>'}.json could not be read. Keep that file, reconcile the work of the task, and only then move it aside`,
+				);
+			}
 		}
-	}
-	if (recovery) {
-		// #4331: `/swarm recover` finished the work between two attempts. Another
-		// attempt would read a removed lane or ingest the same mutation again.
+		const lane = record.worktree;
+		if (!reason && lane && !settlementResume(record)) {
+			const owner = findSupersedingLaneDispatch(
+				directory,
+				record.callID,
+				lane.worktreePath,
+				lane.branchName,
+			);
+			if (owner?.kind === 'uncertain') {
+				return retryPending(
+					`the owner of the lane could not be read (${owner.reason})`,
+				);
+			}
+			if (owner) reason = RECOVERY_SUPERSEDED_REASON;
+		}
+		if (!reason) return null;
 		const closed = await closeRecoveredCoderSettlement(
 			directory,
 			record.correlationId,
 			operationId,
-			recovery,
+			reason,
 		);
 		if (!closed) return retryPending('the recovery could not be recorded');
-		return {
-			ok: false,
-			record: closed,
-			outcome: `stale: ${recovery}`,
-		};
-	}
+		return { ok: false, record: closed, outcome: `stale: ${reason}` };
+	};
+	const takenOver = await closeIfTakenOver();
+	if (takenOver) return takenOver;
 
 	if (!record.worktree) {
 		const baseline = context.baseline;
@@ -3413,6 +3428,9 @@ async function settleCoder(
 			record,
 			outcome: 'worktree settlement retry pending: tracked identity changed',
 		};
+	// Last check: from here on the tracking entry keeps a new launch off the lane.
+	const takenOverLate = await closeIfTakenOver();
+	if (takenOverLate) return takenOverLate;
 	trackAwaitingWorktree(descriptor);
 	let handoffFailure: string | undefined;
 	const mergeResult = await finishStandardWorktreeDispatch(

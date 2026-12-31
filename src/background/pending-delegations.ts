@@ -87,7 +87,10 @@ import {
 	sameProjectRoot,
 } from '../utils/canonical-root.js';
 import * as logger from '../utils/logger.js';
-import { readCommittedSettlementForLaunch } from '../workflow/coder-settlement-launch-proof.js';
+import {
+	isLaunchSuperseded,
+	readCommittedSettlementForLaunch,
+} from '../workflow/coder-settlement-launch-proof.js';
 import { childActivityState, childBlocksStaleSweep } from './child-activity';
 import {
 	appendDelegationMaintenanceObservation,
@@ -8876,15 +8879,19 @@ const RECOVERY_REWORK_REASON =
 	'a recovery already recorded the changes of this coder, but the task needs rework';
 const RECOVERY_RECORDED_REASON =
 	'the work of this coder was already recovered and recorded, so there is nothing left to settle';
+/** The lane, or the shared root, now holds the unfinished work of that launch. */
+export const RECOVERY_SUPERSEDED_REASON =
+	'a newer launch of the same task took over, so this settlement merged and recorded nothing. Check in the project if the work of this coder is there';
 const RECOVERY_REASONS: readonly string[] = [
+	RECOVERY_SUPERSEDED_REASON,
 	RECOVERY_NO_CHANGE_REASON,
 	RECOVERY_REWORK_REASON,
 	RECOVERY_RECORDED_REASON,
 ];
 
 /**
- * What a recovery did with an open settlement, as the reason to close it, or
- * null when no recovery finished this launch (#4331). A shared-root launch with
+ * What a recovery or a newer launch did with an open settlement, as the reason
+ * to close it, or null when the launch is still open (#4331). A shared-root launch with
  * no accepted change has no lane to lose, so its replay can still settle.
  * `strict` throws when the recovery record exists but cannot be read.
  */
@@ -8902,7 +8909,20 @@ export async function readCoderSettlementRecovery(
 		`coder:${record.callID}`,
 		options,
 	);
-	if (!committed) return null;
+	if (!committed) {
+		try {
+			const superseded = await isLaunchSuperseded(
+				directory,
+				record.planTaskId,
+				`coder:${record.callID}`,
+				record.createdAt,
+			);
+			return superseded ? RECOVERY_SUPERSEDED_REASON : null;
+		} catch (error) {
+			if (options.strict) throw error;
+			return null;
+		}
+	}
 	if (!committed.accepted) {
 		return record.worktree ? RECOVERY_NO_CHANGE_REASON : null;
 	}
@@ -8977,7 +8997,7 @@ function releaseUnresolvedCoderSettlement(
 			? terminalEventId
 			: `bgc1:settlement-released:${record.correlationId}`;
 	const messages = recovery
-		? [`closed: ${reason}. The coder slot is free`]
+		? [`closed: ${reason}. This launch holds no coder slot any more`]
 		: [
 				settlementReleaseOutcome(record, reason),
 				`not settled: ${reason}. This settlement has not merged the work. The coder slot is free`,

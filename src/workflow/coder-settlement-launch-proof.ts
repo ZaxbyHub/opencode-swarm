@@ -79,3 +79,26 @@ export async function readCommittedSettlementForLaunch(
 		return null;
 	}
 }
+
+/**
+ * True when the WAL of the task belongs to another launch that was recorded
+ * after `launchedAt`: that launch now owns the task and its lane (#4331). Throws
+ * when the WAL exists but cannot be read.
+ */
+export async function isLaunchSuperseded(
+	directory: string,
+	taskId: string,
+	transitionId: string,
+	launchedAt: number,
+): Promise<boolean> {
+	const wal = await readWorkflowWalFile(
+		'coder-settlement',
+		launchSettlementWalPath(directory, taskId),
+		taskId,
+	);
+	return (
+		wal !== null &&
+		wal.transitionId !== transitionId &&
+		!(Date.parse(wal.recordedAt) <= launchedAt)
+	);
+}

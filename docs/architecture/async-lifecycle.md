@@ -81,6 +81,8 @@ A coder settlement whose attribution git call ran out of time stays open
 starts a maintenance pass, and the closeout journal bounds the replays to 5.
 When they are spent, the settlement becomes `preserved` and the record `stale`:
 the coder slot is free, the lane stays, and the parent gets one notice (#4331).
+A retry first checks that no recovery and no newer launch of the task took the
+work or the lane; if one did, it closes the settlement and merges nothing.
 
 ## 4. Side-effect parity matrix (sync `tool.execute.after` vs async observer)
 
