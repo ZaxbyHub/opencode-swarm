@@ -221,8 +221,11 @@ describe('#4331 shared root: the settlement WAL is already committed', () => {
 		}
 	});
 
-	test('an unreadable recovery record is retried, not settled again', async () => {
-		const fx = createFixture({ worktree: false });
+	test.each([
+		['shared root', false],
+		['worktree', true],
+	] as const)('%s: an unreadable recovery record is retried, and the notice names it', async (_arm, worktree) => {
+		const fx = createFixture({ worktree });
 		try {
 			await dispatchCoder(fx, { wal: true });
 			fx.setGit('timeout');
@@ -243,6 +246,15 @@ describe('#4331 shared root: the settlement WAL is already committed', () => {
 			const record = readRecord(fx);
 			expect(record.status).toBe('stale');
 			expect(record.coderSettlement?.state).toBe('preserved');
+			for (const text of [
+				record.coderSettlement?.outcome?.reason,
+				record.advisoryInbox?.message,
+			]) {
+				expect(text).toContain(
+					`coder-settlements/${TASK_ID}.json could not be`,
+				);
+				expect(text).not.toContain('timed out');
+			}
 		} finally {
 			cleanUp(fx);
 		}

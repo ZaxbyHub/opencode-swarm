@@ -8839,7 +8839,7 @@ function coderSettlementRetryKey(
 	return `${canonicalRootKeyFresh(directory)}\0${correlationId}`;
 }
 
-/** Note why a settlement attempt must be retried. A named timeout stays. */
+/** Note why an attempt must be retried. A named timeout outlives `git failed`. */
 export function noteCoderSettlementRetry(
 	directory: string,
 	correlationId: string,
@@ -8847,7 +8847,7 @@ export function noteCoderSettlementRetry(
 ): void {
 	const key = coderSettlementRetryKey(directory, correlationId);
 	const prior = coderSettlementRetryReasons.get(key);
-	if (prior?.includes('timed out') && !reason.includes('timed out')) return;
+	if (prior?.includes('timed out') && reason.startsWith('git failed')) return;
 	coderSettlementRetryReasons.delete(key);
 	coderSettlementRetryReasons.set(key, reason);
 	if (coderSettlementRetryReasons.size > MAX_CODER_SETTLEMENT_RETRY_REASONS) {

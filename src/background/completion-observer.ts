@@ -3144,7 +3144,9 @@ async function settleCoder(
 			});
 		} catch {
 			// The work can be recovered already: do not settle it a second time.
-			return retryPending('the recovery record of the task could not be read');
+			return retryPending(
+				`the recovery record .swarm/coder-settlements/${record.planTaskId ?? '<task>'}.json could not be read. Repair that file or move it aside before a recovery`,
+			);
 		}
 	}
 	if (recovery) {
