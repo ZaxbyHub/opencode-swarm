@@ -39,7 +39,7 @@ Flags:
   --rounds <N>            max iterative research rounds, 1..4
   --brief                 emit a short brief instead of a full cited report
 
-Requires council.general.enabled: true and either searchProvider "keenable" (no key needed) or a configured search API key (Tavily, Brave, SpecStream or SearchApi)
+Requires council.general.enabled: true and either searchProvider "keenable" (no key needed), SpecStream or SearchApi env keys, or a Tavily/Brave key in council.general.searchApiKey or TAVILY_API_KEY/BRAVE_SEARCH_API_KEY
 in the resolved config: global ~/.config/opencode/opencode-swarm.json, then project
 .opencode/opencode-swarm.json overrides.`;
 

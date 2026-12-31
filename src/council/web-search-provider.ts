@@ -13,7 +13,7 @@
  *   - WebSearchError       — HTTP failure (4xx/5xx, network, timeout)
  * Malformed but successful responses produce an empty result array, never throw.
  * SearchApi is the exception: it can report a failed search inside a 200 reply,
- * so a reply that is neither results nor a confirmed empty search throws.
+ * so a successful status with malformed result rows still throws.
  */
 
 import { withTimeoutSignal } from '../utils/timeout.js';
@@ -83,9 +83,9 @@ interface BraveResponse {
  * AbortSignal.timeout is available on every supported runtime (Bun >= 1.3,
  * Node >= 17.3; this repo pins Node >= 22.13).
  */
-const SEARCH_TIMEOUT_MS = 6_000;
+export const SEARCH_TIMEOUT_MS = 6_000;
 /** A live Google search through SearchApi can take longer than 6 s. */
-const SEARCHAPI_TIMEOUT_MS = 15_000;
+export const SEARCHAPI_TIMEOUT_MS = 15_000;
 
 export class TavilyProvider implements WebSearchProvider {
 	constructor(private readonly apiKey: string) {}
@@ -477,12 +477,8 @@ interface SearchApiRow {
 
 interface SearchApiResponse {
 	search_metadata?: { status?: unknown };
-	error?: unknown;
 	organic_results?: unknown;
 }
-
-/** The `error` text SearchApi sends when Google found nothing for the query. */
-const SEARCHAPI_NO_RESULTS = "Google didn't return any results.";
 
 /**
  * SearchApi Google Search API (`GET /api/v1/search?engine=google`). Results are
@@ -574,20 +570,13 @@ export class SearchApiProvider implements WebSearchProvider {
 		const body = outcome.body as SearchApiResponse | null;
 		const rows = body?.organic_results;
 		const succeeded = body?.search_metadata?.status === 'Success';
-		const reportedError = body?.error ?? undefined;
-		// `error` is checked before the rows: a failed search must not be reported
-		// as an empty one, or the council would treat it as "nothing was found".
-		if (
-			!succeeded ||
-			(reportedError !== undefined && reportedError !== SEARCHAPI_NO_RESULTS)
-		) {
+		if (!succeeded) {
 			throw new WebSearchError(
 				`SearchApi did not complete the search (HTTP ${outcome.status}) for query "${query}"`,
 			);
 		}
-		if (reportedError !== undefined || rows === undefined || rows === null) {
-			return [];
-		}
+		if (rows === undefined || rows === null) return [];
+		if (Array.isArray(rows) && rows.length === 0) return [];
 
 		const mapped: WebSearchResult[] = [];
 		if (Array.isArray(rows)) {
@@ -595,7 +584,6 @@ export class SearchApiProvider implements WebSearchProvider {
 				const result = toSearchApiResult(row, query);
 				if (result) mapped.push(result);
 			}
-			if (rows.length === 0) return [];
 		}
 		if (mapped.length === 0) {
 			throw new WebSearchError(
@@ -692,6 +680,11 @@ export function createWebSearchProvider(
 			throw new WebSearchConfigError(
 				'No API key for search provider "specstream". Export SPECSTREAM_API_KEY ' +
 					'(council.general.searchApiKey is not used for SpecStream). Keys: https://specstream.ai/workspace/keys',
+			);
+		}
+		if (!/^[\x21-\x7e]+$/.test(key)) {
+			throw new WebSearchConfigError(
+				'SPECSTREAM_API_KEY contains characters that are not valid in an HTTP header. Export the key again without spaces, line breaks or quotes from another alphabet.',
 			);
 		}
 		return new SpecStreamProvider(key);

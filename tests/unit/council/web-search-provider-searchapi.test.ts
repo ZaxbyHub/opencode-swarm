@@ -14,6 +14,7 @@ interface Call {
 
 const REAL_FETCH = globalThis.fetch;
 const SAVED_ENV = process.env.SEARCHAPI_API_KEY;
+const SAVED_SPECSTREAM_ENV = process.env.SPECSTREAM_API_KEY;
 const OK = { search_metadata: { status: 'Success' } };
 const NO_RESULTS = "Google didn't return any results.";
 let calls: Call[];
@@ -52,12 +53,15 @@ async function failure(key = 'k'): Promise<WebSearchError> {
 beforeEach(() => {
 	calls = [];
 	delete process.env.SEARCHAPI_API_KEY;
+	delete process.env.SPECSTREAM_API_KEY;
 });
 
 afterEach(() => {
 	globalThis.fetch = REAL_FETCH;
 	if (SAVED_ENV === undefined) delete process.env.SEARCHAPI_API_KEY;
 	else process.env.SEARCHAPI_API_KEY = SAVED_ENV;
+	if (SAVED_SPECSTREAM_ENV === undefined) delete process.env.SPECSTREAM_API_KEY;
+	else process.env.SPECSTREAM_API_KEY = SAVED_SPECSTREAM_ENV;
 });
 
 describe('SearchApiProvider request shape', () => {
@@ -202,24 +206,43 @@ describe('SearchApiProvider result mapping', () => {
 	});
 });
 
-describe('SearchApiProvider empty search versus failed search', () => {
-	test('a confirmed empty search returns no results', async () => {
-		for (const body of [
-			{ ...OK, error: NO_RESULTS },
-			{ ...OK, organic_results: [] },
-			OK,
-		]) {
+describe('SearchApiProvider empty search versus failed search (FB-001)', () => {
+	test('a confirmed empty search returns no results despite vendor error text', async () => {
+		for (const error of [NO_RESULTS, 'Google did not find matches']) {
+			for (const organic_results of [undefined, []]) {
+				stubFetch(() => jsonResponse({ ...OK, error, organic_results }));
+				expect(await new SearchApiProvider('k').search('q', 5)).toEqual([]);
+			}
+		}
+		for (const body of [{ ...OK, organic_results: [] }, OK]) {
 			stubFetch(() => jsonResponse(body));
 			expect(await new SearchApiProvider('k').search('q', 5)).toEqual([]);
 		}
 	});
 
+	test('valid rows win over sentinel-like error text', async () => {
+		stubFetch(() =>
+			jsonResponse({
+				...OK,
+				error: NO_RESULTS,
+				organic_results: [row(1)],
+			}),
+		);
+		expect(await new SearchApiProvider('k').search('q', 5)).toEqual([
+			{
+				title: 'Title 1',
+				url: 'https://example.com/1',
+				snippet: 'Snippet 1',
+				query: 'q',
+			},
+		]);
+	});
+
 	test('a 200 reply that reports a failure throws, even when it has rows', async () => {
 		for (const body of [
-			{ ...OK, error: 'Something failed', organic_results: [row(1)] },
-			{ ...OK, error: { code: 'x' } },
 			{ search_metadata: { status: 'Error' }, organic_results: [row(1)] },
 			{ search_metadata: { status: 'Processing' }, error: NO_RESULTS },
+			{ search_metadata: { status: 'Failed' }, organic_results: [] },
 			{ search_metadata: {}, organic_results: [] },
 			{ error: NO_RESULTS },
 			{},
@@ -296,7 +319,7 @@ describe('createWebSearchProvider with searchProvider "searchapi"', () => {
 		}
 	});
 
-	test('a key that cannot be sent in a header is refused without being quoted', () => {
+	test('SearchApi rejects a key that cannot be sent in a header without quoting it', () => {
 		for (const key of [
 			'sa-SEC\nRET',
 			'sa-SEC RET',
@@ -314,6 +337,22 @@ describe('createWebSearchProvider with searchProvider "searchapi"', () => {
 			expect((error as Error).message).toContain('not valid in an HTTP header');
 			expect((error as Error).message).not.toContain('SEC');
 		}
+	});
+
+	test('SpecStream rejects a key that cannot be sent in a header (FB-009)', () => {
+		const specstreamBase: GeneralCouncilConfig = {
+			...base,
+			searchProvider: 'specstream',
+		};
+		// Trim contract: a padded but otherwise valid key must be accepted.
+		process.env.SPECSTREAM_API_KEY = '  ss-FAKE  ';
+		expect(() => createWebSearchProvider(specstreamBase)).not.toThrow();
+		// Guard contract: an invalid internal character must be rejected,
+		// even though surrounding whitespace is normalized away.
+		process.env.SPECSTREAM_API_KEY = 'ss-FAKE\nKEY';
+		expect(() => createWebSearchProvider(specstreamBase)).toThrow(
+			/SPECSTREAM_API_KEY contains characters that are not valid in an HTTP header/,
+		);
 	});
 
 	test('sends the trimmed SEARCHAPI_API_KEY and never the shared searchApiKey', async () => {

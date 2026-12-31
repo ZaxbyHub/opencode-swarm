@@ -106,6 +106,18 @@ describe('Keenable wiring surfaces (PR #3753)', () => {
 		expect(checked).toBeGreaterThanOrEqual(4);
 	});
 
+	test('command help names the Tavily/Brave key paths (FB-004)', () => {
+		expect(read('src/commands/registry.ts')).toContain(
+			'Tavily/Brave: searchApiKey or env',
+		);
+		expect(read('src/commands/council.ts')).toContain(
+			'Tavily or Brave search API key in council.general.searchApiKey',
+		);
+		expect(read('src/commands/deep-research.ts')).toContain(
+			'Tavily/Brave key in council.general.searchApiKey',
+		);
+	});
+
 	test('docs/council/README.md documents Keenable freshness, privacy and limits', () => {
 		const doc = read('docs/council/README.md');
 		expect(doc).toContain('freshness is not mapped for Keenable');

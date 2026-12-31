@@ -1714,11 +1714,11 @@ export const COMMAND_REGISTRY = {
 			'Generalist (reviewer model), Skeptic (critic model), and Domain Expert (SME model). ' +
 			'The architect first runs 1–3 targeted web searches and passes a compiled RESEARCH CONTEXT ' +
 			'to all three agents before dispatching them in parallel. ' +
-			'Agents deliberate using the NSED peer-review protocol (Round 1 independent analysis, ' +
+			'Agents deliberate using the NSED peer-review protocol (Round 1 independent, ' +
 			'Round 2 MAINTAIN/CONCEDE/NUANCE for disagreements). ' +
-			'The architect synthesizes the final answer directly from convene_general_council output. ' +
-			'--spec-review switches to single-pass advisory mode for spec review. ' +
-			'Requires council.general.enabled and a search key (Keenable: none; env: SPECSTREAM_API_KEY, SEARCHAPI_API_KEY) in the resolved config: global ~/.config/opencode/opencode-swarm.json, project .opencode/opencode-swarm.json overrides.' +
+			'The architect synthesizes the final answer from convene_general_council output. ' +
+			'--spec-review switches to single-pass advisory mode. ' +
+			'Requires council.general.enabled and a search key (Keenable: none; env: SPECSTREAM_API_KEY, SEARCHAPI_API_KEY; Tavily/Brave: searchApiKey or env) in the resolved config: global ~/.config/opencode/opencode-swarm.json, project .opencode/opencode-swarm.json overrides.' +
 			BUNDLED_WORKFLOW_REFUSAL_NOTE,
 		category: 'agent',
 		toolPolicy: 'none',
@@ -1949,7 +1949,7 @@ export const COMMAND_REGISTRY = {
 			'Launch a multi-source, fact-checked deep research pass and synthesize a cited report [question]',
 		args: '<question> [--depth standard|exhaustive] [--max-researchers 1..6] [--rounds 1..4] [--brief]',
 		details:
-			'Runs the orchestrator-worker deep-research protocol: the architect decomposes the question into subtopics, gathers evidence with web_search and web_fetch across up to N iterative rounds, dispatches parallel sme synthesis workers, verifies every claim against cited sources with dual reviewers, challenges high-stakes claims with the critic, and presents a cited report in chat. Read-only — does not mutate source code, delegate to coder, or call declare_scope. Requires council.general.enabled and a search key (Keenable: none; env: SPECSTREAM_API_KEY, SEARCHAPI_API_KEY).' +
+			'Runs the orchestrator-worker deep-research protocol: the architect decomposes the question into subtopics, gathers evidence with web_search and web_fetch across up to N iterative rounds, dispatches parallel sme synthesis workers, verifies every claim against cited sources with dual reviewers, challenges high-stakes claims with the critic, and presents a cited report in chat. Read-only — does not mutate source code, delegate to coder, or call declare_scope. Requires council.general.enabled and a search key (Keenable: none; env: SPECSTREAM_API_KEY, SEARCHAPI_API_KEY; Tavily/Brave: council.general.searchApiKey or env).' +
 			BUNDLED_WORKFLOW_REFUSAL_NOTE,
 		category: 'agent',
 		toolPolicy: 'none',

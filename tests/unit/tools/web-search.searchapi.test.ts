@@ -112,6 +112,18 @@ describe('web_search with searchProvider "searchapi"', () => {
 		});
 	});
 
+	test('unknown vendor error text with success and no rows is an empty result', async () => {
+		stubReply({
+			search_metadata: { status: 'Success' },
+			error: 'Google found nothing for this query',
+		});
+		expect(JSON.parse(await runTool({ query: 'q' }))).toMatchObject({
+			success: true,
+			totalResults: 0,
+			results: [],
+		});
+	});
+
 	test('without SEARCHAPI_API_KEY it reports the missing key and sends nothing', async () => {
 		delete process.env.SEARCHAPI_API_KEY;
 		stubReply({});
