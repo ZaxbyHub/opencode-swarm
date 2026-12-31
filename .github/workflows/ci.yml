@@ -2105,7 +2105,8 @@ jobs:
         #   1. node scripts/repro-2910-v2.mjs — Node-side DUAL-SHAPE + bounded
         #      setup() timing: asserts the default export carries { id,
         #      server, setup } and that setup() resolves within the same
-        #      deadline class as repro-704 (min-of-2 reps <= 400 ms).
+        #      deadline class as repro-704 (one try <= 400 ms, at most 5
+        #      tries; scripts/repro-2910-v2-timing.mjs, issue #4374).
         #   2. node scripts/repro-2910-v2-host.mjs — pinned REAL v2 host
         #      (npm @opencode/cli@2.0.29 installed into a temp prefix): an
         #      AUTH-FREE load proof — the loading-plugin line, the swarm

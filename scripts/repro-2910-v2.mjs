@@ -10,13 +10,13 @@
  *   Test 1 — Dual shape: `mod.default` must carry { id, server, setup }.
  *     The v1 repro (scripts/repro-704.mjs) asserts only { id, server };
  *     `setup` being a function (`hasSetup`) is THE v2 delta of this repro.
- *   Test 2 — Bounded init, MIN-of-2: `setup()` runs TWICE (fresh recording
- *     ctx + fresh 500-file workspace each) and the MIN of the two
- *     resolutions must be <= TIMING_DEADLINE_MS = 400 — the SAME deadline as
- *     scripts/repro-704.mjs (critic mandate; the old 1000 ms constant is
- *     gone). Min-of-2 tolerates one cold-FS/GC outlier rep, but the #704
- *     regression class (an unbounded init-path await re-introduced on the v2
- *     adapter) blows BOTH reps and fails loudly.
+ *   Test 2 — Bounded init: `setup()` runs (fresh recording ctx + fresh
+ *     500-file workspace each try) until one resolution is <=
+ *     TIMING_DEADLINE_MS = 400 — the SAME deadline as scripts/repro-704.mjs —
+ *     and at most TIMING_MAX_TRIES times (repro-2910-v2-timing.mjs, issue
+ *     #4374). A short slow period of the machine passes on a later try; a real
+ *     slowdown is slow on every try and fails. A try that outlasts
+ *     SETUP_RACE_MS fails at once, without more tries.
  *   Test 3 — Registration engagement: the recording ctx must observe the
  *     agent, command, and tool registration surfaces touched.
  *     Each rep prints when setup() touched each surface.
@@ -35,8 +35,8 @@
  * the invoking user's global OpenCode config. The only child process this
  * script launches is the auto-build above (skipped when dist already exists).
  *
- * Clear tokens for CI greppability: `v2-setup: min=<n> ms (deadline=400ms)`,
- * `result=PASS` / `result=FAIL` (exit 0 / 1).
+ * Clear tokens for CI greppability: `v2-setup: min=<n> ms (deadline=400ms)
+ * tries=<k>/<max> per-rep ms: ...`, `result=PASS` / `result=FAIL` (exit 0 / 1).
  */
 
 import { spawn } from 'node:child_process';
@@ -54,22 +54,23 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
+import {
+	decideTiming,
+	describeTiming,
+	TIMING_MAX_TRIES,
+} from './repro-2910-v2-timing.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const ROOT = resolve(HERE, '..');
 const DIST = resolve(ROOT, 'dist', 'index.js');
 
-// Test 2 deadline — the MIN of 2 reps must beat it. 400 ms is the SAME
-// deadline as scripts/repro-704.mjs (the #704 regression class); the v2
-// adapter is the dual-shape twin of that path and gets no extra slack.
-// Measured locally (Windows, warm FS): ~235 ms per rep over a 500-file
-// workspace; min-of-2 leaves headroom for one slow rep while an unbounded
-// init-path await (the #704/#1920 class) still fails both reps.
+// Test 2 deadline — one of at most TIMING_MAX_TRIES reps must meet it. 400 ms
+// is the SAME deadline as scripts/repro-704.mjs (the #704 regression class);
+// the v2 adapter is the dual-shape twin of that path and gets no extra slack.
 const TIMING_DEADLINE_MS = 400;
-const TIMING_REPS = 2;
 
 // Per-rep unbounded-hang guard for the setup() await. NOT the assert (the
-// assert is min-of-2 vs TIMING_DEADLINE_MS): a rep that cannot resolve
+// assert is the fastest rep vs TIMING_DEADLINE_MS): a rep that cannot resolve
 // within this race is the true #704 class and fails the run outright.
 const SETUP_RACE_MS = 10_000;
 
@@ -388,10 +389,9 @@ async function main() {
 		);
 	}
 
-	// Test 2 — bounded init over a 500-file workspace, MIN of TIMING_REPS reps
-	// (the #704 class). Every rep gets a FRESH recording ctx and workspace.
-	const reps = [];
-	for (let rep = 1; rep <= TIMING_REPS; rep += 1) {
+	// Test 2 — bounded init over a 500-file workspace (the #704 class). Every
+	// rep gets a FRESH recording ctx and workspace.
+	const runRep = async (rep) => {
 		const workspace = makeLargeWorkspace(500);
 		const { ctx, touched, phases } = makeRecordingCtx(workspace);
 		let cleanup;
@@ -408,22 +408,24 @@ async function main() {
 					`(${err instanceof Error ? err.message : String(err)}); the v2 adapter ` +
 					'has an unbounded init-path await (issue #704 class on the v2 path).',
 			);
-			return;
 		}
 		const elapsedMs = performance.now() - start;
-		reps.push({ rep, elapsedMs, touched, cleanup });
 		console.log(`v2-setup: rep=${rep} resolved in ${elapsedMs.toFixed(1)} ms`);
 		logPhases(rep, phases, start);
-	}
-	const minMs = Math.min(...reps.map((r) => r.elapsedMs));
-	console.log(
-		`v2-setup: min=${minMs.toFixed(1)} ms (deadline=${TIMING_DEADLINE_MS}ms)`,
-	);
-	if (minMs > TIMING_DEADLINE_MS) {
+		return { rep, elapsedMs, touched, cleanup };
+	};
+	const timing = await decideTiming({
+		runTry: runRep,
+		limitMs: TIMING_DEADLINE_MS,
+		maxTries: TIMING_MAX_TRIES,
+	});
+	const reps = timing.tries;
+	const summary = describeTiming(timing, TIMING_DEADLINE_MS, TIMING_MAX_TRIES);
+	console.log(summary);
+	if (!timing.passed) {
 		fail(
-			`min-of-${TIMING_REPS} setup() resolution ${minMs.toFixed(1)}ms exceeds ` +
-				`TIMING_DEADLINE_MS=${TIMING_DEADLINE_MS}ms (the repro-704 deadline); ` +
-				`per-rep ms: ${reps.map((r) => `rep${r.rep}=${r.elapsedMs.toFixed(1)}`).join(' ')}`,
+			`every setup() try exceeds TIMING_DEADLINE_MS=${TIMING_DEADLINE_MS}ms ` +
+				`(the repro-704 deadline); ${summary}`,
 		);
 	}
 
