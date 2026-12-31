@@ -1,0 +1,118 @@
+/**
+ * #4366 AC3: a lock that its own process could not delete must not block the
+ * later calls of that process for as long as it lives.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+	_internals,
+	type ReceiptLedgerPaths,
+	resolveReceiptLedgerPaths,
+	withReceiptLedgerLock,
+} from '../../../src/hooks/knowledge-receipt-ledger-storage.js';
+import { createSafeTestDir } from '../../helpers/safe-test-dir.js';
+
+const cleanups: Array<() => void> = [];
+const original = { ..._internals };
+
+afterEach(() => {
+	Object.assign(_internals, original);
+	while (cleanups.length > 0) cleanups.pop()?.();
+});
+
+function project(): { directory: string; paths: ReceiptLedgerPaths } {
+	const fixture = createSafeTestDir('receipt-lock-release-');
+	cleanups.push(fixture.cleanup);
+	fs.mkdirSync(path.join(fixture.dir, '.git'));
+	return {
+		directory: fixture.dir,
+		paths: resolveReceiptLedgerPaths(fixture.dir),
+	};
+}
+
+function lockError(code: string): NodeJS.ErrnoException {
+	return Object.assign(new Error(`${code}: injected lock failure`), { code });
+}
+
+describe('receipt lock release (#4366)', () => {
+	test('a short EPERM on release leaves no lock file', async () => {
+		const { directory, paths } = project();
+		_internals.platform = () => 'win32';
+		let calls = 0;
+		_internals.rm = async (...args) => {
+			calls += 1;
+			if (calls === 1) throw lockError('EPERM');
+			await original.rm(...args);
+		};
+
+		expect(await withReceiptLedgerLock(directory, async () => 1)).toBe(1);
+		expect(calls).toBe(2);
+		expect(fs.existsSync(paths.lockTarget)).toBe(false);
+	});
+
+	for (const platform of ['win32', 'linux'] as const) {
+		test(`a failed release does not block the next call (${platform})`, async () => {
+			const { directory, paths } = project();
+			_internals.platform = () => platform;
+			// This process is alive, so only the release record can free the lock.
+			_internals.isProcessAlive = async () => true;
+			_internals.rm = async () => {
+				throw lockError('EPERM');
+			};
+			expect(await withReceiptLedgerLock(directory, async () => 1)).toBe(1);
+			expect(fs.existsSync(paths.lockTarget)).toBe(true);
+
+			_internals.rm = original.rm;
+			expect(await withReceiptLedgerLock(directory, async () => 2)).toBe(2);
+			expect(fs.existsSync(paths.lockTarget)).toBe(false);
+		});
+	}
+
+	test('the release record frees only the lock that failed to release', async () => {
+		const { directory, paths } = project();
+		_internals.platform = () => 'linux';
+		_internals.isProcessAlive = async () => true;
+		_internals.rm = async () => {
+			throw lockError('EPERM');
+		};
+		await withReceiptLedgerLock(directory, async () => undefined);
+		_internals.rm = original.rm;
+
+		// Another holder now owns the same path, under its own token.
+		const holder = JSON.parse(fs.readFileSync(paths.lockTarget, 'utf8'));
+		holder.owner_token = 'other-holder';
+		fs.writeFileSync(paths.lockTarget, `${JSON.stringify(holder)}\n`);
+
+		await expect(
+			withReceiptLedgerLock(directory, async () => undefined),
+		).rejects.toMatchObject({ code: 'lock_timeout' });
+		expect(fs.readFileSync(paths.lockTarget, 'utf8')).toContain('other-holder');
+	});
+
+	test('a failure after the lock file was created leaves no lock', async () => {
+		const { directory, paths } = project();
+		let opened = 0;
+		_internals.openLock = async (lockPath) => {
+			opened += 1;
+			const handle = await original.openLock(lockPath);
+			if (opened === 1) {
+				handle.sync = async () => {
+					throw lockError('EIO');
+				};
+			}
+			return handle;
+		};
+
+		await expect(
+			withReceiptLedgerLock(directory, async () => undefined),
+		).rejects.toMatchObject({
+			code: 'store_unavailable',
+			message: 'EIO: injected lock failure',
+		});
+		expect(fs.existsSync(paths.lockTarget)).toBe(false);
+		expect(await withReceiptLedgerLock(directory, async () => 'next')).toBe(
+			'next',
+		);
+	});
+});

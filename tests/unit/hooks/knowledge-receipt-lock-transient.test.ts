@@ -1,0 +1,192 @@
+/**
+ * #4366: on Windows a short EPERM or EBUSY on the receipt lock file is waited
+ * out inside the lock budget. A lasting error keeps its own text and code.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+	_internals,
+	type ReceiptLedgerPaths,
+	resolveReceiptLedgerPaths,
+	withReceiptLedgerLock,
+} from '../../../src/hooks/knowledge-receipt-ledger-storage.js';
+import { createSafeTestDir } from '../../helpers/safe-test-dir.js';
+
+const cleanups: Array<() => void> = [];
+const original = { ..._internals };
+
+afterEach(() => {
+	Object.assign(_internals, original);
+	while (cleanups.length > 0) cleanups.pop()?.();
+});
+
+function project(): { directory: string; paths: ReceiptLedgerPaths } {
+	const fixture = createSafeTestDir('receipt-lock-transient-');
+	cleanups.push(fixture.cleanup);
+	fs.mkdirSync(path.join(fixture.dir, '.git'));
+	const paths = resolveReceiptLedgerPaths(fixture.dir);
+	fs.mkdirSync(paths.swarmDir);
+	_internals.platform = () => 'win32';
+	return { directory: fixture.dir, paths };
+}
+
+function writeOwner(
+	paths: ReceiptLedgerPaths,
+	token: string,
+	pid: number,
+): void {
+	fs.writeFileSync(
+		paths.lockTarget,
+		`${JSON.stringify({
+			owner_token: token,
+			pid,
+			created_at_ms: 1_700_000_000_000,
+			root_identity: paths.root,
+		})}\n`,
+	);
+}
+
+function lockError(code: string): NodeJS.ErrnoException {
+	return Object.assign(new Error(`${code}: injected lock failure`), { code });
+}
+
+type Operation = 'openLock' | 'readLockFile' | 'stat' | 'rename' | 'rm';
+
+/** Fail the first `times` calls of one lock file operation. */
+function failFirst(operation: Operation, code: string, times: number) {
+	const calls = { count: 0 };
+	const run = original[operation] as (...args: unknown[]) => Promise<unknown>;
+	Object.assign(_internals, {
+		[operation]: async (...args: unknown[]) => {
+			calls.count += 1;
+			if (calls.count <= times) throw lockError(code);
+			return await run(...args);
+		},
+	});
+	return calls;
+}
+
+function leftovers(paths: ReceiptLedgerPaths): string[] {
+	return fs
+		.readdirSync(paths.swarmDir)
+		.filter((name) => name.includes('.recovering') || name.endsWith('.lock'));
+}
+
+describe('receipt lock: short Windows errors (#4366)', () => {
+	for (const code of ['EPERM', 'EBUSY']) {
+		test(`waits out ${code} when it opens the lock file`, async () => {
+			const { directory, paths } = project();
+			const calls = failFirst('openLock', code, 2);
+
+			expect(await withReceiptLedgerLock(directory, async () => 'done')).toBe(
+				'done',
+			);
+			expect(calls.count).toBe(3);
+			expect(fs.existsSync(paths.lockTarget)).toBe(false);
+		});
+	}
+
+	for (const operation of ['stat', 'readLockFile', 'rename', 'rm'] as const) {
+		test(`waits out EPERM from ${operation} while it recovers a dead lock`, async () => {
+			const { directory, paths } = project();
+			writeOwner(paths, 'dead-owner', 999_999);
+			_internals.isProcessAlive = async (pid) => pid === process.pid;
+			const calls = failFirst(operation, 'EPERM', 1);
+
+			expect(await withReceiptLedgerLock(directory, async () => 'done')).toBe(
+				'done',
+			);
+			expect(calls.count).toBeGreaterThan(1);
+			expect(leftovers(paths)).toEqual([]);
+		});
+	}
+
+	test('a wait during restore never replaces a successor lock', async () => {
+		const { paths } = project();
+		writeOwner(paths, 'first-owner', 999_999);
+		let alive = false;
+		_internals.isProcessAlive = async () => alive;
+		// The claimed lock turns out to be live, so recovery must put it back.
+		_internals.afterRecoveryRename = async () => {
+			alive = true;
+		};
+		let renames = 0;
+		_internals.rename = async (from, to) => {
+			renames += 1;
+			if (renames === 2) {
+				writeOwner(paths, 'successor-owner', process.pid);
+				throw lockError('EPERM');
+			}
+			await original.rename(from, to);
+		};
+
+		await expect(_internals.recoverLockIfSafe(paths)).rejects.toMatchObject({
+			code: 'store_unavailable',
+		});
+		expect(renames).toBe(2);
+		expect(fs.readFileSync(paths.lockTarget, 'utf8')).toContain(
+			'successor-owner',
+		);
+	});
+});
+
+describe('receipt lock: lasting errors stay store errors (#4366)', () => {
+	test('an EPERM that lasts for the full budget keeps its own text', async () => {
+		const { directory } = project();
+		const calls = failFirst('openLock', 'EPERM', Number.POSITIVE_INFINITY);
+		let ran = false;
+
+		await expect(
+			withReceiptLedgerLock(directory, async () => {
+				ran = true;
+			}),
+		).rejects.toMatchObject({
+			code: 'store_unavailable',
+			message: 'EPERM: injected lock failure',
+		});
+		expect(calls.count).toBeGreaterThan(1);
+		expect(ran).toBe(false);
+	});
+
+	test('a lasting EPERM in lock recovery is not reported as lock_timeout', async () => {
+		const { directory, paths } = project();
+		writeOwner(paths, 'dead-owner', 999_999);
+		_internals.isProcessAlive = async () => false;
+		failFirst('rename', 'EPERM', Number.POSITIVE_INFINITY);
+
+		await expect(
+			withReceiptLedgerLock(directory, async () => undefined),
+		).rejects.toMatchObject({
+			code: 'store_unavailable',
+			message: 'EPERM: injected lock failure',
+		});
+	});
+
+	test('other platforms and other errors fail at the first attempt', async () => {
+		const { directory } = project();
+		_internals.platform = () => 'linux';
+		const onLinux = failFirst('openLock', 'EPERM', 1);
+		await expect(
+			withReceiptLedgerLock(directory, async () => undefined),
+		).rejects.toMatchObject({ code: 'store_unavailable' });
+		expect(onLinux.count).toBe(1);
+
+		_internals.platform = () => 'win32';
+		const noSpace = failFirst('openLock', 'ENOSPC', 1);
+		await expect(
+			withReceiptLedgerLock(directory, async () => undefined),
+		).rejects.toMatchObject({ code: 'store_unavailable' });
+		expect(noSpace.count).toBe(1);
+	});
+
+	test('a live holder still ends as lock_timeout', async () => {
+		const { directory, paths } = project();
+		writeOwner(paths, 'live-owner', process.pid);
+
+		await expect(
+			withReceiptLedgerLock(directory, async () => undefined),
+		).rejects.toMatchObject({ code: 'lock_timeout' });
+		expect(fs.readFileSync(paths.lockTarget, 'utf8')).toContain('live-owner');
+	});
+});
