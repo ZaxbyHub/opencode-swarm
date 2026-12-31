@@ -477,6 +477,100 @@ already built can keep their runners.
 `merge_group`, so a pull request cannot exercise the hosted route. The first
 merge group with the switch on is its first real run.
 
+### Coverage shard runner trial — passed, switch off (2026-12-31)
+
+**Decision: turn `COVERAGE_HOSTED` off and keep the coverage shards on the
+self-hosted Linux pool.** The trial of the record above passed: hosted runners
+can do the work. The readings do not show that merge groups end earlier, so
+that record's rule for the time after a pass turns the switch off.
+
+The switch was on from 2026-12-31 05:13 UTC to 19:18 UTC. `UNIT_MAC_POOL`
+did not change, and every counted run had three unit cells on the Mac pool.
+Baseline: pool run 52898905398, 58.7 minutes, slowest shard 54.1 minutes,
+merged coverage 78.32%.
+
+**Runs that count.** Minutes, all six shards on `ubuntu-latest`, no shard
+failed or was cancelled. "Coverage" and "other" are the minutes from the run's
+creation to the end of the `coverage` check and of the last job that is not a
+coverage job or `unit-passed`.
+
+| run | group | coverage | other | shards 1–6 | coverage % |
+|---|---|---|---|---|---|
+| 52980604519 | 60.0, cancelled | 29.7 | 59.0 | 17.5 20.5 23.5 19.5 19.6 24.9 | 78.35 |
+| 52990924605 | 69.1 | 48.9 | 66.9 | 24.6 27.9 23.9 17.2 20.1 19.7 | 78.36 |
+| 52998314555 | 77.7 | 66.9 | 76.4 | 18.0 28.4 24.5 16.7 23.4 25.3 | 78.35 |
+| 53000828262 | 75.3 | 75.3 | 73.0 | 17.6 27.5 16.4 15.4 17.3 20.9 | 78.35 |
+| 53017138938 | 42.4 | 33.3 | 41.6 | 23.2 21.8 22.7 19.3 17.2 27.9 | 78.37 |
+
+Runner wait of coverage shards 1–6, minutes:
+
+| run | waits |
+|---|---|
+| 52980604519 | 0.1 0.1 0.1 0.1 0.1 0.1 |
+| 52990924605 | 0.0 0.7 0.3 0.3 0.0 0.1 |
+| 52998314555 | 7.4 9.2 32.2 9.1 6.2 8.1 |
+| 53000828262 | 24.7 21.0 23.2 2.4 24.6 22.7 |
+| 53017138938 | 0.1 0.0 0.1 0.0 0.1 0.0 |
+
+Longest runner wait of the unit cells, minutes:
+
+| run | Ubuntu units | Windows units | macOS units | last job to finish, without `unit-passed` |
+|---|---|---|---|---|
+| 52980604519 | 0.3 | 0.1 | 12.1 | `unit (windows-latest, 5)` |
+| 52990924605 | 28.6 | 26.9 | 13.9 | `unit (windows-latest, 1)` |
+| 52998314555 | 58.6 | 27.8 | 57.5 | `unit (ubuntu-latest, 8)` |
+| 53000828262 | 34.5 | 15.9 | 35.6 | `coverage` |
+| 53017138938 | 0.4 | 0.1 | 11.1 | `unit (windows-latest, 1)` |
+
+- Run 52980604519 counts. The queue did not cancel it: `unit
+  (windows-latest, 5)` reached its 50-minute limit after all shards and the
+  `coverage` job had finished.
+- Run 53017138938 counts. Its pull request left the queue at 18:54 UTC, but the
+  run was not cancelled and every job succeeded.
+- Runs 52998314555 and 53000828262 are release-notes archive pull requests.
+  Their files are all under `docs/releases/`, but the workflow did not treat
+  them as documentation only.
+  They count because they ran every coverage step. Without them only three runs
+  count and the trial has no pass yet; the switch would be off all the same
+  once the trial ended.
+- Two runs do not count. Run 52971572052 was a release and skipped the
+  coverage steps. Run 53009138479 was cancelled when its pull request was
+  queued again after `smoke (windows-latest)` had failed. All its shards had
+  passed (slowest 28.2 minutes, 78.37%).
+
+**Do groups end earlier?** The comparison uses the 67 successful full pool
+runs created from 2026-12-21 to 2026-12-31 and the four successful hosted
+runs. Load is the average number of other CI merge-group and pull-request runs
+active during the run. A run that was rerun hours or days later counts only
+while its jobs ran. Group times and waits are minutes. Each wait is the median
+of the longest unit-cell wait per run.
+
+| load | runners | runs | group median | group range | other jobs, median | wait Ubuntu / Windows / macOS |
+|---|---|---|---|---|---|---|
+| below 0.75 | pool | 12 | 55 | 51–62 | 39 | 0.3 / 0.1 / 11.0 |
+| below 0.75 | hosted | 1 | 42 | 42 | 42 | 0.4 / 0.1 / 11.1 |
+| 0.75 to 2 | pool | 25 | 68 | 48–100 | 46 | 4.1 / 6.1 / 22.1 |
+| 2 to 4 | pool | 16 | 77 | 46–116 | 68 | 12.2 / 12.1 / 47.6 |
+| 2 to 4 | hosted | 3 | 75 | 69–78 | 73 | 34.5 / 26.9 / 35.6 |
+| 4 or more | pool | 14 | 98 | 60–168 | 88 | 31.6 / 32.6 / 60.6 |
+
+- With little load the one hosted run ended about 12 minutes earlier than the
+  pool median, and earlier than all 12 pool runs. One run is not enough.
+- At load 2 to 4 the medians are 75 and 77 minutes. That difference is far
+  inside the pool's range.
+- At that load the Ubuntu and Windows unit cells waited longer in the hosted
+  runs. Three runs do not show whether the six extra hosted jobs caused it.
+
+The load measure does not count other workflows. The readings do not show that
+groups end earlier under load, and that is what a permanent move needs.
+
+**When to try again.** When fewer hosted jobs run per merge group, when most
+groups run with little load, or when the organization's limit of concurrent
+hosted jobs is higher. Use the same trial rules.
+
+**Rollback.** None is needed. The switch is off, which is the state before the
+trial.
+
 ### Whole-tree cache-scan test allowance — raise (2026-12-01)
 
 **Decision: raise `WHOLE_TREE_SCAN_TIMEOUT_MS` from 30 s to 120 s.** The
