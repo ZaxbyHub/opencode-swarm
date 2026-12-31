@@ -16,7 +16,6 @@ import {
 	recordDelegationIngestionResult,
 	recordPendingDelegation,
 } from '../../../src/background/pending-delegations';
-import { captureWorkspaceSnapshot } from '../../../src/background/workspace-snapshot';
 import {
 	awaitingMergeByCallID,
 	resetStandardWorktreeIsolationState,
@@ -28,7 +27,10 @@ import {
 	releaseCoderDispatchOwnership,
 } from '../../../src/workflow/coder-settlement';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
-import { raiseSnapshotGitLimit } from './_git-snapshot-limit';
+import {
+	captureKnownBaseline,
+	replayTimedOutSettlement,
+} from './_settlement-replay';
 
 const TASK_ID = '4.2';
 const CALL_ID = 'handoff-refusal-call';
@@ -67,10 +69,8 @@ describe('#3409 background handoff refusal fences', () => {
 	let directory = '';
 	let worktreePath = '';
 	let cleanup = (): void => {};
-	let restoreGitLimit = (): void => {};
 
 	beforeEach(() => {
-		restoreGitLimit = raiseSnapshotGitLimit();
 		resetSwarmState();
 		const safe = createSafeTestDir('bg-handoff-refusal-3409-');
 		directory = safe.dir;
@@ -94,7 +94,6 @@ describe('#3409 background handoff refusal fences', () => {
 	});
 
 	afterEach(() => {
-		restoreGitLimit();
 		observerInternals.transferCoderSettlementToBackground = realTransfer;
 		observerInternals.markLegacyCoderSettlementTransferPending =
 			realMarkTransferPending;
@@ -112,7 +111,7 @@ describe('#3409 background handoff refusal fences', () => {
 		const session = ensureAgentSession('parent', 'architect', directory);
 		session.currentTaskId = TASK_ID;
 		session.lastCoderDelegationTaskId = TASK_ID;
-		const baseline = captureWorkspaceSnapshot(worktreePath);
+		const baseline = captureKnownBaseline(worktreePath);
 		const descriptor = {
 			callID: CALL_ID,
 			parentSessionId: 'parent',
@@ -180,6 +179,7 @@ describe('#3409 background handoff refusal fences', () => {
 				},
 			},
 		});
+		await replayTimedOutSettlement(directory);
 	}
 
 	test('a returned settling snapshot for another operation cannot authorize handoff', async () => {

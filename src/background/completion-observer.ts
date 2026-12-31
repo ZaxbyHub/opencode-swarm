@@ -54,6 +54,7 @@ import {
 	recordPendingCompletion,
 	removePendingCompletion,
 	scheduleParkedCompletionReconcile,
+	scheduleSettlementRetry,
 } from './pending-completions.js';
 import {
 	acknowledgeObservedBackgroundAdvisories,
@@ -75,6 +76,7 @@ import {
 	findDelegationForCompletion,
 	formatBackgroundCompletionAdvisory,
 	formatIngestionAbandonedOutcome,
+	hasRetryableCoderSettlement,
 	initializeTerminalCloseout,
 	isIngestionRedriveExhausted,
 	isTerminalCloseoutStepPending,
@@ -85,6 +87,7 @@ import {
 	markLegacyCoderSettlementTransferPending,
 	markTerminalCloseoutStepCompleted,
 	markTerminalCloseoutStepFailed,
+	noteCoderSettlementRetry,
 	preparePendingBackgroundAdvisories,
 	promoteDelegationFallback,
 	putPendingBackgroundAdvisory,
@@ -108,13 +111,11 @@ import {
 } from './stage-b-gates.js';
 import { parseTaskEnvelope } from './task-envelope.js';
 import {
-	captureWorkspaceSnapshot,
-	changedFilesSinceSnapshot,
-	changesSinceUnbornLaunch,
-	committedFilesBetween,
+	createSettlementGit,
 	isSwarmRuntimePath,
 	resolveCurrentGitHead,
 	resolveIsWorkingTreeCleanAsync,
+	type SettlementGit,
 } from './workspace-snapshot.js';
 
 // r11: the shared plan-critic approval recorder pulls the plan-ledger module
@@ -1579,8 +1580,30 @@ export function createBackgroundCompletionObserver(opts: {
 				}
 			}
 			if (record.normalizedAgent === 'coder') {
-				const settled = await settleCoder(directory, record, terminal.eventId);
+				// The attempt waits for git without blocking the host, so a
+				// maintenance pass can run now. It must not replay this record.
+				inFlightCloseoutCorrelationIds.add(record.correlationId);
+				let settled: Awaited<ReturnType<typeof settleCoder>>;
+				try {
+					settled = await settleCoder(directory, record, terminal.eventId);
+				} finally {
+					inFlightCloseoutCorrelationIds.delete(record.correlationId);
+				}
 				record = settled.record;
+				if (settled.retryReason) {
+					// #4331: the closeout journal replays this record (bounded). The
+					// one advisory slot cannot be rewritten later, so the parent
+					// hears only the final outcome.
+					noteCoderSettlementRetry(
+						directory,
+						record.correlationId,
+						settled.retryReason,
+					);
+					scheduleSettlementRetry(directory, () =>
+						hasRetryableCoderSettlement(directory),
+					);
+					return false;
+				}
 				if (!settled.ok) {
 					// #3577 (PRR-003), outcome-aware (#3564 final-critic r3): flush
 					// ONLY the settleCoder exits that are terminal-by-ingestion-
@@ -2976,24 +2999,47 @@ function isSettleCoderTerminalByFence(outcome: string): boolean {
  * dispatch baseline head and the current head (minus plugin-owned .swarm
  * runtime paths, mirroring changedFilesSinceSnapshot's strip) lies within the
  * task's declared scope. A mixed or fully external commit range (any
- * out-of-scope file), an empty declared scope, or an unprovable diff (null)
- * still fails closed — attribution to a non-empty declared scope remains the
- * settle path's core invariant. An unmoved head is trivially owned.
+ * out-of-scope file) or an empty declared scope is 'foreign', and a diff that
+ * git could not list is 'unknown' (#4331: the caller can try again after a
+ * timeout). Both still fail closed — attribution to a non-empty declared scope
+ * remains the settle path's core invariant. An unmoved head is trivially owned.
  */
-function coderOwnHeadMovementWithinScope(
+async function classifyHeadMovement(
+	git: SettlementGit,
 	directory: string,
-	baselineHead: string | null,
-	currentHead: string | null,
+	baselineHead: string,
+	currentHead: string,
 	declaredFiles: string[] | null | undefined,
-): boolean {
-	if (baselineHead === null || currentHead === null) return false;
-	if (baselineHead === currentHead) return true;
-	if (!declaredFiles || declaredFiles.length === 0) return false;
-	const committed = committedFilesBetween(directory, baselineHead, currentHead);
-	if (committed === null) return false;
+): Promise<'own' | 'foreign' | 'unknown'> {
+	if (baselineHead === currentHead) return 'own';
+	if (!declaredFiles || declaredFiles.length === 0) return 'foreign';
+	const committed = await git.committedFilesBetween(
+		directory,
+		baselineHead,
+		currentHead,
+	);
+	if (committed === null) return 'unknown';
 	return committed
 		.filter((file) => !isSwarmRuntimePath(file))
-		.every((file) => isInDeclaredScope(file, declaredFiles, directory));
+		.every((file) => isInDeclaredScope(file, declaredFiles, directory))
+		? 'own'
+		: 'foreign';
+}
+
+/**
+ * Why this attempt must be retried and not be final, or null when its failed
+ * attribution is final (#4331). A git timeout proves nothing about the work.
+ * Another git failure is final on the first attempt, but on a resumed
+ * settlement it stays open: an earlier attempt already ended without a
+ * verdict, and only the end of the retry budget releases the slot.
+ */
+function settlementRetryReason(
+	git: SettlementGit,
+	resumed: boolean,
+	reason: string,
+): string | null {
+	if (git.timedOut) return git.timedOut;
+	return resumed && git.failed ? `git failed: ${reason}` : null;
 }
 
 async function settleCoder(
@@ -3005,6 +3051,8 @@ async function settleCoder(
 	record: BackgroundDelegationRecord;
 	outcome: string;
 	legacyTransferred?: boolean;
+	/** Set when nothing was persisted because the attempt must be retried. */
+	retryReason?: string;
 }> {
 	// Closed summaries deliberately omit taskChangeContext. Their immutable
 	// settlement provenance is sufficient for cleanup-only replay, never a merge.
@@ -3073,6 +3121,14 @@ async function settleCoder(
 		return { ok: false, record: claim.record, outcome: 'settlement preserved' };
 	}
 	record = claim.record;
+	const git = createSettlementGit();
+	const resumed = claim.disposition === 'resume';
+	const retryPending = (retryReason: string) => ({
+		ok: false,
+		record,
+		outcome: `settlement retry pending: ${retryReason}`,
+		retryReason,
+	});
 	if (record.worktree && record.coderSettlement?.outcome) {
 		// A durable successful post-Git receipt authorizes only handoff,
 		// terminal publication and cleanup; never invoke the merge adapter again.
@@ -3081,7 +3137,7 @@ async function settleCoder(
 
 	if (!record.worktree) {
 		const baseline = context.baseline;
-		const current = captureWorkspaceSnapshot(directory, {
+		const current = await git.capture(directory, {
 			scope: baseline.scope,
 			prHeadSha: baseline.prHeadSha,
 			resolveCurrentPrHeadSha: baseline.prHeadSha !== null,
@@ -3089,7 +3145,11 @@ async function settleCoder(
 		const declaredFiles = context.declaredFiles;
 		const unbornChanges =
 			baseline.gitHead === null
-				? await changesSinceUnbornLaunch(directory, baseline, current.gitHead)
+				? await git.changesSinceUnbornLaunch(
+						directory,
+						baseline,
+						current.gitHead,
+					)
 				: null;
 		const unbornFiles = unbornChanges
 			? [
@@ -3109,31 +3169,64 @@ async function settleCoder(
 				? unbornFiles
 				: null;
 		const repositoryDelta =
-			unbornDelta ?? changedFilesSinceSnapshot(directory, baseline);
+			unbornDelta ??
+			(await git.changedFilesSince(directory, baseline, current));
 		const observedFiles =
 			repositoryDelta && declaredFiles && declaredFiles.length > 0
 				? repositoryDelta.filter((file) =>
 						isInDeclaredScope(file, declaredFiles, directory),
 					)
 				: null;
-		const staleReason = !sameProjectRoot(baseline.directory, directory)
-			? 'shared-root directory identity changed'
-			: unbornFiles !== null && unbornDelta === null
-				? 'shared-root unborn changes could not be attributed to the declared scope'
-				: unbornDelta === null &&
-						!coderOwnHeadMovementWithinScope(
-							directory,
-							baseline.gitHead ?? null,
-							current.gitHead ?? null,
-							declaredFiles,
-						)
-					? 'shared-root HEAD changed before coder completion'
-					: baseline.prHeadSha !== null &&
-							current.prHeadSha !== baseline.prHeadSha
-						? 'shared-root PR head changed before coder completion'
-						: observedFiles === null
-							? 'shared-root coder files could not be attributed to a non-empty declared scope'
-							: null;
+		// `proven`: known data settles the failure, so a retry cannot change it.
+		let staleReason: string | null = null;
+		let proven = false;
+		if (!sameProjectRoot(baseline.directory, directory)) {
+			staleReason = 'shared-root directory identity changed';
+			proven = true;
+		} else if (unbornFiles !== null && unbornDelta === null) {
+			staleReason =
+				'shared-root unborn changes could not be attributed to the declared scope';
+			proven = true;
+		} else if (unbornDelta === null) {
+			if (!baseline.gitHead) {
+				staleReason =
+					'shared-root HEAD at coder launch is unknown, so the coder files could not be attributed';
+			} else if (!current.gitHead) {
+				staleReason = 'shared-root current HEAD could not be read';
+			} else {
+				const movement = await classifyHeadMovement(
+					git,
+					directory,
+					baseline.gitHead,
+					current.gitHead,
+					declaredFiles,
+				);
+				if (movement !== 'own') {
+					staleReason = 'shared-root HEAD changed before coder completion';
+					proven = movement === 'foreign';
+				}
+			}
+		}
+		if (
+			staleReason === null &&
+			baseline.prHeadSha !== null &&
+			current.prHeadSha !== baseline.prHeadSha
+		) {
+			proven = current.prHeadSha !== null;
+			staleReason = proven
+				? 'shared-root PR head changed before coder completion'
+				: 'shared-root PR head could not be read';
+		}
+		if (staleReason === null && observedFiles === null) {
+			staleReason =
+				'shared-root coder files could not be attributed to a non-empty declared scope';
+			proven = repositoryDelta !== null;
+		}
+		const retryReason =
+			staleReason === null || proven
+				? null
+				: settlementRetryReason(git, resumed, staleReason);
+		if (retryReason) return retryPending(retryReason);
 		if (staleReason || observedFiles === null) {
 			const preserved = await observerInternals.updateCoderSettlement(
 				directory,
@@ -3172,6 +3265,11 @@ async function settleCoder(
 				outcome: { kind: 'shared-root', result: 'ready' },
 			},
 		);
+		// The store returns an already final row unchanged, so a returned row is
+		// not proof that THIS attempt settled it.
+		if (settled?.coderSettlement?.state === 'preserved') {
+			return { ok: false, record: settled, outcome: 'settlement preserved' };
+		}
 		return settled
 			? { ok: true, record: settled, outcome: 'completed and settled' }
 			: { ok: false, record, outcome: 'settlement persistence failed' };
@@ -3208,8 +3306,14 @@ async function settleCoder(
 	// the lane after Git succeeds would lose its mutation attribution on replay.
 	const observedFiles = resume
 		? (record.coderSettlement?.observedFiles ?? null)
-		: changedFilesSinceSnapshot(descriptor.worktreePath, context.baseline);
+		: await git.changedFilesSince(descriptor.worktreePath, context.baseline);
 	if (observedFiles === null) {
+		const reason =
+			'worktree files could not be attributed to the clean baseline';
+		const retryReason = resume
+			? null
+			: settlementRetryReason(git, resumed, reason);
+		if (retryReason) return retryPending(retryReason);
 		const preserved = await observerInternals.updateCoderSettlement(
 			directory,
 			record.correlationId,
@@ -3220,8 +3324,7 @@ async function settleCoder(
 				outcome: {
 					kind: 'standard-worktree',
 					result: 'failed',
-					reason:
-						'worktree files could not be attributed to the clean baseline',
+					reason,
 				},
 			},
 		);

@@ -303,7 +303,7 @@ describe('#2063 B5 — periodic workspace probe', () => {
 	test('a DIRTY baseline still detects new changes (changedFilesSinceSnapshot returns null there)', async () => {
 		// This is the production-shaped case: a stalled architect's workspace is
 		// almost always already dirty, and `changedFilesSinceSnapshot` fails
-		// closed to `null` for a dirty baseline (workspace-snapshot.ts:1259). If
+		// closed to `null` for a dirty baseline (workspace-snapshot.ts:1261). If
 		// the probe relied on it alone, the git rung would be dead in production
 		// while passing against a clean-baseline fixture.
 		const sessionID = 'dirty-baseline';

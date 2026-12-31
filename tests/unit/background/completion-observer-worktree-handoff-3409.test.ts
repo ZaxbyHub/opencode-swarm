@@ -16,7 +16,6 @@ import {
 	recordDelegationIngestionResult,
 	recordPendingDelegation,
 } from '../../../src/background/pending-delegations';
-import { captureWorkspaceSnapshot } from '../../../src/background/workspace-snapshot';
 import {
 	resetStandardWorktreeIsolationState,
 	_internals as worktreeInternals,
@@ -27,7 +26,10 @@ import {
 	releaseCoderDispatchOwnership,
 } from '../../../src/workflow/coder-settlement';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
-import { raiseSnapshotGitLimit } from './_git-snapshot-limit';
+import {
+	captureKnownBaseline,
+	replayTimedOutSettlement,
+} from './_settlement-replay';
 import { registerSettledWriteFailureReplayTest } from './completion-observer-worktree-handoff-replay-case';
 
 const TASK_ID = '4.2';
@@ -67,10 +69,8 @@ describe('#3409 background worktree settlement handoff ordering', () => {
 	let directory = '';
 	let worktreePath = '';
 	let cleanup = (): void => {};
-	let restoreGitLimit = (): void => {};
 
 	beforeEach(() => {
-		restoreGitLimit = raiseSnapshotGitLimit();
 		resetSwarmState();
 		const safe = createSafeTestDir('bg-worktree-handoff-3409-');
 		directory = safe.dir;
@@ -94,7 +94,6 @@ describe('#3409 background worktree settlement handoff ordering', () => {
 	});
 
 	afterEach(() => {
-		restoreGitLimit();
 		observerInternals.transferCoderSettlementToBackground = realTransfer;
 		observerInternals.sleep = realSleep;
 		observerInternals.updateCoderSettlement = realUpdateCoderSettlement;
@@ -108,14 +107,12 @@ describe('#3409 background worktree settlement handoff ordering', () => {
 	});
 
 	async function registerMixedOwnership(
-		options: {
-			contextBaseline?: ReturnType<typeof captureWorkspaceSnapshot>;
-		} = {},
-	): Promise<ReturnType<typeof captureWorkspaceSnapshot>> {
+		options: { contextBaseline?: ReturnType<typeof captureKnownBaseline> } = {},
+	): Promise<ReturnType<typeof captureKnownBaseline>> {
 		const session = ensureAgentSession('parent', 'architect', directory);
 		session.currentTaskId = TASK_ID;
 		session.lastCoderDelegationTaskId = TASK_ID;
-		const baseline = captureWorkspaceSnapshot(worktreePath);
+		const baseline = captureKnownBaseline(worktreePath);
 		const descriptor = {
 			callID: CALL_ID,
 			parentSessionId: 'parent',
@@ -199,6 +196,7 @@ describe('#3409 background worktree settlement handoff ordering', () => {
 				},
 			},
 		});
+		await replayTimedOutSettlement(directory);
 	}
 
 	test('successful exact foreground-to-background handoff happens while the lane still exists', async () => {
@@ -302,7 +300,7 @@ describe('#3409 background worktree settlement handoff ordering', () => {
 	});
 
 	test('preserved worktree attribution leaves the foreground WAL and lane owned', async () => {
-		const rootBaseline = captureWorkspaceSnapshot(directory);
+		const rootBaseline = captureKnownBaseline(directory);
 		await registerMixedOwnership({ contextBaseline: rootBaseline });
 		let transferAttempts = 0;
 		observerInternals.transferCoderSettlementToBackground = async (options) => {

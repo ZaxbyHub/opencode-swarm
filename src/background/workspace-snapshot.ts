@@ -185,6 +185,8 @@ async function runGitAsync(
 	args: string[],
 	timeoutMs = _internals.gitTimeoutMs,
 ): Promise<string | null> {
+	// A caller that shares one deadline over several calls can have none left.
+	if (timeoutMs <= 0) return null;
 	let proc: BunCompatSubprocess | undefined;
 	let timeout: ReturnType<typeof setTimeout> | undefined;
 	try {
@@ -2388,6 +2390,74 @@ export function captureWorkspaceSnapshot(
 	};
 }
 
+/** Runs one bounded git call; null for every failure. */
+type SnapshotGitRunner = (
+	directory: string,
+	args: string[],
+	timeoutMs?: number,
+) => Promise<string | null>;
+
+/** The capture itself, without the `.swarm` digest marker write. */
+async function captureSnapshotWith(
+	run: SnapshotGitRunner,
+	directory: string,
+	options: ReturnType<typeof parseCaptureOptions>,
+): Promise<BackgroundWorkspaceSnapshot> {
+	const {
+		scope,
+		configuredPrHeadSha,
+		resolveCurrentPrHeadSha,
+		captureChangedFileHashes,
+	} = options;
+	const upstreamBefore = resolveCurrentPrHeadSha
+		? await run(directory, ['rev-parse', '@{upstream}'])
+		: null;
+	const porcelainRaw = await run(directory, [
+		'status',
+		'--porcelain=v2',
+		'--branch',
+		'-z',
+		'--untracked-files=all',
+	]);
+	// Issue #2271 bug 2 (same rationale as the sync twin): hash and parse the
+	// same .swarm-filtered payload so dirtyHash comparisons and changedFiles
+	// derivation stay consistent across both twins.
+	const porcelain =
+		porcelainRaw === null ? null : filterSwarmRuntimePorcelain(porcelainRaw);
+	const snapshot =
+		porcelain === null ? null : parsePorcelainV2Snapshot(porcelain);
+	const changedFiles = snapshot
+		? [...new Set([...snapshot.dirtyTrackedPaths, ...snapshot.untrackedPaths])]
+		: null;
+	const upstreamAfter = resolveCurrentPrHeadSha
+		? await run(directory, ['rev-parse', '@{upstream}'])
+		: null;
+	const prHeadSha = resolveCurrentPrHeadSha
+		? upstreamBefore && upstreamBefore === upstreamAfter
+			? upstreamBefore
+			: null
+		: configuredPrHeadSha;
+	return {
+		// Same canonical identity as the sync twin (see the comment there) — the
+		// async baseline is compared against sync-captured currents.
+		directory: canonicalRootKey(directory),
+		gitHead: snapshot?.gitHead ?? null,
+		dirtyHash: porcelain === null ? null : digest(porcelain),
+		changedFiles,
+		...(captureChangedFileHashes
+			? {
+					changedFileHashes: await captureScopedDirtyHashesAsync(
+						directory,
+						scope,
+						changedFiles,
+					),
+				}
+			: {}),
+		prHeadSha,
+		scope,
+	};
+}
+
 /**
  * Async twin of {@link captureWorkspaceSnapshot} (issue #2472 W7 / AC-8).
  *
@@ -2409,59 +2479,11 @@ export async function captureWorkspaceSnapshotAsync(
 	optionsOrScope: string | null | CaptureWorkspaceSnapshotOptions = null,
 	prHeadShaArg: string | null = null,
 ): Promise<BackgroundWorkspaceSnapshot> {
-	const {
-		scope,
-		configuredPrHeadSha,
-		resolveCurrentPrHeadSha,
-		captureChangedFileHashes,
-	} = parseCaptureOptions(optionsOrScope, prHeadShaArg);
-	const upstreamBefore = resolveCurrentPrHeadSha
-		? await runGitAsync(directory, ['rev-parse', '@{upstream}'])
-		: null;
-	const porcelainRaw = await runGitAsync(directory, [
-		'status',
-		'--porcelain=v2',
-		'--branch',
-		'-z',
-		'--untracked-files=all',
-	]);
-	// Issue #2271 bug 2 (same rationale as the sync twin): hash and parse the
-	// same .swarm-filtered payload so dirtyHash comparisons and changedFiles
-	// derivation stay consistent across both twins.
-	const porcelain =
-		porcelainRaw === null ? null : filterSwarmRuntimePorcelain(porcelainRaw);
-	const snapshot =
-		porcelain === null ? null : parsePorcelainV2Snapshot(porcelain);
-	const changedFiles = snapshot
-		? [...new Set([...snapshot.dirtyTrackedPaths, ...snapshot.untrackedPaths])]
-		: null;
-	const upstreamAfter = resolveCurrentPrHeadSha
-		? await runGitAsync(directory, ['rev-parse', '@{upstream}'])
-		: null;
-	const prHeadSha = resolveCurrentPrHeadSha
-		? upstreamBefore && upstreamBefore === upstreamAfter
-			? upstreamBefore
-			: null
-		: configuredPrHeadSha;
-	const captured: BackgroundWorkspaceSnapshot = {
-		// Same canonical identity as the sync twin (see the comment there) — the
-		// async baseline is compared against sync-captured currents.
-		directory: canonicalRootKey(directory),
-		gitHead: snapshot?.gitHead ?? null,
-		dirtyHash: porcelain === null ? null : digest(porcelain),
-		changedFiles,
-		...(captureChangedFileHashes
-			? {
-					changedFileHashes: await captureScopedDirtyHashesAsync(
-						directory,
-						scope,
-						changedFiles,
-					),
-				}
-			: {}),
-		prHeadSha,
-		scope,
-	};
+	const captured = await captureSnapshotWith(
+		runGitAsync,
+		directory,
+		parseCaptureOptions(optionsOrScope, prHeadShaArg),
+	);
 	const contentDigest = snapshotContentDigest(captured);
 	if (contentDigest !== null && !shouldSkipSnapshot(directory, contentDigest)) {
 		try {
@@ -2513,6 +2535,7 @@ export async function changesSinceUnbornLaunch(
 	directory: string,
 	baseline: BackgroundWorkspaceSnapshot,
 	expectedHead: string | null,
+	run: SnapshotGitRunner = runGitAsync,
 ): Promise<{ changedFiles: string[]; committedFiles: string[] } | null> {
 	if (
 		baseline.gitHead !== null ||
@@ -2522,12 +2545,8 @@ export async function changesSinceUnbornLaunch(
 		return null;
 	}
 	const deadline = performance.now() + _internals.gitTimeoutMs;
-	const runProofGit = (args: string[]): Promise<string | null> => {
-		const remaining = Math.floor(deadline - performance.now());
-		return remaining > 0
-			? runGitAsync(directory, args, remaining)
-			: Promise.resolve(null);
-	};
+	const runProofGit = (args: string[]): Promise<string | null> =>
+		run(directory, args, Math.floor(deadline - performance.now()));
 	const statusArgs = [
 		'status',
 		'--porcelain=v2',
@@ -2659,6 +2678,17 @@ export async function changedFilesSinceSnapshotAsync(
 	directory: string,
 	baseline: BackgroundWorkspaceSnapshot | undefined,
 ): Promise<string[] | null> {
+	return changedFilesSinceWith(runGitAsync, directory, baseline, () =>
+		captureWorkspaceSnapshotAsync(directory),
+	);
+}
+
+async function changedFilesSinceWith(
+	run: SnapshotGitRunner,
+	directory: string,
+	baseline: BackgroundWorkspaceSnapshot | undefined,
+	capture: () => Promise<BackgroundWorkspaceSnapshot>,
+): Promise<string[] | null> {
 	if (!baseline?.gitHead || baseline.changedFiles == null) return null;
 	// Same issue #2271 bug 2 rationale as the sync twin: strip plugin-owned
 	// .swarm runtime paths from persisted baselines before the dirty check.
@@ -2667,12 +2697,12 @@ export async function changedFilesSinceSnapshotAsync(
 	);
 	// Same fail-closed rule: a dirty baseline cannot prove task ownership.
 	if (baselineDirt.length > 0) return null;
-	const current = await captureWorkspaceSnapshotAsync(directory);
+	const current = await capture();
 	if (!current.gitHead || current.changedFiles == null) return null;
 
 	const changed = new Set(current.changedFiles);
 	if (baseline.gitHead !== current.gitHead) {
-		const committed = await runGitAsync(directory, [
+		const committed = await run(directory, [
 			'diff',
 			'--name-only',
 			'-z',
@@ -2734,6 +2764,7 @@ export async function committedFilesBetweenAsync(
 	fromHead: string | null,
 	toHead: string | null,
 	options?: { relative?: boolean },
+	run: SnapshotGitRunner = runGitAsync,
 ): Promise<string[] | null> {
 	if (fromHead === null || toHead === null) return null;
 	if (fromHead === toHead) return [];
@@ -2750,9 +2781,88 @@ export async function committedFilesBetweenAsync(
 	const args = ['diff', '--name-only', '--no-renames'];
 	if (options?.relative === true) args.push('--relative');
 	args.push('-z', fromHead, toHead);
-	const committed = await runGitAsync(directory, args);
+	const committed = await run(directory, args);
 	if (committed === null) return null;
 	return parseNulPaths(committed);
+}
+
+/**
+ * Git calls of one coder settlement attempt (#4331). They do not block the
+ * host, and they keep the reason of a failure that the null results lose: a
+ * call that ran out of time says nothing about the workspace, so the
+ * settlement must try again and not report a workspace change.
+ */
+export interface SettlementGit {
+	capture(
+		directory: string,
+		options?: CaptureWorkspaceSnapshotOptions,
+	): Promise<BackgroundWorkspaceSnapshot>;
+	/** Pass `current` to reuse a snapshot that this attempt already took. */
+	changedFilesSince(
+		directory: string,
+		baseline: BackgroundWorkspaceSnapshot,
+		current?: BackgroundWorkspaceSnapshot,
+	): Promise<string[] | null>;
+	committedFilesBetween(
+		directory: string,
+		fromHead: string,
+		toHead: string,
+	): Promise<string[] | null>;
+	changesSinceUnbornLaunch(
+		directory: string,
+		baseline: BackgroundWorkspaceSnapshot,
+		expectedHead: string | null,
+	): ReturnType<typeof changesSinceUnbornLaunch>;
+	/** The first call that ran out of time: "git status timed out after 3000 ms". */
+	readonly timedOut: string | null;
+	/** True when any call failed, for any reason. */
+	readonly failed: boolean;
+}
+
+export function createSettlementGit(): SettlementGit {
+	let timedOut: string | null = null;
+	let failed = false;
+	const run: SnapshotGitRunner = async (
+		directory,
+		args,
+		timeoutMs = _internals.gitTimeoutMs,
+	) => {
+		const command = `git ${args.find((arg) => !arg.startsWith('-')) ?? ''}`;
+		if (timeoutMs <= 0) {
+			failed = true;
+			timedOut ??= `${command} timed out: the time limit of the check was used up`;
+			return null;
+		}
+		const result = await runGitAsyncDetailed(directory, args, timeoutMs);
+		if (result.ok) return result.text;
+		failed = true;
+		if (result.reason === 'timeout') {
+			timedOut ??= `${command} timed out after ${timeoutMs} ms`;
+		}
+		return null;
+	};
+	const capture: SettlementGit['capture'] = (directory, options = {}) =>
+		captureSnapshotWith(run, directory, parseCaptureOptions(options, null));
+	return {
+		capture,
+		changedFilesSince: (directory, baseline, current) =>
+			changedFilesSinceWith(
+				run,
+				directory,
+				baseline,
+				async () => current ?? (await capture(directory)),
+			),
+		committedFilesBetween: (directory, fromHead, toHead) =>
+			committedFilesBetweenAsync(directory, fromHead, toHead, undefined, run),
+		changesSinceUnbornLaunch: (directory, baseline, expectedHead) =>
+			changesSinceUnbornLaunch(directory, baseline, expectedHead, run),
+		get timedOut() {
+			return timedOut;
+		},
+		get failed() {
+			return failed;
+		},
+	};
 }
 
 export function workspaceSnapshotMatches(

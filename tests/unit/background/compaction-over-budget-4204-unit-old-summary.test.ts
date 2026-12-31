@@ -18,7 +18,6 @@ import {
 	recordDelegationIngestionResult,
 	recordPendingDelegation,
 } from '../../../src/background/pending-delegations';
-import { captureWorkspaceSnapshot } from '../../../src/background/workspace-snapshot';
 import {
 	resetStandardWorktreeIsolationState,
 	_internals as worktreeInternals,
@@ -35,7 +34,10 @@ import {
 	restoreNow,
 	setNow,
 } from './_compaction-over-budget-4204-helpers';
-import { raiseSnapshotGitLimit } from './_git-snapshot-limit';
+import {
+	captureKnownBaseline,
+	replayTimedOutSettlement,
+} from './_settlement-replay';
 
 const TASK_ID = '4.2';
 const CALL_ID = 'old-summary-call';
@@ -62,11 +64,9 @@ describe('#4204 a summary of an older version with pending steps', () => {
 	let directory = '';
 	let lane = '';
 	let cleanup = (): void => {};
-	let restoreGitLimit = (): void => {};
 
 	beforeEach(() => {
 		setNow(NOW);
-		restoreGitLimit = raiseSnapshotGitLimit();
 		resetSwarmState();
 		const safe = createSafeTestDir('bg-old-summary-4204-');
 		directory = safe.dir;
@@ -91,7 +91,6 @@ describe('#4204 a summary of an older version with pending steps', () => {
 
 	afterEach(() => {
 		restoreNow();
-		restoreGitLimit();
 		worktreeInternals.removeLandedWorktree = realRemove;
 		worktreeInternals.attemptMergeBackFromDirty = realMerge;
 		releaseCoderDispatchOwnership(directory, TASK_ID, TRANSITION_ID);
@@ -111,7 +110,7 @@ describe('#4204 a summary of an older version with pending steps', () => {
 		const session = ensureAgentSession('parent', 'architect', directory);
 		session.currentTaskId = TASK_ID;
 		session.lastCoderDelegationTaskId = TASK_ID;
-		const baseline = captureWorkspaceSnapshot(lane);
+		const baseline = captureKnownBaseline(lane);
 		const worktree = {
 			callID: CALL_ID,
 			parentSessionId: 'parent',
@@ -166,6 +165,7 @@ describe('#4204 a summary of an older version with pending steps', () => {
 				},
 			},
 		});
+		await replayTimedOutSettlement(directory);
 		await clearLegacyCoderSettlementTransferPending(directory, ID);
 		const claim = await claimDelegationIngestion(directory, ID, {
 			claimantId: 'recovery-fixture',
