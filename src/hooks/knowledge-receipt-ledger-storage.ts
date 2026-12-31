@@ -19,7 +19,8 @@ export const RECEIPT_CUTOVER_VERSION = 1;
 const LOCK_RETRY_MS = 25;
 const LOCK_TIMEOUT_MS = 500;
 // One elapsed deadline covers stale-owner inspection, bounded Linux zombie
-// probes, and retry waits. Individual probes cannot multiply the lock budget.
+// probes, and retry waits of an acquisition. Individual probes cannot multiply
+// the lock budget. A release has its own budget of the same length.
 const UNINITIALIZED_LOCK_STALE_MS = 30_000;
 const PROC_STATE_READ_TIMEOUT_MS = 25;
 const MAX_ABANDONED_LOCKS = 32;
@@ -586,8 +587,10 @@ async function acquireReceiptLock(
 			const parent = await validateMutationParent(lockPath);
 			handle = await _internals.openLock(lockPath);
 			createdIn = parent;
-			const opened = await handle.stat();
-			created = { dev: opened.dev, ino: opened.ino };
+			// The identity only helps to clean up a partial write. Without it, go on:
+			// a complete record is also found by its token.
+			const opened = await handle.stat().catch(() => undefined);
+			if (opened) created = { dev: opened.dev, ino: opened.ino };
 			await writeAll(handle, `${JSON.stringify(owner)}\n`);
 			await handle.sync();
 			const info = await handle.stat();
@@ -612,7 +615,9 @@ async function acquireReceiptLock(
 			try {
 				if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
 				await _internals.recoverLockIfSafe(paths, deadline);
-				contended = fs.existsSync(lockPath);
+				// Keep an earlier sighting: the holder can release just before this
+				// check. A recovered lock is gone and does not count.
+				contended ||= fs.existsSync(lockPath);
 			} catch (attemptError) {
 				if (!isTransientLockError(attemptError)) throw attemptError;
 				attemptFailure = attemptError;

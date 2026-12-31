@@ -100,6 +100,28 @@ describe('receipt lock release (#4366)', () => {
 		expect(fs.readFileSync(paths.lockTarget, 'utf8')).toContain('other-holder');
 	});
 
+	test('at most 32 abandoned locks are kept, the oldest goes first', async () => {
+		_internals.isProcessAlive = async () => true;
+		const projects = Array.from({ length: 33 }, () => project());
+		_internals.rm = async () => {
+			throw lockError('EIO');
+		};
+		for (const { directory } of projects) {
+			await withReceiptLedgerLock(directory, async () => undefined);
+		}
+		_internals.rm = original.rm;
+
+		for (const kept of [projects[1], projects[32]]) {
+			expect(
+				await withReceiptLedgerLock(kept.directory, async () => 'next'),
+			).toBe('next');
+		}
+		_internals.lockTimeoutMs = 50;
+		await expect(
+			withReceiptLedgerLock(projects[0].directory, async () => undefined),
+		).rejects.toMatchObject({ code: 'lock_timeout' });
+	}, 60_000);
+
 	test('a lock that was moved aside during its use does not block later calls', async () => {
 		const { directory, paths } = project();
 		_internals.isProcessAlive = async () => true;
@@ -256,6 +278,57 @@ describe('receipt lock release (#4366)', () => {
 		});
 		expect(fs.existsSync(paths.lockTarget)).toBe(false);
 	});
+
+	test('cleanup of a partial lock keeps the new lock of another holder', async () => {
+		const { directory, paths } = project();
+		_internals.openLock = async (lockPath) => {
+			const handle = await original.openLock(lockPath);
+			const close = handle.close.bind(handle);
+			handle.write = async () => {
+				throw lockError('ENOSPC');
+			};
+			handle.close = async () => {
+				await close();
+				// Another holder has just created its own, still empty lock file.
+				fs.renameSync(lockPath, `${lockPath}.aside`);
+				fs.writeFileSync(lockPath, '');
+			};
+			return handle;
+		};
+
+		await expect(
+			withReceiptLedgerLock(directory, async () => undefined),
+		).rejects.toMatchObject({ message: 'ENOSPC: injected lock failure' });
+		expect(fs.existsSync(`${paths.lockTarget}.aside`)).toBe(true);
+		expect(fs.existsSync(paths.lockTarget)).toBe(true);
+	});
+
+	for (const failures of [1, Number.POSITIVE_INFINITY]) {
+		test(`a failed stat of the new lock file leaves no lock (${failures})`, async () => {
+			const { directory, paths } = project();
+			let stats = 0;
+			_internals.openLock = async (lockPath) => {
+				const handle = await original.openLock(lockPath);
+				const run = handle.stat.bind(handle) as () => Promise<fs.Stats>;
+				handle.stat = (async () => {
+					stats += 1;
+					if (stats <= failures) throw lockError('EIO');
+					return await run();
+				}) as typeof handle.stat;
+				return handle;
+			};
+
+			const call = withReceiptLedgerLock(directory, async () => 'done');
+			if (failures === 1) expect(await call).toBe('done');
+			else {
+				await expect(call).rejects.toMatchObject({
+					message: 'EIO: injected lock failure',
+				});
+			}
+			expect(stats).toBe(2);
+			expect(fs.existsSync(paths.lockTarget)).toBe(false);
+		});
+	}
 
 	test('a failure after the lock file was created leaves no lock', async () => {
 		const { directory, paths } = project();
