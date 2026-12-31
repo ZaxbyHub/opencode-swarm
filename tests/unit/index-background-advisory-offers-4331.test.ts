@@ -262,7 +262,7 @@ describe('background advisory offers (#4331)', () => {
 			expect(await requestV1(loseCarrier)).toEqual([]);
 		}
 		expect(stateOf(1)).toBe('pending');
-		expect(entries().some((entry) => entry.offerCount !== undefined)).toBe(
+		expect(entries().some((entry) => entry.deliveredAt !== undefined)).toBe(
 			false,
 		);
 

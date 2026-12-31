@@ -225,12 +225,11 @@ const FALLBACK_LOCK_TASK = 'background-delegation-fallback';
 const RESERVATION_LOCK_TASK = 'background-coder-reservations';
 const ADVISORY_PREPARE_LEASE_MS = 30_000;
 /**
- * #4331, maintainer decision "After two offers": an advisory is delivered once
- * its text was inserted into this many requests. The host does not store the
- * inserted text, so a later request cannot prove that it was shown. Two is a
- * judgment: two failed requests in a row can still lose a notice.
+ * #4331: the text is already in the request when its offer is counted, so the
+ * request must not wait long for the store. A missed count is safe: the notice
+ * is offered again.
  */
-const ADVISORY_DELIVERY_OFFERS = 2;
+const ADVISORY_OFFER_LOCK_TIMEOUT_MS = 2_000;
 const INGESTION_CLAIM_LEASE_MS = 30_000;
 
 /**
@@ -1056,8 +1055,13 @@ export interface BackgroundAdvisoryInboxEntry {
 	message: string;
 	createdAt: number;
 	preparation?: BackgroundAdvisoryPreparation;
-	/** Requests into which the text was inserted (#4331). Absent means none. */
-	offerCount?: number;
+	/**
+	 * Delivered entry: when it was delivered. Pending entry: when its text was
+	 * first inserted into a request, so the next insertion delivers it (#4331,
+	 * maintainer decision "After two offers"). The host does not store inserted
+	 * text, so a later request cannot prove that it was shown. Not a new field:
+	 * the schema is strict, and older builds would reject the row.
+	 */
 	deliveredAt?: number;
 }
 
@@ -1421,7 +1425,6 @@ const AdvisoryInboxSchema = z
 		message: z.string().min(1).max(MAX_BACKGROUND_ADVISORY_CHARS),
 		createdAt: z.number().int().nonnegative(),
 		preparation: AdvisoryPreparationSchema.optional(),
-		offerCount: z.number().int().positive().optional(),
 		deliveredAt: z.number().int().nonnegative().optional(),
 	})
 	.strict()
@@ -8400,7 +8403,7 @@ export async function expireStaleTerminalAdvisories(
 											state: 'pending' as const,
 											message: inbox.message,
 											createdAt: inbox.createdAt,
-											offerCount: inbox.offerCount,
+											deliveredAt: inbox.deliveredAt,
 										} satisfies BackgroundAdvisoryInboxEntry,
 									],
 								}),
@@ -9499,7 +9502,8 @@ export async function preparePendingBackgroundAdvisories(
 				// The sort is stable, so equal entries keep the record order.
 				candidates.sort(
 					(left, right) =>
-						(left.entry.offerCount ?? 0) - (right.entry.offerCount ?? 0) ||
+						Number(left.entry.deliveredAt !== undefined) -
+							Number(right.entry.deliveredAt !== undefined) ||
 						left.entry.createdAt - right.entry.createdAt,
 				);
 				// One entry per transaction keeps the append-only ledger atomic;
@@ -9562,7 +9566,8 @@ async function releaseBackgroundAdvisoryPreparation(
 			async () => {
 				const records = loadRecordsForWrite(directory);
 				if (records === null) return false;
-				// r13 (P2-2): release covers both advisory slots.
+				// r13 (P2-2): release covers both advisory slots. The lease is part of
+				// the match: a rehomed entry can have the event id of a newer slot.
 				const byEvent = new Map<
 					string,
 					{
@@ -9576,7 +9581,8 @@ async function releaseBackgroundAdvisoryPreparation(
 					if (current.advisoryInbox) {
 						const advisory = current.advisoryInbox;
 						if (
-							advisory?.parentSessionId === parentSessionId &&
+							advisory.parentSessionId === parentSessionId &&
+							advisory.preparation?.id === preparationId &&
 							uniqueEventIds.includes(advisory.eventId)
 						) {
 							byEvent.set(advisory.eventId, {
@@ -9596,6 +9602,7 @@ async function releaseBackgroundAdvisoryPreparation(
 						if (
 							entry &&
 							entry.parentSessionId === parentSessionId &&
+							entry.preparation?.id === preparationId &&
 							uniqueEventIds.includes(entry.eventId)
 						) {
 							byEvent.set(entry.eventId, {
@@ -9622,16 +9629,16 @@ async function releaseBackgroundAdvisoryPreparation(
 					if (!found) return false;
 					const now = Date.now();
 					const { preparation: _endedLease, ...unleased } = found.entry;
-					const offerCount = (unleased.offerCount ?? 0) + 1;
 					const ended: BackgroundAdvisoryInboxEntry =
 						outcome === 'released'
 							? unleased
 							: {
 									...unleased,
-									offerCount,
-									...(offerCount >= ADVISORY_DELIVERY_OFFERS
-										? { state: 'delivered' as const, deliveredAt: now }
-										: {}),
+									state:
+										unleased.deliveredAt === undefined
+											? 'pending'
+											: 'delivered',
+									deliveredAt: now,
 								};
 					const next: BackgroundDelegationRecord = {
 						...found.record,
@@ -9652,6 +9659,7 @@ async function releaseBackgroundAdvisoryPreparation(
 				maybeCompactDelegationsLocked(directory);
 				return true;
 			},
+			outcome === 'offered' ? ADVISORY_OFFER_LOCK_TIMEOUT_MS : undefined,
 		);
 	} catch (err) {
 		logger.warn(

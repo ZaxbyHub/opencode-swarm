@@ -19,8 +19,6 @@ checkpoint (issue #4331, part B).
 
 ## Limits
 
-- Two failed requests in a row can still lose a notice.
-- The stored notice has a new optional field, `offerCount`. An older plugin version
-  that shares the same project store at the same time does not know this field: it
-  skips such records when it reads and refuses delegation writes until it is
-  updated. Restart all OpenCode sessions of the project after the update.
+- Two failed requests in a row can still lose a notice. A compaction request of
+  the host counts as a request.
+- The store format does not change.

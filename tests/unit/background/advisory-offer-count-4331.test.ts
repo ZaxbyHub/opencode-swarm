@@ -1,5 +1,5 @@
 /**
- * Issue #4331 part B — the offer count of a background advisory in the store:
+ * Issue #4331 part B — the offers of a background advisory in the store:
  * one lease counts once, writes in one millisecond are kept, and the count
  * survives the move of an expired slot to the closeout list.
  */
@@ -15,6 +15,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
 	acknowledgeObservedBackgroundAdvisories,
+	BACKGROUND_DELEGATIONS_FILE,
 	buildBackgroundCompletionEventId,
 	claimTerminalResult,
 	commitPreparedBackgroundAdvisoryOffers,
@@ -22,10 +23,12 @@ import {
 	findByCorrelationId,
 	preparePendingBackgroundAdvisories,
 	putPendingBackgroundAdvisory,
+	putTerminalCloseoutAdvisory,
 	recordPendingDelegation,
 	releasePreparedBackgroundAdvisories,
 	STALE_TERMINAL_ADVISORY_TTL_MS,
 } from '../../../src/background/pending-delegations';
+import { withEvidenceLock } from '../../../src/evidence/lock';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 
 const PARENT = 'parent';
@@ -100,14 +103,13 @@ describe('advisory offer count (#4331)', () => {
 	test('two offers in one millisecond are both stored and deliver the notice', async () => {
 		expect(await prepare('one')).toHaveLength(1);
 		expect(await commit('one')).toBe(true);
-		expect(inbox()).toMatchObject({ state: 'pending', offerCount: 1 });
+		expect(inbox()).toMatchObject({ state: 'pending', deliveredAt: clock });
 		expect(inbox()?.preparation).toBeUndefined();
 
 		expect(await prepare('two')).toHaveLength(1);
 		expect(await commit('two')).toBe(true);
 		expect(inbox()).toMatchObject({
 			state: 'delivered',
-			offerCount: 2,
 			deliveredAt: clock,
 		});
 		expect(await prepare('three')).toHaveLength(0);
@@ -117,7 +119,7 @@ describe('advisory offer count (#4331)', () => {
 		await prepare('one');
 		expect(await commit('one')).toBe(true);
 		expect(await commit('one')).toBe(false);
-		expect(inbox()).toMatchObject({ state: 'pending', offerCount: 1 });
+		expect(inbox()).toMatchObject({ state: 'pending', deliveredAt: clock });
 
 		await prepare('two');
 		expect(await commit('other-lease')).toBe(false);
@@ -127,7 +129,7 @@ describe('advisory offer count (#4331)', () => {
 			]),
 		).toBe(true);
 		expect(await commit('two')).toBe(false);
-		expect(inbox()).toMatchObject({ state: 'pending', offerCount: 1 });
+		expect(inbox()).toMatchObject({ state: 'pending', deliveredAt: clock });
 	});
 
 	test('text that does come back in the history still delivers after one offer', async () => {
@@ -138,12 +140,13 @@ describe('advisory offer count (#4331)', () => {
 				`host history: ${MESSAGE}`,
 			]),
 		).toBe(1);
-		expect(inbox()).toMatchObject({ state: 'delivered', offerCount: 1 });
+		expect(inbox()?.state).toBe('delivered');
 	});
 
 	test('the count survives the move of an expired slot to the closeout list', async () => {
 		await prepare('one');
 		await commit('one');
+		const offeredAt = clock;
 		advance(STALE_TERMINAL_ADVISORY_TTL_MS + 1);
 		const expired = await expireStaleTerminalAdvisories(directory, {
 			now: clock,
@@ -152,10 +155,43 @@ describe('advisory offer count (#4331)', () => {
 		expect(inbox()).toBeUndefined();
 		const moved = () =>
 			findByCorrelationId(directory, LANE)?.closeoutAdvisories?.[0];
-		expect(moved()).toMatchObject({ state: 'pending', offerCount: 1 });
+		expect(moved()).toMatchObject({ state: 'pending', deliveredAt: offeredAt });
 
 		expect(await prepare('two')).toHaveLength(1);
 		expect(await commit('two')).toBe(true);
-		expect(moved()).toMatchObject({ state: 'delivered', offerCount: 2 });
+		expect(moved()?.state).toBe('delivered');
+	});
+
+	test('a busy store ends the count quickly, and the notice is offered again', async () => {
+		setSystemTime(); // the lock timeout needs a running clock
+		await prepare('one');
+		const counted = await withEvidenceLock(
+			directory,
+			BACKGROUND_DELEGATIONS_FILE,
+			'test',
+			'holds-the-store',
+			() => commit('one'),
+		);
+		expect(counted).toBe(false);
+		expect(inbox()?.deliveredAt).toBeUndefined();
+
+		expect(await commit('one')).toBe(true);
+		expect(inbox()?.state).toBe('pending');
+	}, 20_000);
+
+	test('two entries with one event id are counted by their own lease', async () => {
+		await putTerminalCloseoutAdvisory(directory, LANE, {
+			eventId: EVENT_ID,
+			parentSessionId: PARENT,
+			message: 'rehomed notice of the same event',
+			createdAt: clock + 1,
+		});
+		advance(1);
+		expect((await prepare('one'))[0]?.message).toBe(MESSAGE);
+		expect(await commit('one')).toBe(true);
+		expect((await prepare('two'))[0]?.message).toBe(
+			'rehomed notice of the same event',
+		);
+		expect(await commit('two')).toBe(true);
 	});
 });
