@@ -1,5 +1,7 @@
 /** Issue #4331 part C: `/swarm recover` finishes the work while the settlement is open. */
 import { afterEach, describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import {
 	_internals as delegationInternals,
 	MAX_CLOSEOUT_REDRIVE_ATTEMPTS,
@@ -8,6 +10,7 @@ import {
 import { recoverStaleCoderSettlements } from '../../../src/workflow/coder-settlement';
 import {
 	CODER_BYTES,
+	CODER_FILE,
 	CORRELATION_ID,
 	createFixture,
 	createMaintenance,
@@ -78,12 +81,49 @@ describe.each([
 		const { fx } = await openSettlement(MAX_CLOSEOUT_REDRIVE_ATTEMPTS - 1);
 		await recover(fx);
 
+		const lastReplay = readRecord(fx).closeout?.lastRedriveAt ?? 0;
 		expect(
 			await noteTerminalCloseoutRedriveAttempt(fx.directory, CORRELATION_ID, {
-				now: Date.now() + 3_600_000,
+				now: lastReplay + 61_000,
 			}),
 		).toBe('exhausted');
 
 		await expectClosedAsRecovered(fx);
+	});
+});
+
+describe('#4331 recovery that recorded no change in the declared files', () => {
+	test('worktree lane: the notice does not say that the work was not merged', async () => {
+		const fx = createFixture({ worktree: true });
+		try {
+			await dispatchCoder(fx, { wal: true, reservation: true });
+			fs.unlinkSync(path.join(fx.workdir, CODER_FILE));
+			fs.rmdirSync(path.dirname(path.join(fx.workdir, CODER_FILE)));
+			fs.writeFileSync(path.join(fx.workdir, 'base.txt'), 'other change\n');
+			fx.setGit('timeout');
+			await deliverCompletion(fx);
+			fx.setGit('healthy');
+			const { results } = await recoverStaleCoderSettlements(fx.directory, {
+				taskIds: [TASK_ID],
+				force: true,
+			});
+			expect(results).toMatchObject([
+				{ outcome: 'recovered', accepted: false },
+			]);
+			expect(fs.existsSync(fx.workdir)).toBe(false);
+
+			await createMaintenance(fx)();
+
+			const record = readRecord(fx);
+			expect(record.status).toBe('stale');
+			expect(record.advisoryInbox?.message).toMatch(
+				/recorded no change in the declared files/,
+			);
+			expect(record.advisoryInbox?.message).not.toMatch(/not merged/);
+			expect(await reserveOtherTask(fx, 'no-change')).toBe('granted');
+		} finally {
+			delegationInternals.resetCoderSettlementRetryReasons();
+			fx.dispose();
+		}
 	});
 });

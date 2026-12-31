@@ -67,7 +67,6 @@ import {
 	type BackgroundWorktreeDescriptor,
 	bindBackgroundCoderReservation,
 	buildBackgroundCompletionEventId,
-	CODER_SETTLEMENT_ALREADY_RECOVERED_REASON,
 	claimCoderSettlement,
 	claimDelegationIngestion,
 	claimTerminalCloseoutStep,
@@ -94,8 +93,8 @@ import {
 	putPendingBackgroundAdvisory,
 	putTerminalCloseoutAdvisory,
 	type ReplacePendingBackgroundAdvisoryResult,
+	readCoderSettlementRecovery,
 	readDurableIngestionOutcome,
-	readOpenCoderSettlementRecovered,
 	recordDelegationIngestionResult,
 	registerLegacyCoderSettlementReconciler,
 	registerTerminalCloseoutReconciler,
@@ -115,7 +114,7 @@ import { parseTaskEnvelope } from './task-envelope.js';
 import {
 	createSettlementGit,
 	isSwarmRuntimePath,
-	resolveCurrentGitHead,
+	resolveCurrentGitHeadAsync,
 	resolveIsWorkingTreeCleanAsync,
 	type SettlementGit,
 } from './workspace-snapshot.js';
@@ -3136,10 +3135,12 @@ async function settleCoder(
 		// terminal publication and cleanup; never invoke the merge adapter again.
 		return finishPublishedCoderWorktree(directory, record, operationId);
 	}
-	if (resumed && (await readOpenCoderSettlementRecovered(directory, record))) {
+	const recovery = resumed
+		? await readCoderSettlementRecovery(directory, record)
+		: null;
+	if (recovery) {
 		// #4331: `/swarm recover` finished the work between two attempts. Another
 		// attempt would read a removed lane or ingest the same mutation again.
-		const reason = CODER_SETTLEMENT_ALREADY_RECOVERED_REASON;
 		const closed = await observerInternals.updateCoderSettlement(
 			directory,
 			record.correlationId,
@@ -3150,7 +3151,7 @@ async function settleCoder(
 				outcome: {
 					kind: record.worktree ? 'standard-worktree' : 'shared-root',
 					result: 'failed',
-					reason,
+					reason: recovery,
 				},
 			},
 		);
@@ -3167,7 +3168,7 @@ async function settleCoder(
 		return {
 			ok: false,
 			record: flipped ?? closed,
-			outcome: `stale: ${reason}`,
+			outcome: `stale: ${recovery}`,
 		};
 	}
 
@@ -3466,7 +3467,7 @@ async function settleCoder(
 								: ('unchanged' as const),
 						sourceHeadAfterCommit: provenance?.sourceHead ?? null,
 						targetHeadBeforeMerge: provenance?.targetHeadBefore ?? null,
-						targetHeadAfterMerge: resolveCurrentGitHead(directory),
+						targetHeadAfterMerge: await resolveCurrentGitHeadAsync(directory),
 					},
 				};
 				const attributed = await observerInternals.updateCoderSettlement(

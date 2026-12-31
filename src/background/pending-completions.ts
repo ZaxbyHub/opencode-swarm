@@ -68,7 +68,10 @@ import {
 } from '../evidence/lock.js';
 import { validateSwarmPath } from '../hooks/utils.js';
 import { atomicWriteSwarmFile } from '../utils/atomic-write.js';
-import { canonicalRootKeyFresh } from '../utils/canonical-root.js';
+import {
+	canonicalRootKey,
+	canonicalRootKeyFresh,
+} from '../utils/canonical-root.js';
 import * as logger from '../utils/logger.js';
 import { getNativeCompletionProviderError } from './native-completion-provenance.js';
 
@@ -303,8 +306,9 @@ function clearParkedReconcileTimersFor(directory: string): void {
 		if (timer !== undefined) clearTimeout(timer);
 		slots.delete(directory);
 	}
-	clearTimeout(settlementRetries.get(directory)?.timer);
-	settlementRetries.delete(directory);
+	const retryKey = canonicalRootKey(directory);
+	clearTimeout(settlementRetries.get(retryKey)?.timer);
+	settlementRetries.delete(retryKey);
 }
 
 /** Register the production reconcile runner for a project root (wired by
@@ -421,11 +425,12 @@ export function scheduleSettlementRetry(
 	hasRetryable: () => boolean,
 ): void {
 	if (!parkedReconcileRunners.has(directory)) return;
-	const retry: SettlementRetry = settlementRetries.get(directory) ?? {
+	const key = canonicalRootKey(directory);
+	const retry: SettlementRetry = settlementRetries.get(key) ?? {
 		passesLeft: 0,
 	};
 	retry.passesLeft = _internals.maxSettlementRetryPasses;
-	settlementRetries.set(directory, retry);
+	settlementRetries.set(key, retry);
 	armSettlementRetry(directory, retry, hasRetryable);
 }
 
@@ -435,8 +440,9 @@ function armSettlementRetry(
 	hasRetryable: () => boolean,
 ): void {
 	if (retry.timer !== undefined) return;
+	const key = canonicalRootKey(directory);
 	if (retry.passesLeft <= 0 || reconcileTimerCapReached()) {
-		settlementRetries.delete(directory);
+		settlementRetries.delete(key);
 		return;
 	}
 	retry.passesLeft -= 1;
@@ -446,14 +452,14 @@ function armSettlementRetry(
 			try {
 				await parkedReconcileRunners.get(directory)?.();
 				// A disposer or a test reset during the pass dropped this entry.
-				if (settlementRetries.get(directory) !== retry) return;
+				if (settlementRetries.get(key) !== retry) return;
 				if (hasRetryable()) armSettlementRetry(directory, retry, hasRetryable);
-				else if (retry.timer === undefined) settlementRetries.delete(directory);
+				else if (retry.timer === undefined) settlementRetries.delete(key);
 			} catch (err) {
 				logger.warn(
 					`[pending-completions] settlement retry pass failed: ${err instanceof Error ? err.message : String(err)}`,
 				);
-				if (settlementRetries.get(directory) === retry) {
+				if (settlementRetries.get(key) === retry) {
 					armSettlementRetry(directory, retry, hasRetryable);
 				}
 			}

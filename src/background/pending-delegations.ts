@@ -87,7 +87,7 @@ import {
 	sameProjectRoot,
 } from '../utils/canonical-root.js';
 import * as logger from '../utils/logger.js';
-import { isCommittedAcceptedSettlementForLaunch } from '../workflow/coder-settlement-launch-proof.js';
+import { readCommittedSettlementForLaunch } from '../workflow/coder-settlement-launch-proof.js';
 import { childActivityState, childBlocksStaleSweep } from './child-activity';
 import {
 	appendDelegationMaintenanceObservation,
@@ -8853,10 +8853,6 @@ export function noteCoderSettlementRetry(
 	}
 }
 
-/** Reason of a settlement whose work `/swarm recover` recorded while it was open. */
-export const CODER_SETTLEMENT_ALREADY_RECOVERED_REASON =
-	'the work of this coder was already recovered and recorded, so there is nothing left to settle';
-
 /** Completed, claimed, and without any receipt that Git already changed state. */
 function isUnresolvedCoderSettlement(
 	record: BackgroundDelegationRecord,
@@ -8871,15 +8867,32 @@ function isUnresolvedCoderSettlement(
 	);
 }
 
-/** True when a recovery already recorded the work of an open settlement (#4331). */
-export async function readOpenCoderSettlementRecovered(
+/**
+ * What a recovery did with an open settlement, as the reason to close it, or
+ * null when no recovery finished this launch (#4331). A shared-root launch with
+ * no accepted change has no lane to lose, so its replay can still settle.
+ */
+export async function readCoderSettlementRecovery(
 	directory: string,
 	record: BackgroundDelegationRecord,
-): Promise<boolean> {
-	return (
-		isUnresolvedCoderSettlement(record) &&
-		(await isRecordLaunchProvenSettledByWorkflow(directory, record))
+): Promise<string | null> {
+	if (!isUnresolvedCoderSettlement(record) || record.planTaskId === null) {
+		return null;
+	}
+	const committed = await readCommittedSettlementForLaunch(
+		directory,
+		record.planTaskId,
+		`coder:${record.callID}`,
 	);
+	if (!committed) return null;
+	if (!committed.accepted) {
+		return record.worktree
+			? 'a recovery already finished this lane, but it recorded no change in the declared files. The lane can be gone. Look in the project for other changes of this coder, and dispatch the task again if it is not done'
+			: null;
+	}
+	return committed.settlementFailed
+		? 'a recovery already recorded the changes of this coder, but the task needs rework'
+		: 'the work of this coder was already recovered and recorded, so there is nothing left to settle';
 }
 
 /** True while a closeout replay can still settle a coder of this project. */
@@ -8918,7 +8931,7 @@ function releaseUnresolvedCoderSettlement(
 	steps: BackgroundDelegationCloseout['steps'],
 	terminalEventId: string,
 	now: number,
-	recovered: boolean,
+	recovery: string | null,
 ): Partial<BackgroundDelegationRecord> | null {
 	const settlement = record.coderSettlement;
 	if (!settlement || !isUnresolvedCoderSettlement(record)) return null;
@@ -8926,16 +8939,16 @@ function releaseUnresolvedCoderSettlement(
 	const cause = coderSettlementRetryReasons.get(
 		coderSettlementRetryKey(directory, record.correlationId),
 	);
-	const reason = recovered
-		? CODER_SETTLEMENT_ALREADY_RECOVERED_REASON
-		: `${cause ? `${cause}; ` : ''}the settlement did not finish in ${MAX_CLOSEOUT_REDRIVE_ATTEMPTS} retries`;
+	const reason =
+		recovery ??
+		`${cause ? `${cause}; ` : ''}the settlement did not finish in ${MAX_CLOSEOUT_REDRIVE_ATTEMPTS} retries`;
 	const inbox = record.advisoryInbox;
 	const existing = record.closeoutAdvisories ?? [];
 	const eventId =
 		inbox === undefined
 			? terminalEventId
 			: `bgc1:settlement-released:${record.correlationId}`;
-	const messages = recovered
+	const messages = recovery
 		? [`closed: ${reason}. The coder slot is free`]
 		: [
 				settlementReleaseOutcome(record, reason),
@@ -9087,7 +9100,7 @@ export async function noteTerminalCloseoutRedriveAttempt(
 							giveUp.steps,
 							current.terminalResult.eventId,
 							now,
-							await readOpenCoderSettlementRecovered(directory, current),
+							await readCoderSettlementRecovery(directory, current),
 						)
 					: null;
 				if (attempts === prior && !giveUp.changed && !release) return;
@@ -11280,11 +11293,12 @@ async function isReservationProvenReleasedByWorkflowSettlement(
 	reservation: BackgroundCoderReservation,
 ): Promise<boolean> {
 	if (reservation.planTaskId === null) return false;
-	return isCommittedAcceptedSettlementForLaunch(
+	const committed = await readCommittedSettlementForLaunch(
 		directory,
 		reservation.planTaskId,
 		`coder:${reservation.callID}`,
 	);
+	return committed?.accepted === true;
 }
 
 /**
@@ -11305,11 +11319,12 @@ async function isRecordLaunchProvenSettledByWorkflow(
 	if (record.normalizedAgent !== 'coder' || record.planTaskId === null) {
 		return false;
 	}
-	return isCommittedAcceptedSettlementForLaunch(
+	const committed = await readCommittedSettlementForLaunch(
 		directory,
 		record.planTaskId,
 		`coder:${record.callID}`,
 	);
+	return committed?.accepted === true;
 }
 
 function validateReservationIdentity(input: {

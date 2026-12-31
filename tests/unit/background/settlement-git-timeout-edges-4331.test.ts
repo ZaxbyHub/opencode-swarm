@@ -181,21 +181,21 @@ describe('#4331 settlement retry edges', () => {
 	describe('retry timer', () => {
 		function register(fx: Fixture): { passes: () => number } {
 			let passes = 0;
-			let now = Date.now();
+			const maintain = createMaintenance(fx);
 			setParkedCompletionReconcileRunner(fx.directory, async () => {
 				passes += 1;
-				now += 61_000;
-				await maintainBackgroundDelegations(fx.directory, { now });
+				await maintain();
 			});
 			return { passes: () => passes };
 		}
 
 		async function untilIdle(): Promise<void> {
-			const deadline = Date.now() + 60_000;
+			const deadline = performance.now() + 60_000;
 			let idle = 0;
 			// Quiet for 500 ms: no timer is armed while a pass runs.
 			while (idle < 20) {
-				if (Date.now() > deadline) throw new Error('the timer never stopped');
+				if (performance.now() > deadline)
+					throw new Error('the timer never stopped');
 				idle =
 					parkedCompletionReconcileTimerCountForTests() === 0 ? idle + 1 : 0;
 				await Bun.sleep(25);
@@ -210,8 +210,11 @@ describe('#4331 settlement retry edges', () => {
 			expect(parkedCompletionReconcileTimerCountForTests()).toBe(1);
 
 			fx.setGit('healthy');
-			const deadline = Date.now() + 60_000;
-			while (readRecord(fx).status !== 'consumed' && Date.now() < deadline) {
+			const deadline = performance.now() + 60_000;
+			while (
+				readRecord(fx).status !== 'consumed' &&
+				performance.now() < deadline
+			) {
 				await Bun.sleep(25);
 			}
 			await untilIdle();
