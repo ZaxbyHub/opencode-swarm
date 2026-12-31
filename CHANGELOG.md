@@ -1,5 +1,12 @@
 # Changelog
 
+## [7.209.1](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.209.0...v7.209.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **knowledge:** rotate the receipt archive so the ledger cannot lock itself ([0cabc80](https://github.com/ZaxbyHub/opencode-swarm/commit/0cabc8039fb9b1d0d1cac0637417310133e7a5f5))
+
 ## [7.209.0](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.9...v7.209.0) (2026-12-31)
 
 
