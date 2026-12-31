@@ -83,16 +83,19 @@ export async function executeRepairKnowledgeReceiptLedger(
 			...(args.task_id ? { task_id: args.task_id } : {}),
 			scope_complete: true,
 		});
+		const message =
+			result.status === 'validated_projection'
+				? 'knowledge receipt projection validated'
+				: result.status === 'recovered_oversized'
+					? `knowledge receipt journal was large and is now smaller: ${result.archived_receipts ?? 0} receipt(s) moved to the archive files, none lost.${result.next_step ? '' : ' If an action was blocked, retry it.'}`
+					: result.status === 'pending_re_evaluation'
+						? `knowledge receipt ledger still pending re-evaluation; as architect, run knowledge_recall with a comprehensive query and repair_re_evaluation ${reEvaluationArgs}`
+						: `knowledge receipt ledger repaired and blocked pending re-evaluation; as architect, run knowledge_recall with a comprehensive query and repair_re_evaluation ${reEvaluationArgs}`;
 		return {
 			success: true,
-			message:
-				result.status === 'validated_projection'
-					? 'knowledge receipt projection validated'
-					: result.status === 'recovered_oversized'
-						? `knowledge receipt journal was large and is now smaller: ${result.archived_receipts ?? 0} receipt(s) moved to the archive files, none lost. If an action was blocked, retry it.`
-						: result.status === 'pending_re_evaluation'
-							? `knowledge receipt ledger still pending re-evaluation; as architect, run knowledge_recall with a comprehensive query and repair_re_evaluation ${reEvaluationArgs}`
-							: `knowledge receipt ledger repaired and blocked pending re-evaluation; as architect, run knowledge_recall with a comprehensive query and repair_re_evaluation ${reEvaluationArgs}`,
+			message: [message, result.salvage_note, result.next_step]
+				.filter(Boolean)
+				.join('. '),
 			...result,
 		};
 	} catch (error) {
@@ -107,7 +110,7 @@ export async function executeRepairKnowledgeReceiptLedger(
 
 export const repair_knowledge_receipt_ledger: ToolDefinition = createSwarmTool({
 	description:
-		'Architect-only repair and validation for the authoritative knowledge receipt ledger. Default operation repairs: rebuilds the derived projection when authority is readable, moves history out of an oversized journal into the archive files without losing a receipt, or quarantines a bounded corrupt authority, salvages only the validated prefix, and blocks the exact phase/session until a fresh re-evaluation is committed. operation backfill_phase_id durably stamps the stable numeric phase_id on live memberships that lack one across the WHOLE ledger (phase/session_id are not used to scope the backfill; labels never rewritten). A failed repair precondition (generic reason, corrupt authority over 4 MiB, quarantine at capacity) reports code receipt_policy_rejected: it is a deterministic rejection, not a transient store failure, so an identical retry fails. Fix the input; a full quarantine needs an operator to archive the quarantine file.',
+		'Architect-only repair and validation for the authoritative knowledge receipt ledger. Default operation repairs: rebuilds the derived projection when authority is readable, moves history out of an oversized journal into the archive files without losing a receipt, or keeps an exact copy of a corrupt journal in a quarantine file, salvages only the validated prefix, and blocks the exact phase/session until a fresh re-evaluation is committed. operation backfill_phase_id durably stamps the stable numeric phase_id on live memberships that lack one across the WHOLE ledger (phase/session_id are not used to scope the backfill; labels never rewritten). A failed repair precondition (generic reason, quarantine at capacity) reports code receipt_policy_rejected: it is a deterministic rejection, not a transient store failure, so an identical retry fails. Fix the input; a full quarantine needs an operator to move the quarantine index and its capture files together. When next_step is present, the journal is still full: do that step. A missing or damaged archive file cannot be repaired; the error names the file to restore.',
 	args: {
 		phase: z.string().min(1),
 		session_id: z.string().min(1),

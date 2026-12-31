@@ -15,6 +15,7 @@ import {
 	addCanonicalRecord,
 	addIdentity,
 	commitViews,
+	describeArchiveFault,
 	isPlainRecord,
 	type LoadedArchives,
 	loadArchives,
@@ -27,6 +28,7 @@ import {
 	warmArchiveViews,
 	writeArchivePlan,
 } from './knowledge-receipt-archive.js';
+import { describeFullJournal } from './knowledge-receipt-capacity.js';
 import {
 	appendFsynced,
 	atomicWriteFsynced,
@@ -46,6 +48,7 @@ import {
 	type KnowledgeReceiptObservationReasonCode,
 	type KnowledgeReceiptTransitionObservation,
 } from './knowledge-receipt-observability.js';
+import { captureCorruptJournal } from './knowledge-receipt-quarantine.js';
 import {
 	planRetention,
 	selectArchivableLifecycles,
@@ -353,7 +356,15 @@ export type ReceiptUnavailable = {
 	detail: string;
 	/** Compatibility alias for hook responses that surface typed uncertainty. */
 	uncertainty: string;
+	/** The journal is at a size limit; `detail` names the step that frees space. */
+	journal_full?: true;
 };
+
+class ReceiptJournalFullError extends ReceiptStoreError {
+	constructor(message: string) {
+		super('receipt_policy_rejected', message);
+	}
+}
 
 export type ReceiptLedgerResult<T> = ({ ok: true } & T) | ReceiptUnavailable;
 
@@ -389,6 +400,8 @@ const MAX_JOURNAL_BYTES = 32 * 1024 * 1024;
  * closes, so a full journal can never block the work that empties it.
  */
 const EXPOSURE_JOURNAL_BYTES = 28 * 1024 * 1024;
+/** A repair that leaves less room than this for new receipts says what is next. */
+const NEW_RECEIPT_RESERVE_BYTES = 256 * 1024;
 /** Size pressure starts at the high mark and stops at the low mark. */
 const JOURNAL_HIGH_BYTES = 3 * 1024 * 1024;
 const JOURNAL_LOW_BYTES = 1.5 * 1024 * 1024;
@@ -402,9 +415,6 @@ const MAX_LIVE_CLOSED_LIFECYCLES = 1_000;
 const MAX_ARCHIVE_RECORDS = 10_000;
 const MAX_ARCHIVE_BYTES = 16 * 1024 * 1024;
 const MAX_LEGACY_BYTES = 32 * 1024 * 1024;
-const MAX_REPAIR_CAPTURE_BYTES = 4 * 1024 * 1024;
-const MAX_REPAIR_QUARANTINE_RECORDS = 8;
-const REPAIR_QUARANTINE_SCHEMA_VERSION = 1;
 const DEFAULT_RECEIPT_GRACE_DAYS = 7;
 const keyOf = (traceId: string, entryId: string): string =>
 	`${traceId.length}:${traceId}${entryId}`;
@@ -2329,9 +2339,8 @@ async function appendRecord(
 		? Math.min(state.journalLimit, _internals.exposureJournalBytes)
 		: state.journalLimit;
 	if (state.journalBytes + lineBytes > limit) {
-		throw new ReceiptStoreError(
-			'receipt_policy_rejected',
-			`receipt journal is at its size limit (${limit} bytes); the architect can free space without losing receipts by running repair_knowledge_receipt_ledger`,
+		throw new ReceiptJournalFullError(
+			explainFullJournal(state, limit, lineBytes),
 		);
 	}
 	await appendFsynced(paths.journal, line);
@@ -2545,6 +2554,9 @@ function unavailable(error: unknown): ReceiptUnavailable {
 			code: error.code,
 			detail: error.message,
 			uncertainty: error.message,
+			...(error instanceof ReceiptJournalFullError
+				? { journal_full: true as const }
+				: {}),
 		};
 	const detail = error instanceof Error ? error.message : String(error);
 	return { ok: false, code: 'store_unavailable', detail, uncertainty: detail };
@@ -2826,84 +2838,6 @@ function repairUncertaintyUnavailable(
 	};
 }
 
-interface ReceiptRepairQuarantineEntry {
-	schema_version: 1;
-	repair_id: string;
-	created_at: string;
-	phase: string;
-	session_id: string;
-	task_id?: string;
-	reason: string;
-	corruption_detail: string;
-	original_journal_sha256: string;
-	original_journal_bytes: number;
-	original_journal_base64: string;
-	salvage_through_seq: number;
-	salvage_through_hash: string;
-}
-
-function parseRepairQuarantineEntry(
-	value: unknown,
-): ReceiptRepairQuarantineEntry | null {
-	if (!isPlainRecord(value)) return null;
-	if (
-		!hasOnlyKeys(value, [
-			'schema_version',
-			'repair_id',
-			'created_at',
-			'phase',
-			'session_id',
-			'task_id',
-			'reason',
-			'corruption_detail',
-			'original_journal_sha256',
-			'original_journal_bytes',
-			'original_journal_base64',
-			'salvage_through_seq',
-			'salvage_through_hash',
-		]) ||
-		value.schema_version !== REPAIR_QUARANTINE_SCHEMA_VERSION ||
-		typeof value.repair_id !== 'string' ||
-		!value.repair_id ||
-		!isValidTimestamp(value.created_at) ||
-		typeof value.phase !== 'string' ||
-		!value.phase ||
-		typeof value.session_id !== 'string' ||
-		!value.session_id ||
-		!isOptionalString(value.task_id) ||
-		typeof value.reason !== 'string' ||
-		!value.reason ||
-		typeof value.corruption_detail !== 'string' ||
-		!value.corruption_detail ||
-		typeof value.original_journal_sha256 !== 'string' ||
-		!/^[a-f0-9]{64}$/.test(value.original_journal_sha256) ||
-		!Number.isInteger(value.original_journal_bytes) ||
-		(value.original_journal_bytes as number) < 0 ||
-		typeof value.original_journal_base64 !== 'string' ||
-		!Number.isInteger(value.salvage_through_seq) ||
-		(value.salvage_through_seq as number) < 0 ||
-		typeof value.salvage_through_hash !== 'string' ||
-		!value.salvage_through_hash
-	) {
-		return null;
-	}
-	return {
-		schema_version: REPAIR_QUARANTINE_SCHEMA_VERSION,
-		repair_id: value.repair_id,
-		created_at: value.created_at,
-		phase: value.phase,
-		session_id: value.session_id,
-		task_id: value.task_id,
-		reason: value.reason,
-		corruption_detail: value.corruption_detail,
-		original_journal_sha256: value.original_journal_sha256,
-		original_journal_bytes: value.original_journal_bytes as number,
-		original_journal_base64: value.original_journal_base64,
-		salvage_through_seq: value.salvage_through_seq as number,
-		salvage_through_hash: value.salvage_through_hash,
-	};
-}
-
 function hasAuthoritativeEventId(state: LedgerState, eventId: string): boolean {
 	for (const membership of state.memberships.values()) {
 		if (
@@ -3140,53 +3074,22 @@ function salvageReceiptJournal(
 	);
 }
 
-async function writeRepairQuarantineEntry(
+/** Archive check of a repair. It comes before every write of the repair. */
+async function checkArchivesForRepair(
 	paths: ReceiptLedgerPaths,
-	entry: ReceiptRepairQuarantineEntry,
-): Promise<void> {
-	const raw = await readUtf8IfPresent(
-		paths.quarantine,
-		MAX_REPAIR_CAPTURE_BYTES,
-	);
-	const existing: ReceiptRepairQuarantineEntry[] = [];
-	for (const line of raw?.split('\n') ?? []) {
-		if (!line.trim()) continue;
-		let parsed: ReceiptRepairQuarantineEntry | null = null;
-		try {
-			parsed = parseRepairQuarantineEntry(JSON.parse(line));
-		} catch {
-			parsed = null;
-		}
-		if (!parsed) {
+	state: LedgerState,
+): Promise<ReceiptArchives> {
+	try {
+		return await ensureArchives(paths, state);
+	} catch (error) {
+		if (error instanceof ReceiptStoreError && error.code === 'store_corrupt') {
 			throw new ReceiptStoreError(
 				'store_corrupt',
-				'receipt repair quarantine metadata is invalid',
+				describeArchiveFault(paths, state.archiveCommitments, error),
 			);
 		}
-		existing.push(parsed);
+		throw error;
 	}
-	if (
-		existing.some(
-			(candidate) =>
-				candidate.original_journal_sha256 === entry.original_journal_sha256 &&
-				candidate.phase === entry.phase &&
-				candidate.session_id === entry.session_id,
-		)
-	) {
-		return;
-	}
-	if (existing.length >= MAX_REPAIR_QUARANTINE_RECORDS) {
-		// #3767: quarantine capacity is a deterministic policy bound — the
-		// immutable history is preserved, so an identical retry cannot succeed.
-		throw new ReceiptStoreError(
-			'receipt_policy_rejected',
-			'receipt repair quarantine is full; existing immutable records were preserved',
-		);
-	}
-	await _internals.appendFsynced(
-		paths.quarantine,
-		`${JSON.stringify(entry)}\n`,
-	);
 }
 
 export interface RepairKnowledgeReceiptLedgerInput {
@@ -3203,24 +3106,177 @@ export interface ReceiptRepairReevaluationProof {
 	scope_complete: boolean;
 }
 
+interface ReceiptRepairOutcome {
+	status:
+		| 'validated_projection'
+		| 'repaired_authority'
+		| 'pending_re_evaluation'
+		| 'recovered_oversized';
+	pending_re_evaluation: boolean;
+	/** Receipts moved to the archive files by an oversized-journal recovery. */
+	archived_receipts?: number;
+	repair_id?: string;
+	salvage_through_seq: number;
+	salvage_through_hash: string;
+	/** File that holds the exact bytes of the corrupt journal. */
+	capture_file?: string;
+	/** What the repair could not keep in the journal, and where it is. */
+	salvage_note?: string;
+	/** The journal is still full: the step that lets new receipts in. */
+	next_step?: string;
+}
+
+/** Set when a repaired journal still refuses new receipts. */
+function nextStepIfFull(
+	state: LedgerState,
+	session: string,
+): Pick<ReceiptRepairOutcome, 'next_step'> {
+	const limit = _internals.exposureJournalBytes;
+	const reserve = _internals.newReceiptReserveBytes;
+	if (state.journalBytes + reserve <= limit) return {};
+	return { next_step: explainFullJournal(state, limit, reserve, session) };
+}
+
+/**
+ * Repair of a journal with a corrupt line (#4364). Nothing is written until the
+ * valid prefix is salvaged in memory and the archive files are checked. The
+ * exact original is then kept in a capture file before the journal is replaced
+ * in one step, so a crash at any point leaves the original or the repair.
+ */
+async function replaceCorruptJournal(
+	directory: string,
+	paths: ReceiptLedgerPaths,
+	input: RepairKnowledgeReceiptLedgerInput,
+	reason: string,
+	observations: KnowledgeReceiptTransitionObservation[],
+): Promise<ReceiptRepairOutcome> {
+	const raw =
+		(await readBytesIfPresent(
+			paths.journal,
+			_internals.maxRecoveryJournalBytes,
+		)) ?? Buffer.alloc(0);
+	const salvaged = salvageReceiptJournal(raw, observations);
+	const { corruption_detail, salvage_through_seq, salvage_through_hash } =
+		salvaged;
+	const graceDays =
+		input.grace_days ??
+		(salvaged.state.cutoverCompleted
+			? DEFAULT_RECEIPT_GRACE_DAYS
+			: configuredGraceDays(directory));
+	const archives = await checkArchivesForRepair(paths, salvaged.state).catch(
+		(error: unknown) => {
+			if (!(error instanceof ReceiptStoreError)) throw error;
+			throw new ReceiptStoreError(
+				error.code,
+				`${corruption_detail}; ${error.message}`,
+			);
+		},
+	);
+
+	const journalHash = rawSha256(raw);
+	const existing = salvaged.state.repairUncertainties.get(
+		repairUncertaintyKey(input.phase, input.session_id),
+	);
+	const build = (
+		repairId: string,
+	): { fresh: LedgerState; checkpointBytes: number; content: string } => {
+		const fresh = emptyState(observations);
+		const checkpoint = makeRecord(
+			fresh,
+			'checkpoint',
+			buildCheckpointPayload(salvaged.state, commitViews(archives.views)),
+		);
+		applyRecord(fresh, checkpoint);
+		let content = `${JSON.stringify(checkpoint)}\n`;
+		const checkpointBytes = Buffer.byteLength(content, 'utf8');
+		if (!existing) {
+			const uncertainty: ReceiptRepairUncertainty = {
+				phase: input.phase,
+				session_id: input.session_id,
+				task_id: input.task_id,
+				reason,
+				repair_id: repairId,
+				installed_at: nowIso(),
+				raw_journal_sha256: journalHash,
+				raw_journal_bytes: raw.byteLength,
+				salvage_through_seq,
+				salvage_through_hash,
+			};
+			const install = makeRecord(fresh, 'repair_uncertainty_installed', {
+				uncertainty,
+			});
+			content += `${JSON.stringify(install)}\n`;
+			applyRecord(fresh, install);
+		}
+		return { fresh, checkpointBytes, content };
+	};
+	const newRepairId = existing?.repair_id ?? randomUUID();
+	const planned = Buffer.byteLength(build(newRepairId).content, 'utf8');
+	if (planned > _internals.maxRecoveryJournalBytes) {
+		throw new ReceiptStoreError(
+			'receipt_policy_rejected',
+			`the repaired receipt journal would exceed ${_internals.maxRecoveryJournalBytes} bytes, the most that a repair can read. Repair changed no receipt file, and repeating it does not help`,
+		);
+	}
+
+	const capture = await captureCorruptJournal(paths, raw, journalHash, {
+		repair_id: newRepairId,
+		created_at: nowIso(),
+		phase: input.phase,
+		session_id: input.session_id,
+		task_id: input.task_id,
+		reason,
+		corruption_detail,
+		salvage_through_seq,
+		salvage_through_hash,
+	});
+	// A repair that stopped before the journal write continues under its first id.
+	const { fresh, checkpointBytes, content } = build(capture.repair_id);
+	await _internals.atomicWriteFsynced(paths.journal, content);
+	fresh.journalBytes = Buffer.byteLength(content, 'utf8');
+	fresh.checkpointBytes = checkpointBytes;
+	if (fresh.journalBytes > fresh.journalLimit) {
+		fresh.journalLimit = _internals.maxRecoveryJournalBytes;
+	}
+	fresh.archives = archives;
+
+	let archivedReceipts = 0;
+	try {
+		await ensureCutoverLocked(paths, fresh, graceDays);
+		if (fresh.journalBytes > _internals.journalHighBytes) {
+			archivedReceipts = await recoverOversizedJournal(paths, fresh);
+		}
+	} catch (error) {
+		const { code, detail } = unavailable(error);
+		throw new ReceiptStoreError(
+			code as ReceiptStoreErrorCode,
+			`the corrupt receipt journal was copied to ${capture.file_name} and replaced, but the repair did not finish: ${detail}${
+				code === 'receipt_policy_rejected' ? '' : '. Run the repair again'
+			}`,
+		);
+	}
+	await _internals.writeSnapshot(paths, fresh).catch(() => undefined);
+	return {
+		status: 'repaired_authority',
+		pending_re_evaluation: true,
+		repair_id: capture.repair_id,
+		...(archivedReceipts > 0 ? { archived_receipts: archivedReceipts } : {}),
+		salvage_through_seq,
+		salvage_through_hash,
+		capture_file: capture.file_name,
+		salvage_note: `${corruption_detail}. Records from that line on, including those of other sessions, are only in ${capture.file_name}${
+			salvage_through_seq === 0
+				? '. No record of the journal could be kept'
+				: ''
+		}`,
+		...nextStepIfFull(fresh, input.session_id),
+	};
+}
+
 export async function repairKnowledgeReceiptLedger(
 	directory: string,
 	input: RepairKnowledgeReceiptLedgerInput,
-): Promise<
-	ReceiptLedgerResult<{
-		status:
-			| 'validated_projection'
-			| 'repaired_authority'
-			| 'pending_re_evaluation'
-			| 'recovered_oversized';
-		pending_re_evaluation: boolean;
-		/** Receipts moved to the archive files by an oversized-journal recovery. */
-		archived_receipts?: number;
-		repair_id?: string;
-		salvage_through_seq: number;
-		salvage_through_hash: string;
-	}>
-> {
+): Promise<ReceiptLedgerResult<ReceiptRepairOutcome>> {
 	const observations: KnowledgeReceiptTransitionObservation[] = [];
 	await warmArchives(directory);
 	try {
@@ -3237,159 +3293,68 @@ export async function repairKnowledgeReceiptLedger(
 					'receipt repair requires exact phase/session identity and a substantive reason',
 				);
 			}
-			let raw: Buffer | null = null;
+			let state: LedgerState;
 			try {
-				raw = await readBytesIfPresent(
-					paths.journal,
-					MAX_RECOVERY_JOURNAL_BYTES,
-				);
-			} catch (error) {
-				if (error instanceof ReceiptStoreError) throw error;
-				throw new ReceiptStoreError(
-					'store_unavailable',
-					error instanceof Error ? error.message : String(error),
-				);
-			}
-			try {
-				const state = await loadState(
+				state = await loadState(
 					paths,
 					observations,
-					MAX_RECOVERY_JOURNAL_BYTES,
+					_internals.maxRecoveryJournalBytes,
 				);
-				const oversized = state.journalBytes > state.journalLimit;
-				if (oversized) state.journalLimit = MAX_RECOVERY_JOURNAL_BYTES;
-				const resolvedGraceDays =
-					input.grace_days ??
-					(state.cutoverCompleted
-						? DEFAULT_RECEIPT_GRACE_DAYS
-						: configuredGraceDays(directory));
-				await ensureCutoverLocked(paths, state, resolvedGraceDays);
-				await ensureArchives(paths, state);
-				const archivedReceipts =
-					state.journalBytes > _internals.journalHighBytes
-						? await recoverOversizedJournal(paths, state)
-						: 0;
-				const recovered = oversized || archivedReceipts > 0;
-				const overlaps = overlappingRepairUncertainties(state, {
-					phase: input.phase,
-					session_id: input.session_id,
-				});
-				await _internals.writeSnapshot(paths, state).catch(() => undefined);
-				if (overlaps.length > 0) {
-					return {
-						ok: true as const,
-						status: 'pending_re_evaluation' as const,
-						pending_re_evaluation: true,
-						repair_id: overlaps[0]?.repair_id,
-						...(recovered ? { archived_receipts: archivedReceipts } : {}),
-						salvage_through_seq: state.lastSeq,
-						salvage_through_hash: state.lastHash,
-					};
-				}
-				return {
-					ok: true as const,
-					status: recovered
-						? ('recovered_oversized' as const)
-						: ('validated_projection' as const),
-					pending_re_evaluation: false,
-					...(recovered ? { archived_receipts: archivedReceipts } : {}),
-					salvage_through_seq: state.lastSeq,
-					salvage_through_hash: state.lastHash,
-				};
 			} catch (error) {
+				// Only an error of the journal itself starts a salvage.
 				if (
 					!(error instanceof ReceiptStoreError) ||
 					error.code !== 'store_corrupt'
 				) {
 					throw error;
 				}
-				if (raw === null) throw error;
-				const rawBytes = raw.byteLength;
-				if (rawBytes > MAX_REPAIR_CAPTURE_BYTES) {
-					throw new ReceiptStoreError(
-						'receipt_policy_rejected',
-						`receipt repair requires original authority <= ${MAX_REPAIR_CAPTURE_BYTES} bytes`,
-					);
-				}
-				const salvaged = salvageReceiptJournal(raw, observations);
-				const resolvedGraceDays =
-					input.grace_days ??
-					(salvaged.state.cutoverCompleted
-						? DEFAULT_RECEIPT_GRACE_DAYS
-						: configuredGraceDays(directory));
-				await ensureCutoverLocked(paths, salvaged.state, resolvedGraceDays);
-				const archives = await ensureArchives(paths, salvaged.state);
-				const commitments = commitViews(archives.views);
-				const key = repairUncertaintyKey(input.phase, input.session_id);
-				const existing = salvaged.state.repairUncertainties.get(key);
-				const repairId = existing?.repair_id ?? randomUUID();
-				const journalHash = rawSha256(raw);
-				await writeRepairQuarantineEntry(paths, {
-					schema_version: REPAIR_QUARANTINE_SCHEMA_VERSION,
-					repair_id: repairId,
-					created_at: nowIso(),
-					phase: input.phase,
-					session_id: input.session_id,
-					task_id: input.task_id,
-					reason: repairReason,
-					corruption_detail: salvaged.corruption_detail,
-					original_journal_sha256: journalHash,
-					original_journal_bytes: rawBytes,
-					original_journal_base64: raw.toString('base64'),
-					salvage_through_seq: salvaged.salvage_through_seq,
-					salvage_through_hash: salvaged.salvage_through_hash,
-				});
-				const fresh = emptyState(observations);
-				fresh.memberships = new Map(salvaged.state.memberships);
-				fresh.traceIds = new Set(salvaged.state.traceIds);
-				fresh.emptyTraces = new Map(salvaged.state.emptyTraces);
-				fresh.cutoverCompleted = salvaged.state.cutoverCompleted;
-				fresh.legacyUnverifiable = salvaged.state.legacyUnverifiable;
-				fresh.legacyTraceRegistry = new Set(salvaged.state.legacyTraceRegistry);
-				fresh.legacyUnverifiableTraceIds = new Set(
-					salvaged.state.legacyUnverifiableTraceIds,
-				);
-				fresh.phaseLifecycle = new Map(salvaged.state.phaseLifecycle);
-				fresh.repairUncertainties = new Map(salvaged.state.repairUncertainties);
-				fresh.auditTail = [...salvaged.state.auditTail];
-				fresh.archiveCommitments = commitments;
-				const checkpoint = makeRecord(
-					fresh,
-					'checkpoint',
-					buildCheckpointPayload(salvaged.state, commitments),
-				);
-				const rewritten = [`${JSON.stringify(checkpoint)}\n`];
-				applyRecord(fresh, checkpoint);
-				if (!existing) {
-					const uncertainty: ReceiptRepairUncertainty = {
-						phase: input.phase,
-						session_id: input.session_id,
-						task_id: input.task_id,
-						reason: repairReason,
-						repair_id: repairId,
-						installed_at: nowIso(),
-						raw_journal_sha256: journalHash,
-						raw_journal_bytes: rawBytes,
-						salvage_through_seq: salvaged.salvage_through_seq,
-						salvage_through_hash: salvaged.salvage_through_hash,
-					};
-					const install = makeRecord(fresh, 'repair_uncertainty_installed', {
-						uncertainty,
-					});
-					rewritten.push(`${JSON.stringify(install)}\n`);
-					applyRecord(fresh, install);
-				}
-				await _internals.atomicWriteFsynced(paths.journal, rewritten.join(''));
-				await _internals.writeSnapshot(paths, fresh).catch(() => undefined);
 				return {
 					ok: true as const,
-					status: 'repaired_authority' as const,
-					pending_re_evaluation: true,
-					repair_id: repairId,
-					salvage_through_seq: salvaged.salvage_through_seq,
-					salvage_through_hash: salvaged.salvage_through_hash,
+					...(await replaceCorruptJournal(
+						directory,
+						paths,
+						input,
+						repairReason,
+						observations,
+					)),
 				};
 			}
+			const oversized = state.journalBytes > state.journalLimit;
+			if (oversized) state.journalLimit = _internals.maxRecoveryJournalBytes;
+			await checkArchivesForRepair(paths, state);
+			await ensureCutoverLocked(
+				paths,
+				state,
+				input.grace_days ??
+					(state.cutoverCompleted
+						? DEFAULT_RECEIPT_GRACE_DAYS
+						: configuredGraceDays(directory)),
+			);
+			const archivedReceipts =
+				state.journalBytes > _internals.journalHighBytes
+					? await recoverOversizedJournal(paths, state)
+					: 0;
+			const recovered = oversized || archivedReceipts > 0;
+			const overlaps = overlappingRepairUncertainties(state, {
+				phase: input.phase,
+				session_id: input.session_id,
+			});
+			await _internals.writeSnapshot(paths, state).catch(() => undefined);
+			return {
+				ok: true as const,
+				status:
+					overlaps.length > 0
+						? ('pending_re_evaluation' as const)
+						: recovered
+							? ('recovered_oversized' as const)
+							: ('validated_projection' as const),
+				pending_re_evaluation: overlaps.length > 0,
+				...(overlaps.length > 0 ? { repair_id: overlaps[0]?.repair_id } : {}),
+				...(recovered ? { archived_receipts: archivedReceipts } : {}),
+				salvage_through_seq: state.lastSeq,
+				salvage_through_hash: state.lastHash,
+				...nextStepIfFull(state, input.session_id),
+			};
 		});
 		for (const observation of observations) {
 			emitKnowledgeReceiptTransition(observation);
@@ -5113,6 +5078,68 @@ function hasBytes(rows: readonly ArchiveSummary[], minimum: number): boolean {
 	return false;
 }
 
+/** Every row that a repair may move now, pressure rows oldest first. */
+function movableByRepair(state: LedgerState): {
+	settled: ArchiveSummary[];
+	pressure: ArchiveSummary[];
+} {
+	const retention = planRetention({
+		memberships: state.memberships,
+		emptyTraces: state.emptyTraces,
+		lifecycles: state.phaseLifecycle,
+		nowMs: _internals.nowMs(),
+		includeRecent: true,
+	});
+	return {
+		settled: [...retention.settled, ...retention.aged],
+		pressure: retention.pressure,
+	};
+}
+
+/** The step that frees space in a journal at `limit`, for the refused bytes. */
+function explainFullJournal(
+	state: LedgerState,
+	limit: number,
+	neededBytes: number,
+	repairSession?: string,
+): string {
+	const { settled, pressure } = movableByRepair(state);
+	const movable = settled.concat(pressure);
+	const checkpoint = makeRecord(
+		emptyState(),
+		'checkpoint',
+		buildCheckpointPayload(state, state.archiveCommitments),
+	);
+	let repairedBytes = sizeOf(checkpoint);
+	const leaving = new Set(movable.map(archiveKey));
+	for (const row of movable) repairedBytes -= sizeOf(row);
+	const staying = [...state.memberships.values()].filter(
+		(row) => !leaving.has(archiveKey(row)),
+	);
+	// Only an architect session can run phase_complete. A session is one when it
+	// was shown architect directives, closed a phase, or runs this repair.
+	const architects = new Set(repairSession ? [repairSession] : []);
+	for (const row of state.memberships.values()) {
+		if (row.exposure_kind === 'architect_directive') {
+			architects.add(row.session_id);
+		}
+	}
+	for (const lifecycle of state.phaseLifecycle.values()) {
+		architects.add(lifecycle.session_id);
+	}
+	return describeFullJournal({
+		staying,
+		journalBytes: state.journalBytes,
+		repairedBytes,
+		neededBytes,
+		limit,
+		newReceiptLimit: _internals.exposureJournalBytes,
+		hardLimit: _internals.maxJournalBytes,
+		closingSession: (row) =>
+			architects.has(row.session_id) ? row.session_id : undefined,
+	});
+}
+
 /** Oldest rows first, only until the checkpoint is under the low mark. */
 function takeUntilLowMark(
 	state: LedgerState,
@@ -5203,17 +5230,8 @@ async function recoverOversizedJournal(
 	paths: ReceiptLedgerPaths,
 	state: LedgerState,
 ): Promise<number> {
-	const retention = planRetention({
-		memberships: state.memberships,
-		emptyTraces: state.emptyTraces,
-		lifecycles: state.phaseLifecycle,
-		nowMs: _internals.nowMs(),
-		includeRecent: true,
-	});
-	const settled: ArchiveSummary[] = [...retention.settled, ...retention.aged];
-	const rows = settled.concat(
-		takeUntilLowMark(state, settled, retention.pressure),
-	);
+	const { settled, pressure } = movableByRepair(state);
+	const rows = settled.concat(takeUntilLowMark(state, settled, pressure));
 	const archives = await ensureArchives(paths, state);
 	const before = receiptIdentity(state, archives);
 	const liveBefore = state.memberships.size + state.emptyTraces.size;
@@ -5233,7 +5251,7 @@ async function recoverOversizedJournal(
 	if (!written) {
 		throw new ReceiptStoreError(
 			'receipt_policy_rejected',
-			`critical receipts of open phases alone exceed ${_internals.maxJournalBytes} bytes, and receipts that can still block a gate are never moved. Nothing was changed. Do not retry; an operator must restore the receipt files from a backup`,
+			`critical receipts of open phases alone exceed ${_internals.maxJournalBytes} bytes, and receipts that can still block a gate are never moved. No receipt was moved. Do not retry: no supported step can free enough space`,
 		);
 	}
 	return liveBefore - state.memberships.size - state.emptyTraces.size;
@@ -5367,17 +5385,17 @@ export const _internals = {
 	nowMs: (): number => Date.now(),
 	writeSnapshot,
 	atomicWriteFsynced,
-	appendFsynced,
 	/** Test-only migration fixture for pre-atomic marker-only state. */
 	commitApplicationMarkerBatch,
 	maxJournalRecords: MAX_JOURNAL_RECORDS,
 	maxJournalBytes: MAX_JOURNAL_BYTES,
 	exposureJournalBytes: EXPOSURE_JOURNAL_BYTES,
+	newReceiptReserveBytes: NEW_RECEIPT_RESERVE_BYTES,
 	journalHighBytes: JOURNAL_HIGH_BYTES,
 	journalLowBytes: JOURNAL_LOW_BYTES,
 	pressureRerunBytes: PRESSURE_RERUN_BYTES,
 	maxLiveClosedLifecycles: MAX_LIVE_CLOSED_LIFECYCLES,
 	maxArchiveRecords: MAX_ARCHIVE_RECORDS,
 	maxArchiveBytes: MAX_ARCHIVE_BYTES,
-	maxRepairQuarantineRecords: MAX_REPAIR_QUARANTINE_RECORDS,
+	maxRecoveryJournalBytes: MAX_RECOVERY_JOURNAL_BYTES,
 };

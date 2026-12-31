@@ -6,21 +6,18 @@ import {
 	type CommitEmptyRetrievalResult,
 	commitDisplayedMembership,
 	commitEmptyRetrieval,
-	_internals as ledgerInternals,
 	queryLiveMemberships,
 	type ReceiptLedgerResult,
 	repairKnowledgeReceiptLedger,
 } from '../../../src/hooks/knowledge-receipt-ledger.js';
+import { _internals as quarantineInternals } from '../../../src/hooks/knowledge-receipt-quarantine.js';
 import { createSafeTestDir } from '../../helpers/safe-test-dir.js';
 
 const cleanups: Array<() => void> = [];
-let restoreAppend: typeof ledgerInternals.appendFsynced | undefined;
+const quarantineDefaults = { ...quarantineInternals };
 
 afterEach(() => {
-	if (restoreAppend) {
-		ledgerInternals.appendFsynced = restoreAppend;
-		restoreAppend = undefined;
-	}
+	Object.assign(quarantineInternals, quarantineDefaults);
 	while (cleanups.length > 0) cleanups.pop()?.();
 });
 
@@ -118,10 +115,11 @@ describe('repairKnowledgeReceiptLedger', () => {
 			.readFileSync(quarantinePath, 'utf8')
 			.trim()
 			.split('\n')
-			.map((line) => JSON.parse(line) as { original_journal_base64: string });
+			.map((line) => JSON.parse(line) as { capture_file: string });
 		expect(quarantine).toHaveLength(1);
 		expect(
-			Buffer.from(quarantine[0].original_journal_base64, 'base64').toString(
+			fs.readFileSync(
+				path.join(directory, '.swarm', quarantine[0].capture_file),
 				'utf8',
 			),
 		).toContain('{"schema_version":2,"seq":');
@@ -189,11 +187,11 @@ describe('repairKnowledgeReceiptLedger', () => {
 		) as {
 			original_journal_sha256: string;
 			original_journal_bytes: number;
-			original_journal_base64: string;
+			capture_file: string;
 		};
-		expect(Buffer.from(quarantine.original_journal_base64, 'base64')).toEqual(
-			original,
-		);
+		expect(
+			fs.readFileSync(path.join(directory, '.swarm', quarantine.capture_file)),
+		).toEqual(original);
 		expect(quarantine.original_journal_bytes).toBe(original.byteLength);
 		expect(quarantine.original_journal_sha256).toBe(
 			createHash('sha256').update(original).digest('hex'),
@@ -383,14 +381,10 @@ describe('repairKnowledgeReceiptLedger', () => {
 		fs.appendFileSync(journal, '{"schema_version":2,"seq":');
 		const before = fs.readFileSync(journal, 'utf8');
 
-		restoreAppend = ledgerInternals.appendFsynced;
-		ledgerInternals.appendFsynced = async (targetPath, content) => {
-			if (targetPath.endsWith('knowledge-receipts-v2-quarantine.json')) {
-				const error = new Error('EPERM: quarantine write denied');
-				(error as NodeJS.ErrnoException).code = 'EPERM';
-				throw error;
-			}
-			return restoreAppend!(targetPath, content);
+		quarantineInternals.writeIndex = async () => {
+			const error = new Error('EPERM: quarantine write denied');
+			(error as NodeJS.ErrnoException).code = 'EPERM';
+			throw error;
 		};
 
 		const result = await repairKnowledgeReceiptLedger(directory, {
@@ -418,11 +412,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 			'knowledge-receipts-v2-quarantine.json',
 		);
 
-		for (
-			let index = 0;
-			index < ledgerInternals.maxRepairQuarantineRecords;
-			index++
-		) {
+		for (let index = 0; index < quarantineInternals.maxCaptures; index++) {
 			fs.appendFileSync(journal, `corrupt-tail-${index}`);
 			unwrap(
 				await repairKnowledgeReceiptLedger(directory, {
@@ -456,7 +446,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 
 		const preserved = fs.readFileSync(quarantine, 'utf8');
 		expect(preserved.trim().split('\n')).toHaveLength(
-			ledgerInternals.maxRepairQuarantineRecords,
+			quarantineInternals.maxCaptures,
 		);
 		fs.appendFileSync(journal, 'corrupt-tail-over-cap');
 		const corruptBefore = fs.readFileSync(journal, 'utf8');
