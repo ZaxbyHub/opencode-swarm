@@ -1,0 +1,161 @@
+/**
+ * Issue #4331 part B — the offer count of a background advisory in the store:
+ * one lease counts once, writes in one millisecond are kept, and the count
+ * survives the move of an expired slot to the closeout list.
+ */
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	setSystemTime,
+	test,
+} from 'bun:test';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+	acknowledgeObservedBackgroundAdvisories,
+	buildBackgroundCompletionEventId,
+	claimTerminalResult,
+	commitPreparedBackgroundAdvisoryOffers,
+	expireStaleTerminalAdvisories,
+	findByCorrelationId,
+	preparePendingBackgroundAdvisories,
+	putPendingBackgroundAdvisory,
+	recordPendingDelegation,
+	releasePreparedBackgroundAdvisories,
+	STALE_TERMINAL_ADVISORY_TTL_MS,
+} from '../../../src/background/pending-delegations';
+import { createSafeTestDir } from '../../helpers/safe-test-dir';
+
+const PARENT = 'parent';
+const LANE = 'lane';
+const MESSAGE = 'explorer lane completed';
+const EVENT_ID = buildBackgroundCompletionEventId({
+	correlationId: LANE,
+	jobId: null,
+	status: 'completed',
+	resultDigest: 'done',
+});
+
+describe('advisory offer count (#4331)', () => {
+	let directory = '';
+	let cleanup = (): void => {};
+	let clock = Date.UTC(2030, 0, 1);
+
+	/** The clock is frozen between calls: every write shares one millisecond. */
+	function advance(milliseconds: number): void {
+		clock += milliseconds;
+		setSystemTime(new Date(clock));
+	}
+
+	beforeEach(async () => {
+		advance(1);
+		const safe = createSafeTestDir('advisory-offers-4331-');
+		directory = safe.dir;
+		cleanup = safe.cleanup;
+		fs.mkdirSync(path.join(directory, '.swarm'), { recursive: true });
+		await recordPendingDelegation(directory, {
+			correlationId: LANE,
+			jobId: null,
+			subagentSessionId: LANE,
+			parentSessionId: PARENT,
+			callID: 'call',
+			normalizedAgent: 'explorer',
+			swarmPrefixedAgent: 'explorer',
+			planTaskId: null,
+			evidenceTaskId: null,
+			// A batch lane has no closeout re-drive that would hold the slot.
+			batchId: 'batch',
+		});
+		advance(1);
+		await claimTerminalResult(directory, LANE, {
+			eventId: EVENT_ID,
+			status: 'completed',
+			recordedAt: clock,
+			result: { text: 'done', chars: 4, truncated: false, digest: 'done' },
+		});
+		advance(1);
+		await putPendingBackgroundAdvisory(directory, LANE, {
+			eventId: EVENT_ID,
+			parentSessionId: PARENT,
+			message: MESSAGE,
+		});
+		advance(1);
+	});
+
+	afterEach(() => {
+		setSystemTime();
+		cleanup();
+	});
+
+	const inbox = () => findByCorrelationId(directory, LANE)?.advisoryInbox;
+	const prepare = (preparationId: string) =>
+		preparePendingBackgroundAdvisories(directory, PARENT, { preparationId });
+	const commit = (preparationId: string) =>
+		commitPreparedBackgroundAdvisoryOffers(directory, PARENT, preparationId, [
+			EVENT_ID,
+		]);
+
+	test('two offers in one millisecond are both stored and deliver the notice', async () => {
+		expect(await prepare('one')).toHaveLength(1);
+		expect(await commit('one')).toBe(true);
+		expect(inbox()).toMatchObject({ state: 'pending', offerCount: 1 });
+		expect(inbox()?.preparation).toBeUndefined();
+
+		expect(await prepare('two')).toHaveLength(1);
+		expect(await commit('two')).toBe(true);
+		expect(inbox()).toMatchObject({
+			state: 'delivered',
+			offerCount: 2,
+			deliveredAt: clock,
+		});
+		expect(await prepare('three')).toHaveLength(0);
+	});
+
+	test('one lease counts once, and a released lease counts nothing', async () => {
+		await prepare('one');
+		expect(await commit('one')).toBe(true);
+		expect(await commit('one')).toBe(false);
+		expect(inbox()).toMatchObject({ state: 'pending', offerCount: 1 });
+
+		await prepare('two');
+		expect(await commit('other-lease')).toBe(false);
+		expect(
+			await releasePreparedBackgroundAdvisories(directory, PARENT, 'two', [
+				EVENT_ID,
+			]),
+		).toBe(true);
+		expect(await commit('two')).toBe(false);
+		expect(inbox()).toMatchObject({ state: 'pending', offerCount: 1 });
+	});
+
+	test('text that does come back in the history still delivers after one offer', async () => {
+		await prepare('one');
+		await commit('one');
+		expect(
+			await acknowledgeObservedBackgroundAdvisories(directory, PARENT, [
+				`host history: ${MESSAGE}`,
+			]),
+		).toBe(1);
+		expect(inbox()).toMatchObject({ state: 'delivered', offerCount: 1 });
+	});
+
+	test('the count survives the move of an expired slot to the closeout list', async () => {
+		await prepare('one');
+		await commit('one');
+		advance(STALE_TERMINAL_ADVISORY_TTL_MS + 1);
+		const expired = await expireStaleTerminalAdvisories(directory, {
+			now: clock,
+		});
+		expect(expired.rehomed).toBe(1);
+		expect(inbox()).toBeUndefined();
+		const moved = () =>
+			findByCorrelationId(directory, LANE)?.closeoutAdvisories?.[0];
+		expect(moved()).toMatchObject({ state: 'pending', offerCount: 1 });
+
+		expect(await prepare('two')).toHaveLength(1);
+		expect(await commit('two')).toBe(true);
+		expect(moved()).toMatchObject({ state: 'delivered', offerCount: 2 });
+	});
+});

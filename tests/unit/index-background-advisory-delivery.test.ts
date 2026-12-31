@@ -15,6 +15,13 @@ import {
 } from '../helpers/knowledge-real-host';
 import { safeRmRecursive } from '../helpers/safe-test-dir';
 
+function textOf(messages: Array<{ parts: Array<{ text?: string }> }>): string {
+	return messages
+		.flatMap((message) => message.parts)
+		.map((part) => part.text ?? '')
+		.join('\n');
+}
+
 describe('durable background advisory delivery', () => {
 	let directory = '';
 
@@ -29,7 +36,7 @@ describe('durable background advisory delivery', () => {
 		safeRmRecursive(directory);
 	});
 
-	test('keeps delivery pending until a later host transform reflects the advisory', async () => {
+	test('text that comes back in a later request delivers after one offer', async () => {
 		const plugin = await bootKnowledgeHost(directory, {
 			hooks: { background_subagents: true },
 		});
@@ -95,8 +102,8 @@ describe('durable background advisory delivery', () => {
 			findByCorrelationId(directory, 'explorer-session')?.advisoryInbox?.state,
 		).toBe('pending');
 
-		// The hook cannot prove delivery before returning. The next host-provided
-		// history is the durable receipt boundary.
+		// A host that stores the injected text gives a receipt: the same array
+		// again. Current hosts do not; see index-background-advisory-offers-4331.
 		await plugin.hooks['experimental.chat.messages.transform']({}, output);
 		expect(
 			findByCorrelationId(directory, 'explorer-session')?.advisoryInbox?.state,
@@ -148,42 +155,45 @@ describe('durable background advisory delivery', () => {
 		expect(record?.advisoryInbox?.state).toBe('pending');
 		expect(record?.advisoryInbox?.message).toContain('test_engineer task 3.21');
 
-		const output = {
-			messages: [
-				{
-					info: {
-						role: 'user',
-						// No agent classification either — the incident session was
-						// never identified as the architect in memory.
-						sessionID: 'orphan-parent',
+		// This terminal has two notices, and one request carries one of them. The
+		// host rebuilds the messages from its history, without injected text.
+		const request = async () => {
+			const output = {
+				messages: [
+					{
+						info: {
+							role: 'user',
+							// No agent classification either — the incident session was
+							// never identified as the architect in memory.
+							sessionID: 'orphan-parent',
+						},
+						parts: [{ type: 'text', text: 'status?' }],
 					},
-					parts: [{ type: 'text', text: 'status?' }],
-				},
-			],
+				],
+			};
+			await plugin.hooks['experimental.chat.messages.transform']({}, output);
+			// The injected block rides a user-role guidance carrier (the #2526
+			// host contract), not a role:'system' entry.
+			const carrier = output.messages.find(
+				(message) =>
+					typeof message.info?.id === 'string' &&
+					message.info.id.startsWith('swarm-guidance:background-advisories'),
+			);
+			expect(carrier?.info?.role).toBe('user');
+			return textOf(output.messages);
 		};
-		await plugin.hooks['experimental.chat.messages.transform']({}, output);
-
-		const deliveredText = output.messages
-			.flatMap((message) => message.parts)
-			.map((part) => part.text ?? '')
-			.join('\n');
+		// Oldest first: the pipeline notice was stored before the completion.
+		expect(await request()).toContain('[PIPELINE]');
+		const deliveredText = await request();
 		expect(deliveredText).toContain('[ADVISORIES]');
 		expect(deliveredText).toContain('[BACKGROUND COMPLETION');
 		expect(deliveredText).toContain('test_engineer task 3.21');
-		// The injected block rides a user-role guidance carrier (the #2526 host
-		// contract), not a role:'system' entry.
-		const carrier = output.messages.find(
-			(message) =>
-				typeof message.info?.id === 'string' &&
-				message.info.id.startsWith('swarm-guidance:'),
-		);
-		expect(carrier?.info?.role).toBe('user');
-		// Delivery stays pending until a later transform reflects the text —
-		// the durable receipt boundary is unchanged.
+		// One offer is not delivery; the second one is (#4331).
 		expect(
 			findByCorrelationId(directory, 'orphan-child')?.advisoryInbox?.state,
 		).toBe('pending');
-		await plugin.hooks['experimental.chat.messages.transform']({}, output);
+		await request();
+		await request();
 		expect(
 			findByCorrelationId(directory, 'orphan-child')?.advisoryInbox?.state,
 		).toBe('delivered');
@@ -225,23 +235,23 @@ describe('durable background advisory delivery', () => {
 				},
 			},
 		});
-		const output = {
-			messages: [
-				{
-					info: {
-						role: 'user',
-						agent: 'build',
-						sessionID: 'build-parent',
+		let deliveredText = '';
+		for (let turn = 0; turn < 2; turn += 1) {
+			const output = {
+				messages: [
+					{
+						info: {
+							role: 'user',
+							agent: 'build',
+							sessionID: 'build-parent',
+						},
+						parts: [{ type: 'text', text: 'continue' }],
 					},
-					parts: [{ type: 'text', text: 'continue' }],
-				},
-			],
-		};
-		await plugin.hooks['experimental.chat.messages.transform']({}, output);
-		const deliveredText = output.messages
-			.flatMap((message) => message.parts)
-			.map((part) => part.text ?? '')
-			.join('\n');
+				],
+			};
+			await plugin.hooks['experimental.chat.messages.transform']({}, output);
+			deliveredText += textOf(output.messages);
+		}
 		expect(deliveredText).toContain('reviewer task 1.1');
 	});
 });

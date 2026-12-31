@@ -161,4 +161,53 @@ describe('issue #2402 legacy coder advisory replacement', () => {
 		expect(session.pendingAdvisoryMessages).toEqual(['[OTHER] keep me']);
 		expect(recovered?.record.legacyCoderSettlementTransfer).toBeUndefined();
 	});
+
+	test('#4331: an interim notice that was delivered is still replaced by the final one', async () => {
+		// The old branch tried a second put into the taken slot: the final notice
+		// was lost and the transfer flag stayed set for every later pass.
+		await launchMixedBackground(directory);
+		const observer = createBackgroundCompletionObserver({
+			config: { enabled: true },
+			directory,
+		});
+		observerInternals.transferCoderSettlementToBackground = async () => {
+			throw new Error('CODER_SETTLEMENT_LOCKED: task 1.1');
+		};
+		observerInternals.sleep = async () => {};
+		await observer.event({
+			event: {
+				type: 'message.part.updated',
+				properties: {
+					part: {
+						type: 'text',
+						synthetic: true,
+						sessionID: 'parent',
+						text: '<task id="coder-session" state="cancelled"><task_error>cancelled</task_error></task>',
+					},
+				},
+			},
+		});
+		const read = async () =>
+			(await findDelegationForCompletion(directory, 'coder-session'))?.record;
+		const interim = (await read())?.advisoryInbox?.message ?? '';
+		expect(interim).toContain('transfer is pending');
+		await observer.ackObservedAdvisories('parent', [interim]);
+		expect((await read())?.advisoryInbox?.state).toBe('delivered');
+
+		observerInternals.transferCoderSettlementToBackground = async () => {
+			throw new Error('CODER_SETTLEMENT_WAL_REPLACED');
+		};
+		await maintainBackgroundDelegations(directory, {
+			lockTimeoutMs: 1_000,
+			onLegacyCoderSettlementReconciled: observer.reconcilePending,
+			onLegacyCoderSettlementAdvisoryReplaced:
+				observer.notifyLegacyCoderSettlementAdvisoryReplaced,
+		});
+		const record = await read();
+		expect(record?.advisoryInbox?.state).toBe('pending');
+		expect(record?.advisoryInbox?.message).toContain(
+			'legacy coder settlement requires manual recovery',
+		);
+		expect(record?.legacyCoderSettlementTransfer).toBeUndefined();
+	});
 });

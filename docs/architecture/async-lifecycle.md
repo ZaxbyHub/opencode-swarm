@@ -219,6 +219,21 @@ closeout: {
   and the r8 usage bridge remains the usage authority — no fabricated or
   double-billed cost data.
 
+**Advisory delivery rule** (issue #4331, maintainer decision "After two offers")
+
+- One request carries at most one advisory. The advisory with the fewest offers
+  goes first, then the oldest. So every notice is offered once before any notice
+  repeats, whatever the time between requests.
+- An offer counts (`offerCount`) only after the text is in the request. An
+  insertion that is rolled back does not count.
+- The second offer marks the notice `delivered`. The host does not store inserted
+  guidance, so a later request cannot prove that the text was shown. If the text
+  does come back in the history, the notice is delivered at once.
+- Accepted limit: two failed requests in a row can lose a notice. On the v2 host
+  a message transform that times out after the count is such a failed request.
+  The value 2 is a judgment, not a measurement. The state stays available by
+  polling.
+
 **Recovery triggers** (no dependence on a new host completion event)
 
 1. Every background maintenance point (`maintainBackgroundDelegations`:
