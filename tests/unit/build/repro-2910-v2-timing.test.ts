@@ -7,6 +7,7 @@ import {
 	decideTiming,
 	describeTiming,
 	TIMING_MAX_TRIES,
+	TIMING_MIN_TRIES,
 } from '../../../scripts/repro-2910-v2-timing.mjs';
 
 const LIMIT = 400;
@@ -28,7 +29,8 @@ const decide = (runTry: ReturnType<typeof fakeTries>['runTry']) =>
 	decideTiming({ runTry, limitMs: LIMIT, maxTries: TIMING_MAX_TRIES });
 
 describe('repro-2910-v2 timing decision', () => {
-	test('the fixed maximum is 5 tries', () => {
+	test('the fixed minimum is 2 tries and the maximum is 5', () => {
+		expect(TIMING_MIN_TRIES).toBe(2);
 		expect(TIMING_MAX_TRIES).toBe(5);
 	});
 
@@ -70,6 +72,7 @@ describe('repro-2910-v2 timing decision', () => {
 	test.each([
 		['first', [new Error('hung'), 100], [1]],
 		['second', [900, new Error('hung'), 100], [1, 2]],
+		['second (after a good first)', [100, new Error('hung'), 100], [1, 2]],
 	])('AC3: a hang on the %s try fails at once and starts no further try', async (_name, outcomes, expectedCalls) => {
 		const { calls, runTry } = fakeTries(outcomes);
 
@@ -77,12 +80,22 @@ describe('repro-2910-v2 timing decision', () => {
 		expect(calls).toEqual(expectedCalls);
 	});
 
-	test('a first try at the limit passes without a second try', async () => {
-		const { calls, runTry } = fakeTries([LIMIT]);
+	test('a first good try, at the limit, is still followed by a second', async () => {
+		const { calls, runTry } = fakeTries([LIMIT, 100, 100]);
 
 		const timing = await decide(runTry);
 
 		expect(timing.passed).toBe(true);
-		expect(calls).toEqual([1]);
+		expect(calls).toEqual([1, 2]);
+	});
+
+	test('a first good try and a slow second pass without a third', async () => {
+		const { calls, runTry } = fakeTries([100, 900, 100]);
+
+		const timing = await decide(runTry);
+
+		expect(timing.passed).toBe(true);
+		expect(calls).toEqual([1, 2]);
+		expect(timing.times).toEqual([100, 900]);
 	});
 });

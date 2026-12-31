@@ -15,15 +15,11 @@ const TIMING = join(
 	'../../../scripts/repro-2910-v2-timing.mjs',
 );
 
-/** By default only the first `setup()` is slower than the 400 ms limit. */
-const SLOW_ONCE = 'if (setups === 1) await delay(600);';
-
 /**
- * `hangOn` is the 1-based `cleanup()` call that never settles. `setupDelay` runs
- * at the start of every `setup()`. With SLOW_ONCE the script makes a second
- * try, so there is an earlier cleanup and a last one.
+ * `hangOn` is the 1-based `cleanup()` call that never settles. `onSetup` runs at
+ * the start of every `setup()`.
  */
-function stubPlugin(hangOn: number, setupDelay: string): string {
+function stubPlugin(hangOn: number, onSetup: string): string {
 	return `import { writeFileSync } from 'node:fs';
 let calls = 0;
 let setups = 0;
@@ -33,7 +29,7 @@ export default {
 	server: () => {},
 	setup: async (ctx) => {
 		++setups;
-		${setupDelay}
+		${onSetup}
 		// Outside the script's isolated home, which its exit handler removes.
 		writeFileSync('cache-home-seen', String(process.env.XDG_CACHE_HOME));
 		await ctx.agent.transform(() => {});
@@ -50,7 +46,7 @@ export default {
 function runRepro(
 	hangOn: number,
 	env: Record<string, string> = {},
-	setupDelay = SLOW_ONCE,
+	onSetup = '',
 ) {
 	const root = fileTempRoot('repro-2910-stub-');
 	mkdirSync(join(root, 'scripts'));
@@ -59,7 +55,7 @@ function runRepro(
 	copyFileSync(SCRIPT, script);
 	copyFileSync(TIMING, join(root, 'scripts', 'repro-2910-v2-timing.mjs'));
 	writeFileSync(join(root, 'package.json'), '{"type":"module"}');
-	writeFileSync(join(root, 'dist', 'index.js'), stubPlugin(hangOn, setupDelay));
+	writeFileSync(join(root, 'dist', 'index.js'), stubPlugin(hangOn, onSetup));
 	const run = spawnSync('node', [script], {
 		cwd: root,
 		env: { ...process.env, ...env },
@@ -109,12 +105,24 @@ describe('repro-2910-v2: a setup() that must fail the check', () => {
 		expect(run.status).toBe(1);
 	}, 90_000);
 
-	test('that never settles ends with exit 1 without a second try', () => {
-		const run = runRepro(0, {}, 'await new Promise(() => {});');
+	test.each([
+		['first', 1],
+		['second (after a good first)', 2],
+	])(
+		'that never settles on the %s call ends with exit 1 and no further try',
+		(_name, hangOnSetup) => {
+			const run = runRepro(
+				0,
+				{},
+				`if (setups === ${hangOnSetup}) await new Promise(() => {});`,
+			);
 
-		expect(run.stderr).toContain('rep 1 hung past the 10000ms race');
-		expect(run.stderr).not.toContain('rep=2');
-		expect(run.stdout).not.toContain('rep=2');
-		expect(run.status).toBe(1);
-	}, 90_000);
+			expect(run.stderr).toContain(
+				`rep ${hangOnSetup} hung past the 10000ms race`,
+			);
+			expect(run.stdout).not.toContain(`rep=${hangOnSetup + 1}`);
+			expect(run.status).toBe(1);
+		},
+		90_000,
+	);
 });

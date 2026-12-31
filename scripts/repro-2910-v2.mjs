@@ -10,13 +10,14 @@
  *   Test 1 — Dual shape: `mod.default` must carry { id, server, setup }.
  *     The v1 repro (scripts/repro-704.mjs) asserts only { id, server };
  *     `setup` being a function (`hasSetup`) is THE v2 delta of this repro.
- *   Test 2 — Bounded init: `setup()` runs (fresh recording ctx + fresh
- *     500-file workspace each try) until one resolution is <=
- *     TIMING_DEADLINE_MS = 400 — the SAME deadline as scripts/repro-704.mjs —
- *     and at most TIMING_MAX_TRIES times (repro-2910-v2-timing.mjs, issue
- *     #4374). A short slow period of the machine passes on a later try; a real
- *     slowdown is slow on every try and fails. A try that outlasts
- *     SETUP_RACE_MS fails at once, without more tries.
+ *   Test 2 — Bounded init: `setup()` runs at least TIMING_MIN_TRIES times
+ *     (fresh recording ctx + fresh 500-file workspace each try), then more, up
+ *     to TIMING_MAX_TRIES, only while no resolution is <= TIMING_DEADLINE_MS =
+ *     400 — the SAME deadline as scripts/repro-704.mjs
+ *     (repro-2910-v2-timing.mjs, issue #4374). A short slow period of the
+ *     machine passes on a later try; a real slowdown is slow on every try and
+ *     fails. A try that outlasts SETUP_RACE_MS fails at once, without more
+ *     tries.
  *   Test 3 — Registration engagement: the recording ctx must observe the
  *     agent, command, and tool registration surfaces touched.
  *     Each rep prints when setup() touched each surface.
