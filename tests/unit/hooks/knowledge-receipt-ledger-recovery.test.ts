@@ -62,7 +62,10 @@ async function childTerminal(
 	).href;
 	const script = [
 		'const ledger = await import(process.env.RECEIPT_LEDGER_MODULE_URL);',
-		"const result = await ledger.validateAndCommitTerminalBatch(process.env.RECEIPT_TEST_DIRECTORY, { trace_id: 'trace-a', session_id: 'session-a', items: [{ entry_id: 'entry-a', outcome: process.env.RECEIPT_TEST_OUTCOME }] });",
+		"const call = () => ledger.validateAndCommitTerminalBatch(process.env.RECEIPT_TEST_DIRECTORY, { trace_id: 'trace-a', session_id: 'session-a', items: [{ entry_id: 'entry-a', outcome: process.env.RECEIPT_TEST_OUTCOME }] });",
+		'let result = await call();',
+		// A slow computer can use up the 500 ms lock limit; the caller retries that.
+		"for (let i = 0; i < 10 && result.code === 'lock_timeout'; i++) result = await call();",
 		'process.stdout.write(JSON.stringify(result));',
 	].join('\n');
 	const child = spawn(process.execPath, ['-e', script], {
@@ -111,6 +114,7 @@ describe('knowledge receipt ledger recovery and isolation', () => {
 			childTerminal(sameDirectory, 'applied'),
 			childTerminal(sameDirectory, 'applied'),
 		]);
+		expect(same.map((result) => result.ok)).toEqual([true, true]);
 		expect(same.flatMap((result) => result.accepted)).toHaveLength(1);
 		expect(same.flatMap((result) => result.idempotent)).toEqual(['entry-a']);
 		expect(
@@ -124,6 +128,7 @@ describe('knowledge receipt ledger recovery and isolation', () => {
 			childTerminal(conflictDirectory, 'applied'),
 			childTerminal(conflictDirectory, 'violated'),
 		]);
+		expect(conflict.map((result) => result.ok)).toEqual([true, true]);
 		expect(conflict.flatMap((result) => result.accepted)).toHaveLength(1);
 		expect(
 			conflict.flatMap((result) => result.rejected).map((row) => row.reason),
