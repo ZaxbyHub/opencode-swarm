@@ -125,7 +125,12 @@ export async function loadPromotionEvidenceByEntry(
 	canonicalCohortId?: string,
 ): Promise<Record<string, PromotionEvidenceRecord[]>> {
 	try {
-		const history = await _internals.queryHistoricalOutcomes(directory);
+		const history = await _internals.queryHistoricalOutcomes(
+			directory,
+			undefined,
+			undefined,
+			{ answeredOnly: true },
+		);
 		if (!history.ok) return {};
 		const out: Record<string, PromotionEvidenceRecord[]> = {};
 		for (const membership of history.memberships) {

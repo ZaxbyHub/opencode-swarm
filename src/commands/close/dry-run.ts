@@ -1,6 +1,7 @@
 import * as fsSync from 'node:fs';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { isReceiptArchiveFileName } from '../../hooks/knowledge-receipt-ledger-storage';
 import {
 	formatResidueInventoryLines,
 	inventorySwarmResidue,
@@ -51,6 +52,7 @@ export async function runFinalizeDryRun(
 		await fs.readdir(swarmDir).catch(() => [] as string[])
 	).filter(
 		(name) =>
+			(isReceiptArchiveFileName(name) && !ARCHIVE_ARTIFACTS.includes(name)) ||
 			/^post-mortem-[^/\\]+\.md$/.test(name) ||
 			/^drift-report-phase-\d+\.json$/.test(name),
 	);

@@ -633,6 +633,8 @@ export async function collectLaneDelegateAcks(params: {
 			session_id: params.sessionId,
 			exposure_kind: 'delegate_directive',
 			include_terminal: true,
+			// A long lane can settle after its rows were archived (#4328).
+			archived: {},
 		});
 		// Rows are filed under the session they are STAMPED with (the lane
 		// child, or the parent for subagent-tool dispatches) - the shared
@@ -653,6 +655,7 @@ export async function collectLaneDelegateAcks(params: {
 				session_id: params.parentSessionId,
 				exposure_kind: 'delegate_directive',
 				include_terminal: true,
+				archived: { trace_ids: [params.traceId] },
 			});
 			if (!parentRows.ok) return empty;
 			const ownTraceId = params.traceId;

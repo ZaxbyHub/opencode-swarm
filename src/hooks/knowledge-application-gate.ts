@@ -584,7 +584,18 @@ export async function knowledgeApplicationTransformScan(
 		.join('\n');
 	if (!text) return;
 
-	const acks = parseAcknowledgments(text);
+	const parsed = parseAcknowledgments(text);
+	const dedupKey = (ack: (typeof parsed)[number]): string =>
+		buildAckDedupKey(
+			sessionID,
+			JSON.stringify([ack.trace_id, ack.id]),
+			ack.result,
+		);
+	// A recorded marker stays in the transcript. Do not read the store for it on
+	// every turn.
+	const acks = parsed.filter(
+		(ack) => ack.trace_id && !swarmState.knowledgeAckDedup.has(dedupKey(ack)),
+	);
 	if (acks.length === 0) return;
 
 	const ctx: RecordContext = { sessionId: sessionID };
@@ -593,6 +604,10 @@ export async function knowledgeApplicationTransformScan(
 		include_terminal: true,
 		include_phase_closed: false,
 		exposure_kind: 'architect_directive',
+		// The marked row may already be in the archive files (#4328).
+		archived: {
+			trace_ids: acks.flatMap((ack) => (ack.trace_id ? [ack.trace_id] : [])),
+		},
 	});
 	if (!live.ok) {
 		warn(
@@ -605,11 +620,7 @@ export async function knowledgeApplicationTransformScan(
 		// entry-only markers remain parseable for delegates but cannot satisfy this
 		// application gate or affect a sibling trace.
 		if (!ack.trace_id) continue;
-		const key = buildAckDedupKey(
-			sessionID,
-			JSON.stringify([ack.trace_id, ack.id]),
-			ack.result,
-		);
+		const key = dedupKey(ack);
 		if (swarmState.knowledgeAckDedup.has(key)) continue;
 		const memberships = live.memberships.filter(
 			(membership) =>

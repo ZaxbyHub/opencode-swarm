@@ -36,6 +36,7 @@ export type KnowledgeReceiptObservedTransition =
 	| 'phase_close_intent'
 	| 'phase_closed'
 	| 'phase_id_backfilled'
+	| 'membership_restored'
 	| 'repair_uncertainty_installed'
 	| 'repair_uncertainty_cleared'
 	| 'legacy_imported'
@@ -95,6 +96,7 @@ const TRANSITIONS = new Set<KnowledgeReceiptObservedTransition>([
 	'phase_close_intent',
 	'phase_closed',
 	'phase_id_backfilled',
+	'membership_restored',
 	'repair_uncertainty_installed',
 	'repair_uncertainty_cleared',
 	'legacy_imported',

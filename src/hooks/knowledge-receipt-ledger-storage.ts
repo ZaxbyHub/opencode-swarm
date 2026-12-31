@@ -115,6 +115,31 @@ function validateExistingRegularFile(filePath: string): void {
 	}
 }
 
+const ARCHIVE_FILE_PATTERN =
+	/^knowledge-receipts-v2-archive(?:\.([2-9]|[1-9]\d+))?\.jsonl$/;
+
+export function isReceiptArchiveFileName(name: string): boolean {
+	return ARCHIVE_FILE_PATTERN.test(name);
+}
+
+/** Receipt archive file names present in a `.swarm` directory, in file order. */
+export function listReceiptArchiveFileNames(swarmDir: string): string[] {
+	let names: string[];
+	try {
+		names = fs.readdirSync(swarmDir);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+		throw error;
+	}
+	return names
+		.flatMap((name) => {
+			const match = ARCHIVE_FILE_PATTERN.exec(name);
+			return match ? [{ name, fileNumber: Number(match[1] ?? 1) }] : [];
+		})
+		.sort((left, right) => left.fileNumber - right.fileNumber)
+		.map((item) => item.name);
+}
+
 async function preparePaths(paths: ReceiptLedgerPaths): Promise<void> {
 	await mkdir(paths.swarmDir, { recursive: true });
 	const swarmInfo = fs.lstatSync(paths.swarmDir);
@@ -137,6 +162,9 @@ async function preparePaths(paths: ReceiptLedgerPaths): Promise<void> {
 		paths.journal,
 		paths.snapshot,
 		paths.archive,
+		...listReceiptArchiveFileNames(paths.swarmDir).map((name) =>
+			path.join(paths.swarmDir, name),
+		),
 		paths.quarantine,
 		paths.lockTarget,
 	]) {
@@ -613,7 +641,8 @@ export async function atomicWriteFsynced(
 	await existingFileIdentity(targetPath);
 	const tempPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`;
 	const handle = await open(tempPath, 'wx');
-	let tempIdentity: FileIdentity;
+	let tempIdentity: FileIdentity | undefined;
+	let complete = false;
 	try {
 		await writeAll(handle, content);
 		await handle.sync();
@@ -621,7 +650,15 @@ export async function atomicWriteFsynced(
 		if (!info.isFile()) throw new Error('receipt temp is not a regular file');
 		tempIdentity = { dev: info.dev, ino: info.ino };
 	} finally {
-		await handle.close();
+		try {
+			await handle.close();
+			complete = tempIdentity !== undefined;
+		} finally {
+			// A full disk must not also keep the partial file.
+			if (!complete) {
+				await rm(tempPath, { force: true }).catch(() => undefined);
+			}
+		}
 	}
 	try {
 		const onDiskTemp = await existingFileIdentity(tempPath);

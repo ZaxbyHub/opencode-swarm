@@ -28,7 +28,8 @@ When an architect receives a new message, entries from both stores are merged an
 .swarm/knowledge-rejected.jsonl   # entries that failed validation
 .swarm/knowledge-receipts-v2.jsonl          # authoritative receipt journal
 .swarm/knowledge-receipts-v2.snapshot.json  # rebuildable live-state checkpoint
-.swarm/knowledge-receipts-v2-archive.jsonl  # closed receipt summaries
+.swarm/knowledge-receipts-v2-archive.jsonl  # receipt history, file 1
+.swarm/knowledge-receipts-v2-archive.2.jsonl  # receipt history, next files (2, 3, ...)
 ```
 
 The V2 receipt files are always anchored to this canonical project root. They
@@ -590,12 +591,53 @@ older records are backfilled by `/swarm doctor --fix` (check
 `operation: 'backfill_phase_id'` — a journaled, idempotent migration that
 never rewrites a stored label.
 
-The journal never evicts live membership because of an event-count cap. Its
-2,000-record threshold triggers a self-contained checkpoint rewrite; it is not
-a retention limit. Resolved state remains protected until its phase is durably closed and
-`knowledge.receipt_close_grace_days` has elapsed. Eligible closed summaries move
-to the separate project-local receipt archive; a bounded audit tail and a
-rebuildable snapshot do not share the diagnostic event budget.
+#### Receipt retention
+
+Every receipt is kept. No receipt is dropped or summarized, so disk use grows
+with the number of receipts. History moves from the journal to the archive
+files. One archive file holds at most 10,000 rows or 16 MiB. When it is full,
+the next file starts. A full file is never changed, renamed, or deleted.
+
+The journal must stay readable, so rows leave it by these rules. Grace is
+`knowledge.receipt_close_grace_days`.
+
+| Row | Leaves the journal |
+|---|---|
+| Critical, with a phase that the row's own session did not close | Never. It can still block a gate. |
+| Critical architect directive, not closed | Never. It can still block a gate. |
+| Phase closed for the row | After grace |
+| Not critical, phase closed by another session after the row was written (for example, a lane row of a child session) | After grace |
+| No phase, any other row | After grace, at least 7 days |
+| Not critical, phase never closed | After grace, at least 30 days |
+
+One exception: while a session holds an open critical architect directive, the
+architect directives of its newest phase and task stay too, critical or not. The
+application gate needs them to select the current scope.
+
+Size pressure starts when the journal is larger than 3 MiB. The oldest rows
+that cannot block a gate then move until the journal is under 1.5 MiB. Rows
+younger than 24 hours stay, except when the architect runs the repair. The
+2,000-record threshold only starts a checkpoint rewrite; it is not a retention
+limit.
+
+An answer can arrive after its row was archived. The ledger finds the row in the
+archive files, validates it as usual, and brings it back to the journal with the
+answer. New receipts are refused at 28 MiB, which keeps 4 MiB free for answers
+and phase closes. Everything is refused at the 32 MiB read limit. If rows that
+can still block a gate fill the journal to 28 MiB on their own, repair cannot
+free space.
+
+Each process reads the archive files once, before it takes the receipt lock, and
+keeps an index of them in memory. The first receipt call takes longer as the
+history grows. A test with 195,000 archived rows needed about 16 seconds and
+220 MB. Later calls in that process took about 0.2 seconds.
+
+Never delete or edit an archive file. If one is missing or damaged, every receipt
+write fails and repair cannot rebuild it. Restore the file from a backup.
+
+Do not downgrade the plugin after this version has written to a project. Older
+versions can report the receipt store as corrupt. Do not keep an older version
+open on the same project.
 
 #### Receipt-ledger recovery
 
@@ -603,8 +645,11 @@ Receipt reads never repair authority as a side effect. An unterminated final
 line, interior corruption, hash mismatch, unsupported schema, permission error,
 or unavailable store fails receipt gates closed with a typed recovery action.
 The architect may then call `repair_knowledge_receipt_ledger` for the exact
-phase and session with a substantive reason. Readable authority only rebuilds
-the derived snapshot. Corrupt authority is captured byte-for-byte in a bounded
+phase and session with a substantive reason. Repair of readable authority
+rebuilds the derived snapshot. If the journal is larger than 3 MiB, also above
+the 32 MiB read limit, repair moves its history to the archive files too. It
+reports `recovered_oversized` when it moved receipts. The tool replaces the
+journal only after it verified that no receipt changed. Corrupt authority is captured byte-for-byte in a bounded
 append-only quarantine, and only its validated hash-chain prefix is installed.
 The repaired phase/session remains explicitly uncertain and blocked until the
 architect performs a comprehensive `knowledge_recall` for the affected scope

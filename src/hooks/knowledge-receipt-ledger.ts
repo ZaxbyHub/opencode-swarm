@@ -9,6 +9,25 @@ import { observeReceiptTransition } from '../health/learning-health';
 import { sanitizeDiagnosticText } from '../scope/path-identity.js';
 import { extractPhaseIdFromLabel } from './extractors.js';
 import {
+	type ArchiveCodec,
+	type ArchiveCommitments,
+	type ArchivePrefixCommitment,
+	addCanonicalRecord,
+	addIdentity,
+	commitViews,
+	isPlainRecord,
+	type LoadedArchives,
+	loadArchives,
+	planArchiveAppend,
+	readArchivedTraces,
+	readArchiveRows,
+	removeIdentity,
+	stableReceiptJson,
+	startCanonicalDigest,
+	warmArchiveViews,
+	writeArchivePlan,
+} from './knowledge-receipt-archive.js';
+import {
 	appendFsynced,
 	atomicWriteFsynced,
 	RECEIPT_CUTOVER_VERSION,
@@ -19,6 +38,7 @@ import {
 	readBytesIfPresent,
 	readUtf8IfPresent,
 	receiptRecordHash,
+	resolveReceiptLedgerPaths,
 	withReceiptLedgerLock,
 } from './knowledge-receipt-ledger-storage.js';
 import {
@@ -26,6 +46,10 @@ import {
 	type KnowledgeReceiptObservationReasonCode,
 	type KnowledgeReceiptTransitionObservation,
 } from './knowledge-receipt-observability.js';
+import {
+	planRetention,
+	selectArchivableLifecycles,
+} from './knowledge-receipt-retention.js';
 
 // #3767: re-export the typed request-rejection code union so receipt
 // consumers can import it from the ledger surface they already use.
@@ -205,6 +229,8 @@ export interface ReceiptMembership {
 	source_link_id?: string;
 	exposure_kind: ReceiptExposureKind;
 	origin: 'v2' | 'legacy';
+	/** Times a late answer brought this row back from the archive (#4328). */
+	archive_revision?: number;
 }
 
 export interface ReceiptRepairUncertainty {
@@ -226,7 +252,7 @@ export type ReceiptExposureKind =
 	| 'manual_recall'
 	| 'legacy_unknown';
 
-interface EmptyTrace {
+export interface EmptyTrace {
 	trace_id: string;
 	session_id: string;
 	phase?: string;
@@ -239,7 +265,7 @@ interface EmptyTrace {
 	terminal_event_id?: string;
 }
 
-interface PhaseLifecycle {
+export interface PhaseLifecycle {
 	phase: string;
 	/** Stable numeric phase id (#2947); optional so pre-existing lifecycle rows keep parsing. */
 	phase_id?: number;
@@ -275,6 +301,7 @@ export type ReceiptTransitionKind =
 	| 'phase_close_intent'
 	| 'phase_closed'
 	| 'phase_id_backfilled'
+	| 'membership_restored'
 	| 'repair_uncertainty_installed'
 	| 'repair_uncertainty_cleared'
 	| 'legacy_imported'
@@ -305,7 +332,15 @@ interface LedgerState {
 	phaseLifecycle: Map<string, PhaseLifecycle>;
 	repairUncertainties: Map<string, ReceiptRepairUncertainty>;
 	auditTail: ReceiptAuditSummary[];
-	archivePrefix?: ArchivePrefixCommitment;
+	archiveCommitments: ArchiveCommitments;
+	/** Loaded and checked archive files; undefined until a caller needs them. */
+	archives?: ReceiptArchives;
+	/** Size of the journal file, kept current across appends. */
+	journalBytes: number;
+	/** Size of the checkpoint record the journal starts with, else 0. */
+	checkpointBytes: number;
+	/** No append may take the journal past this size. */
+	journalLimit: number;
 	lastSeq: number;
 	lastHash: string;
 	recordCount: number;
@@ -349,6 +384,21 @@ const GENESIS_HASH = 'GENESIS';
 const MAX_JOURNAL_RECORDS = 2_000;
 const MAX_AUDIT_TAIL_RECORDS = 256;
 const MAX_JOURNAL_BYTES = 32 * 1024 * 1024;
+/**
+ * New exposures stop here. The rest is kept for answers, releases and phase
+ * closes, so a full journal can never block the work that empties it.
+ */
+const EXPOSURE_JOURNAL_BYTES = 28 * 1024 * 1024;
+/** Size pressure starts at the high mark and stops at the low mark. */
+const JOURNAL_HIGH_BYTES = 3 * 1024 * 1024;
+const JOURNAL_LOW_BYTES = 1.5 * 1024 * 1024;
+/** Growth since the last checkpoint before size pressure runs again. */
+const PRESSURE_RERUN_BYTES = 1024 * 1024;
+/** Only an explicit repair reads a journal above MAX_JOURNAL_BYTES. */
+const MAX_RECOVERY_JOURNAL_BYTES = 128 * 1024 * 1024;
+/** Rows released by time alone wait for a batch, to avoid small rewrites. */
+const AGED_BATCH_ROWS = 256;
+const MAX_LIVE_CLOSED_LIFECYCLES = 1_000;
 const MAX_ARCHIVE_RECORDS = 10_000;
 const MAX_ARCHIVE_BYTES = 16 * 1024 * 1024;
 const MAX_LEGACY_BYTES = 32 * 1024 * 1024;
@@ -483,7 +533,7 @@ function receiptPhaseLabelIdEquivalent(
  * regardless of the label form it was closed under.
  */
 function findClosedLifecycleForPhase(
-	state: LedgerState,
+	state: Pick<LedgerState, 'phaseLifecycle'>,
 	scope: {
 		phase?: string;
 		phase_id?: number;
@@ -519,6 +569,60 @@ function findClosedLifecycleForPhase(
 	return undefined;
 }
 
+/** Closed phases beyond the newest ones live in the archive files (#4328). */
+function findArchivedLifecycleForPhase(
+	state: LedgerState,
+	scope: Parameters<typeof findClosedLifecycleForPhase>[1],
+): PhaseLifecycle | undefined {
+	// One label can be archived several times under different phase ids, so look
+	// at each record, newest first.
+	for (const lifecycle of archivedLifecycles(state).reverse()) {
+		const found = findClosedLifecycleForPhase(
+			{
+				phaseLifecycle: new Map([
+					[
+						phaseLifecycleKey(
+							lifecycle.phase,
+							lifecycle.session_id,
+							lifecycle.task_id,
+						),
+						lifecycle,
+					],
+				]),
+			},
+			scope,
+		);
+		if (found) return found;
+	}
+	return undefined;
+}
+
+/**
+ * An archived row as it would be now if it had stayed live: a phase that was
+ * closed after the row left the journal is closed for the row too.
+ */
+function withLaterPhaseClose(
+	state: LedgerState,
+	row: ReceiptMembership,
+): ReceiptMembership {
+	if (row.phase_closed_at) return row;
+	for (const lifecycle of [
+		...state.phaseLifecycle.values(),
+		...archivedLifecycles(state),
+	]) {
+		if (
+			lifecycle.closed_at &&
+			lifecycle.session_id === row.session_id &&
+			lifecycle.task_id === row.task_id &&
+			Date.parse(lifecycle.closed_at) >= Date.parse(row.committed_at) &&
+			membershipMatchesPhaseIdentity(row, lifecycle.phase, lifecycle.phase_id)
+		) {
+			return { ...row, phase_closed_at: lifecycle.closed_at };
+		}
+	}
+	return row;
+}
+
 function nowIso(): string {
 	return new Date(_internals.nowMs()).toISOString();
 }
@@ -547,21 +651,15 @@ function emptyState(
 		phaseLifecycle: new Map(),
 		repairUncertainties: new Map(),
 		auditTail: [],
+		archiveCommitments: { segments: [] },
+		journalBytes: 0,
+		checkpointBytes: 0,
+		journalLimit: _internals.maxJournalBytes,
 		lastSeq: 0,
 		lastHash: GENESIS_HASH,
 		recordCount: 0,
 		observations,
 	};
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-	return (
-		value !== null &&
-		typeof value === 'object' &&
-		!Array.isArray(value) &&
-		(Object.getPrototypeOf(value) === Object.prototype ||
-			Object.getPrototypeOf(value) === null)
-	);
 }
 
 function hasOnlyKeys(
@@ -808,6 +906,7 @@ function parseMembership(value: unknown): ReceiptMembership | null {
 			'source_link_id',
 			'exposure_kind',
 			'origin',
+			'archive_revision',
 		]) ||
 		typeof value.trace_id !== 'string' ||
 		!value.trace_id ||
@@ -836,7 +935,10 @@ function parseMembership(value: unknown): ReceiptMembership | null {
 		!isOptionalString(value.cohort_id) ||
 		!isOptionalString(value.source_link_id) ||
 		!isReceiptExposureKind(value.exposure_kind) ||
-		(value.origin !== 'v2' && value.origin !== 'legacy')
+		(value.origin !== 'v2' && value.origin !== 'legacy') ||
+		(value.archive_revision !== undefined &&
+			(!Number.isSafeInteger(value.archive_revision) ||
+				(value.archive_revision as number) < 1))
 	) {
 		return null;
 	}
@@ -887,6 +989,7 @@ function parseMembership(value: unknown): ReceiptMembership | null {
 		source_link_id: value.source_link_id,
 		exposure_kind: value.exposure_kind,
 		origin: value.origin,
+		archive_revision: value.archive_revision as number | undefined,
 	};
 }
 
@@ -917,20 +1020,45 @@ function normalizeExposureKind(value: unknown): ReceiptExposureKind {
 	return 'legacy_unknown';
 }
 
-interface ArchivedEmptyTrace extends EmptyTrace {
+export interface ArchivedEmptyTrace extends EmptyTrace {
 	summary_kind: 'empty_trace';
 }
 
-type ArchiveSummary = ReceiptMembership | ArchivedEmptyTrace;
-
-interface ArchivePrefixCommitment {
-	count: number;
-	digest: string;
+interface ArchivedPhaseLifecycle extends PhaseLifecycle {
+	summary_kind: 'phase_lifecycle';
 }
 
-interface LoadedReceiptArchive {
-	summaries: ArchiveSummary[];
+type ArchiveSummary =
+	| ReceiptMembership
+	| ArchivedEmptyTrace
+	| ArchivedPhaseLifecycle;
+
+/** What callers need from an archive file without reading its rows again. */
+interface ArchiveDerived {
+	legacyTraceIds: Set<string>;
+	/** Whether a row that is not a legacy import is in the file. */
+	hasV2Rows: boolean;
+	/** Traces per session with a row that had no terminal when it was archived. */
+	unansweredTraces: Map<string, Set<string>>;
+	/** Displays per entry. A restored row is the same display, so it is not counted. */
+	shownCounts: Map<string, number>;
+	/** Rows with a terminal or a marker. */
+	answered: ReceiptMembership[];
+	/** Scopes of rows archived before their phase was closed. */
+	openScopes: Map<
+		string,
+		{
+			phase?: string;
+			phase_id?: number;
+			session_id: string;
+			task_id?: string;
+			label_only: boolean;
+		}
+	>;
+	lifecycles: PhaseLifecycle[];
 }
+
+type ReceiptArchives = LoadedArchives<ArchiveSummary, ArchiveDerived>;
 
 function parseEmptyTrace(
 	value: unknown,
@@ -1079,6 +1207,7 @@ function parseAuditSummary(value: unknown): ReceiptAuditSummary | null {
 				'phase_close_intent',
 				'phase_closed',
 				'phase_id_backfilled',
+				'membership_restored',
 				'repair_uncertainty_installed',
 				'repair_uncertainty_cleared',
 				'legacy_imported',
@@ -1155,17 +1284,120 @@ function summarizeRecord(record: JournalRecord): ReceiptAuditSummary {
 	};
 }
 
+function isMembershipSummary(
+	summary: ArchiveSummary,
+): summary is ReceiptMembership {
+	return 'entry_id' in summary;
+}
+
+function isAnswered(membership: ReceiptMembership): boolean {
+	return (
+		membership.terminal !== undefined ||
+		membership.application_marker !== undefined ||
+		(membership.terminal_history?.length ?? 0) > 0
+	);
+}
+
 function parseArchiveSummary(value: unknown): ArchiveSummary | null {
+	if (isPlainRecord(value) && value.summary_kind === 'phase_lifecycle') {
+		const { summary_kind: _kind, ...rest } = value;
+		const lifecycle = parsePhaseLifecycle(rest);
+		return lifecycle?.closed_event_id && lifecycle.closed_at
+			? { ...lifecycle, summary_kind: 'phase_lifecycle' }
+			: null;
+	}
 	const membership = parseMembership(value);
 	if (membership) return membership;
 	return parseEmptyTrace(value, true) as ArchivedEmptyTrace | null;
 }
 
 function archiveKey(summary: ArchiveSummary): string {
-	return 'entry_id' in summary
-		? 'membership:' + keyOf(summary.trace_id, summary.entry_id)
-		: 'empty:' + emptyKeyOf(summary.trace_id, summary.session_id);
+	if (isMembershipSummary(summary)) {
+		return `membership:${keyOf(summary.trace_id, summary.entry_id)}`;
+	}
+	if (summary.summary_kind === 'empty_trace') {
+		// The event is part of the key: a caller can file the same id again after
+		// the first sentinel was archived, and stores from before #4328 have such
+		// pairs. Each filing is its own receipt.
+		return `empty:${emptyKeyOf(summary.trace_id, summary.session_id)}:${summary.empty_event_id}`;
+	}
+	// The close event is part of the key: the same scope can be closed again
+	// under another phase id after the first record was archived.
+	return `lifecycle:${summary.closed_event_id ?? ''}:${phaseLifecycleKey(
+		summary.phase,
+		summary.session_id,
+		summary.task_id,
+	)}`;
 }
+
+const archiveCodec: ArchiveCodec<ArchiveSummary, ArchiveDerived> = {
+	parse: parseArchiveSummary,
+	key: archiveKey,
+	traceId: (summary) => ('trace_id' in summary ? summary.trace_id : undefined),
+	revision: (summary) =>
+		isMembershipSummary(summary) ? (summary.archive_revision ?? 0) : 0,
+	identity: (summary) =>
+		stableReceiptJson({ key: archiveKey(summary), value: summary }),
+	createDerived: () => ({
+		legacyTraceIds: new Set(),
+		shownCounts: new Map(),
+		answered: [],
+		openScopes: new Map(),
+		lifecycles: [],
+		hasV2Rows: false,
+		unansweredTraces: new Map(),
+	}),
+	derive: (derived, summary) => {
+		if (!isMembershipSummary(summary)) {
+			if (summary.summary_kind === 'phase_lifecycle') {
+				const { summary_kind: _kind, ...lifecycle } = summary;
+				derived.lifecycles.push(lifecycle);
+				return;
+			}
+		} else {
+			if (summary.origin === 'legacy') {
+				derived.legacyTraceIds.add(summary.trace_id);
+			} else {
+				derived.hasV2Rows = true;
+			}
+			if (summary.archive_revision === undefined) {
+				derived.shownCounts.set(
+					summary.entry_id,
+					(derived.shownCounts.get(summary.entry_id) ?? 0) + 1,
+				);
+			}
+			if (isAnswered(summary)) derived.answered.push(summary);
+			if (!summary.terminal) {
+				const traces =
+					derived.unansweredTraces.get(summary.session_id) ?? new Set();
+				traces.add(summary.trace_id);
+				derived.unansweredTraces.set(summary.session_id, traces);
+			}
+		}
+		if (
+			!summary.phase_closed_at &&
+			(summary.phase !== undefined || isMembershipSummary(summary))
+		) {
+			const scope = {
+				phase: summary.phase,
+				phase_id: isMembershipSummary(summary) ? summary.phase_id : undefined,
+				session_id: summary.session_id,
+				task_id: summary.task_id,
+				// Empty traces match a phase by label only, as they do when live.
+				label_only: !isMembershipSummary(summary),
+			};
+			if (scope.phase !== undefined || scope.phase_id !== undefined) {
+				derived.openScopes.set(stableReceiptJson(scope), scope);
+			}
+		}
+	},
+};
+
+/** Files are always read under the fixed caps; tests lower only the write caps. */
+const ARCHIVE_READ_LIMITS = {
+	maxRecords: MAX_ARCHIVE_RECORDS,
+	maxBytes: MAX_ARCHIVE_BYTES,
+};
 
 function parseArchivePrefixCommitment(
 	value: unknown,
@@ -1184,325 +1416,109 @@ function parseArchivePrefixCommitment(
 	return { count: value.count as number, digest: value.digest };
 }
 
-type LogicalReceiptSummary =
-	| { kind: 'membership'; key: string; value: ReceiptMembership }
-	| { kind: 'empty_trace'; key: string; value: EmptyTrace };
-
-function logicalReceiptSummary(
-	summary: ReceiptMembership | EmptyTrace | ArchiveSummary,
-): LogicalReceiptSummary {
-	if ('entry_id' in summary) {
-		return {
-			kind: 'membership',
-			key: 'membership:' + keyOf(summary.trace_id, summary.entry_id),
-			value: summary,
-		};
+/** Every live row that may also exist, unchanged, in an archive file. */
+function* liveSummaries(state: LedgerState): Iterable<ArchiveSummary> {
+	yield* state.memberships.values();
+	for (const trace of state.emptyTraces.values()) {
+		yield { ...trace, summary_kind: 'empty_trace' };
 	}
-	return {
-		kind: 'empty_trace',
-		key: 'empty:' + emptyKeyOf(summary.trace_id, summary.session_id),
-		value: {
-			trace_id: summary.trace_id,
-			session_id: summary.session_id,
-			phase: summary.phase,
-			task_id: summary.task_id,
-			committed_at: summary.committed_at,
-			empty_event_id: summary.empty_event_id,
-			grace_days: summary.grace_days,
-			phase_close_intent_at: summary.phase_close_intent_at,
-			phase_closed_at: summary.phase_closed_at,
-			terminal_event_id: summary.terminal_event_id,
-		},
-	};
+	for (const lifecycle of state.phaseLifecycle.values()) {
+		yield { ...lifecycle, summary_kind: 'phase_lifecycle' };
+	}
 }
 
-function stableReceiptJson(value: unknown): string {
-	if (value === null) return 'null';
-	if (
-		typeof value === 'string' ||
-		typeof value === 'number' ||
-		typeof value === 'boolean'
-	) {
-		const encoded = JSON.stringify(value);
-		if (encoded === undefined) {
-			throw new Error('receipt identity contains an unsupported value');
-		}
-		return encoded;
-	}
-	if (Array.isArray(value)) {
-		return '[' + value.map((item) => stableReceiptJson(item)).join(',') + ']';
-	}
-	if (!isPlainRecord(value)) {
-		throw new Error('receipt identity contains a non-record value');
-	}
-	const keys = Object.keys(value)
-		.filter((key) => value[key] !== undefined)
-		.sort();
-	return (
-		'{' +
-		keys
-			.map((key) => JSON.stringify(key) + ':' + stableReceiptJson(value[key]))
-			.join(',') +
-		'}'
-	);
-}
-
-function digestCanonicalRecords(
-	domain: string,
-	records: Iterable<unknown>,
-): string {
-	const hash = createHash('sha256');
-	hash.update(domain, 'utf8');
-	hash.update('\n', 'utf8');
-	for (const record of records) {
-		const encoded = Buffer.from(stableReceiptJson(record), 'utf8');
-		hash.update(String(encoded.byteLength), 'utf8');
-		hash.update(':', 'utf8');
-		hash.update(encoded);
-		hash.update('\n', 'utf8');
-	}
-	return hash.digest('hex');
-}
-
-function makeArchivePrefixCommitment(
-	summaries: readonly ArchiveSummary[],
-): ArchivePrefixCommitment | undefined {
-	if (summaries.length === 0) return undefined;
-	return {
-		count: summaries.length,
-		digest: digestCanonicalRecords(
-			'opencode-swarm/knowledge-receipt-archive-prefix/v1',
-			summaries,
-		),
-	};
-}
-
-function sameLogicalReceiptSummary(
-	left: LogicalReceiptSummary,
-	right: LogicalReceiptSummary,
-): boolean {
-	return stableReceiptJson(left) === stableReceiptJson(right);
-}
-
-async function loadAndValidateArchive(
+/** Load all archive files once per lock and check them against the journal. */
+async function ensureArchives(
 	paths: ReceiptLedgerPaths,
 	state: LedgerState,
-): Promise<LoadedReceiptArchive> {
-	const rawBytes = await readBytesIfPresent(paths.archive, MAX_ARCHIVE_BYTES);
-	let raw: string | null = null;
-	if (rawBytes !== null) {
-		try {
-			raw = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes);
-		} catch {
-			throw new ReceiptStoreError(
-				'store_corrupt',
-				'receipt archive is not valid UTF-8',
-			);
-		}
-	}
-	const summaries: ArchiveSummary[] = [];
-	const seenKeys = new Set<string>();
-	if (raw) {
-		const lines = raw.split('\n');
-		if (lines.at(-1) === '') lines.pop();
-		for (const line of lines) {
-			if (!line) {
+): Promise<ReceiptArchives> {
+	if (state.archives) return state.archives;
+	if (!state.cutoverCompleted) {
+		for (const membership of state.memberships.values()) {
+			if (
+				membership.origin === 'legacy' &&
+				!state.legacyTraceRegistry.has(membership.trace_id)
+			) {
 				throw new ReceiptStoreError(
 					'store_corrupt',
-					'receipt archive contains an empty summary line',
-				);
-			}
-			let summary: ArchiveSummary | null = null;
-			try {
-				summary = parseArchiveSummary(JSON.parse(line));
-			} catch {
-				summary = null;
-			}
-			if (!summary) {
-				throw new ReceiptStoreError(
-					'store_corrupt',
-					'receipt archive contains an invalid summary',
-				);
-			}
-			const key = archiveKey(summary);
-			if (seenKeys.has(key)) {
-				throw new ReceiptStoreError(
-					'store_corrupt',
-					'receipt archive contains duplicate summaries',
-				);
-			}
-			seenKeys.add(key);
-			summaries.push(summary);
-			if (summaries.length > MAX_ARCHIVE_RECORDS) {
-				throw new ReceiptStoreError(
-					'store_corrupt',
-					'receipt archive exceeds the record limit',
+					'pre-cutover legacy membership is missing its trace registry marker',
 				);
 			}
 		}
 	}
-	if (state.recordCount === 0 && summaries.length > 0) {
-		throw new ReceiptStoreError(
-			'store_corrupt',
-			'receipt archive exists without journal authority',
-		);
+	const rows = new Map<string, ArchiveSummary>();
+	for (const summary of liveSummaries(state)) {
+		rows.set(archiveKey(summary), summary);
 	}
-
-	const liveByKey = new Map<string, LogicalReceiptSummary>();
-	for (const membership of state.memberships.values()) {
-		const logical = logicalReceiptSummary(membership);
-		if (
-			!state.cutoverCompleted &&
-			membership.origin === 'legacy' &&
-			!state.legacyTraceRegistry.has(membership.trace_id)
-		) {
-			throw new ReceiptStoreError(
-				'store_corrupt',
-				'pre-cutover legacy membership is missing its trace registry marker',
-			);
-		}
-		liveByKey.set(logical.key, logical);
-	}
-	for (const trace of state.emptyTraces.values()) {
-		const logical = logicalReceiptSummary(trace);
-		liveByKey.set(logical.key, logical);
-	}
-	for (const summary of summaries) {
-		const archived = logicalReceiptSummary(summary);
-		const live = liveByKey.get(archived.key);
-		if (live && !sameLogicalReceiptSummary(live, archived)) {
-			throw new ReceiptStoreError(
-				'store_corrupt',
-				'receipt archive conflicts with live authority',
-			);
-		}
-	}
-
-	const commitment = state.archivePrefix;
-	if (commitment) {
-		if (summaries.length < commitment.count) {
-			throw new ReceiptStoreError(
-				'store_corrupt',
-				'receipt archive is shorter than its committed prefix',
-			);
-		}
-		const actualDigest = digestCanonicalRecords(
-			'opencode-swarm/knowledge-receipt-archive-prefix/v1',
-			summaries.slice(0, commitment.count),
-		);
-		if (actualDigest !== commitment.digest) {
-			throw new ReceiptStoreError(
-				'store_corrupt',
-				'receipt archive does not match its committed prefix',
-			);
-		}
-		for (const summary of summaries.slice(commitment.count)) {
-			const archived = logicalReceiptSummary(summary);
-			const live = liveByKey.get(archived.key);
-			if (!live || !sameLogicalReceiptSummary(live, archived)) {
-				throw new ReceiptStoreError(
-					'store_corrupt',
-					'receipt archive has an unmatched post-commit suffix',
-				);
-			}
-		}
-	}
-
-	return { summaries };
+	state.archives = await loadArchives(
+		paths,
+		{
+			recordCount: state.recordCount,
+			commitments: state.archiveCommitments,
+			rows,
+		},
+		archiveCodec,
+		ARCHIVE_READ_LIMITS,
+	);
+	return state.archives;
 }
 
-function* receiptIdentityRecords(
-	state: LedgerState,
-	archivedSummaries: readonly ArchiveSummary[],
-): Iterable<unknown> {
-	const memberships = new Map<string, ReceiptMembership>();
-	const emptyTraces = new Map<string, EmptyTrace>();
-	for (const membership of state.memberships.values()) {
-		memberships.set(
-			keyOf(membership.trace_id, membership.entry_id),
-			membership,
-		);
+/** Parse archive files before the lock, so that the lock stays short. */
+async function warmArchives(directory: string): Promise<void> {
+	let paths: ReceiptLedgerPaths;
+	try {
+		paths = resolveReceiptLedgerPaths(directory);
+	} catch {
+		return; // The locked call reports the real error.
 	}
-	for (const trace of state.emptyTraces.values()) {
-		emptyTraces.set(emptyKeyOf(trace.trace_id, trace.session_id), trace);
-	}
-	for (const summary of archivedSummaries) {
-		if ('entry_id' in summary) {
-			const key = keyOf(summary.trace_id, summary.entry_id);
-			if (!memberships.has(key)) memberships.set(key, summary);
-		} else {
-			const key = emptyKeyOf(summary.trace_id, summary.session_id);
-			if (!emptyTraces.has(key)) {
-				emptyTraces.set(
-					key,
-					logicalReceiptSummary(summary).value as EmptyTrace,
-				);
-			}
-		}
-	}
-
-	yield {
-		kind: 'flags',
-		cutover_completed: state.cutoverCompleted,
-		legacy_unverifiable: state.legacyUnverifiable,
-	};
-	const membershipEntries = [...memberships.entries()].sort(
-		([left], [right]) => (left < right ? -1 : left > right ? 1 : 0),
-	);
-	const emptyEntries = [...emptyTraces.entries()].sort(([left], [right]) =>
-		left < right ? -1 : left > right ? 1 : 0,
-	);
-	for (const [key, value] of membershipEntries) {
-		yield { kind: 'membership', key, value };
-	}
-	for (const [key, value] of emptyEntries) {
-		yield {
-			kind: 'empty_trace',
-			key,
-			value: logicalReceiptSummary(value).value,
-		};
-	}
-
-	const legacyRegistry = new Set(state.legacyTraceRegistry);
-	for (const membership of memberships.values()) {
-		if (membership.origin === 'legacy') legacyRegistry.add(membership.trace_id);
-	}
-	for (const traceId of [...legacyRegistry].sort()) {
-		yield { kind: 'legacy_trace_registry', trace_id: traceId };
-	}
-	for (const traceId of [...state.legacyUnverifiableTraceIds].sort()) {
-		yield { kind: 'legacy_unverifiable_trace_id', trace_id: traceId };
-	}
-
-	const lifecycleEntries = [...state.phaseLifecycle.entries()].sort(
-		([left], [right]) => (left < right ? -1 : left > right ? 1 : 0),
-	);
-	for (const [key, value] of lifecycleEntries) {
-		yield { kind: 'phase_lifecycle', key, value };
-	}
-	const repairEntries = [...state.repairUncertainties.entries()].sort(
-		([left], [right]) => (left < right ? -1 : left > right ? 1 : 0),
-	);
-	for (const [key, value] of repairEntries) {
-		yield { kind: 'repair_uncertainty', key, value };
-	}
-	for (let index = 0; index < state.auditTail.length; index++) {
-		yield {
-			kind: 'audit_tail',
-			index,
-			value: state.auditTail[index],
-		};
-	}
+	await warmArchiveViews(paths, archiveCodec, ARCHIVE_READ_LIMITS);
 }
 
+function archivedLifecycles(state: LedgerState): PhaseLifecycle[] {
+	return (state.archives?.views ?? []).flatMap(
+		(view) => view.derived.lifecycles,
+	);
+}
+
+/**
+ * One digest over live and archived authority. Rows enter as a sum, so moving a
+ * row between the journal and any archive file does not change the result.
+ */
 function receiptIdentity(
 	state: LedgerState,
-	archivedSummaries: readonly ArchiveSummary[],
+	archives: ReceiptArchives,
 ): string {
-	return digestCanonicalRecords(
-		'opencode-swarm/knowledge-receipt-identity/v1',
-		receiptIdentityRecords(state, archivedSummaries),
+	let rowSum = 0n;
+	const legacyRegistry = new Set(state.legacyTraceRegistry);
+	for (const view of archives.views) {
+		rowSum = BigInt.asUintN(256, rowSum + view.identitySum);
+		for (const traceId of view.derived.legacyTraceIds) {
+			legacyRegistry.add(traceId);
+		}
+	}
+	for (const summary of liveSummaries(state)) {
+		rowSum = addIdentity(rowSum, archiveCodec.identity(summary));
+		if (isMembershipSummary(summary) && summary.origin === 'legacy') {
+			legacyRegistry.add(summary.trace_id);
+		}
+	}
+	// A row that an interrupted compaction left in both places counts once.
+	for (const summary of archives.stillLive) {
+		rowSum = removeIdentity(rowSum, archiveCodec.identity(summary));
+	}
+	const hash = startCanonicalDigest(
+		'opencode-swarm/knowledge-receipt-identity/v2',
 	);
+	addCanonicalRecord(hash, {
+		cutover_completed: state.cutoverCompleted,
+		legacy_unverifiable: state.legacyUnverifiable,
+		rows: rowSum.toString(16),
+		legacy_trace_registry: [...legacyRegistry].sort(),
+		legacy_unverifiable_trace_ids: [...state.legacyUnverifiableTraceIds].sort(),
+		repair_uncertainties: Object.fromEntries(state.repairUncertainties),
+		audit_tail: state.auditTail,
+	});
+	return hash.digest('hex');
 }
 
 function applyRecord(state: LedgerState, record: JournalRecord): void {
@@ -1587,12 +1603,16 @@ function applyRecord(state: LedgerState, record: JournalRecord): void {
 		}
 		state.cutoverCompleted = record.payload.cutover_completed === true;
 		state.legacyUnverifiable = record.payload.legacy_unverifiable === true;
-		state.archivePrefix =
-			record.payload.archive_prefix === undefined
-				? undefined
-				: (record.payload.archive_prefix as ArchivePrefixCommitment);
+		state.archiveCommitments = {
+			segments: (record.payload.archive_segments ??
+				[]) as ArchivePrefixCommitment[],
+			prefix: record.payload.archive_prefix as
+				| ArchivePrefixCommitment
+				| undefined,
+		};
 	} else if (
 		record.kind === 'membership_committed' ||
+		record.kind === 'membership_restored' ||
 		record.kind === 'legacy_imported'
 	) {
 		if (Array.isArray(memberships)) {
@@ -1955,6 +1975,15 @@ function validateRecordPayload(row: JournalRecord): boolean {
 				payload.memberships.length > 0 &&
 				payload.memberships.every((item) => parseMembership(item) !== null)
 			);
+		case 'membership_restored':
+			return (
+				hasOnlyKeys(payload, ['memberships']) &&
+				Array.isArray(payload.memberships) &&
+				payload.memberships.length > 0 &&
+				payload.memberships.every(
+					(item) => parseMembership(item)?.archive_revision !== undefined,
+				)
+			);
 		case 'empty_retrieval_committed':
 			return (
 				hasOnlyKeys(payload, ['trace']) &&
@@ -2135,7 +2164,15 @@ function validateRecordPayload(row: JournalRecord): boolean {
 					'repair_uncertainties',
 					'audit_tail',
 					'archive_prefix',
+					'archive_segments',
 				]) &&
+				(payload.archive_segments === undefined ||
+					(Array.isArray(payload.archive_segments) &&
+						payload.archive_segments.length > 0 &&
+						payload.archive_prefix !== undefined &&
+						payload.archive_segments.every(
+							(item) => parseArchivePrefixCommitment(item) !== null,
+						))) &&
 				(payload.archive_prefix === undefined ||
 					parseArchivePrefixCommitment(payload.archive_prefix) !== null) &&
 				Array.isArray(payload.memberships) &&
@@ -2193,6 +2230,7 @@ function validateRecord(value: unknown, state: LedgerState): JournalRecord {
 				'phase_close_intent',
 				'phase_closed',
 				'phase_id_backfilled',
+				'membership_restored',
 				'repair_uncertainty_installed',
 				'repair_uncertainty_cleared',
 				'legacy_imported',
@@ -2214,17 +2252,36 @@ function validateRecord(value: unknown, state: LedgerState): JournalRecord {
 async function loadState(
 	paths: ReceiptLedgerPaths,
 	observations: KnowledgeReceiptTransitionObservation[] = [],
+	maxBytes = _internals.maxJournalBytes,
 ): Promise<LedgerState> {
-	const raw = await readUtf8IfPresent(paths.journal, MAX_JOURNAL_BYTES);
+	let bytes: Buffer | null;
+	try {
+		bytes = await readBytesIfPresent(paths.journal, maxBytes);
+	} catch (error) {
+		// The size limit is the only reason a read reports corruption.
+		if (error instanceof ReceiptStoreError && error.code === 'store_corrupt') {
+			throw new ReceiptStoreError(
+				'store_corrupt',
+				`receipt journal exceeds ${maxBytes} bytes; the architect can recover it without losing receipts by running repair_knowledge_receipt_ledger`,
+			);
+		}
+		throw error;
+	}
+	const raw = bytes?.toString('utf8');
 	const state = emptyState(observations);
 	if (!raw) return state;
+	state.journalBytes = bytes?.byteLength ?? 0;
 	const lines = raw.split('\n');
 	const endedWithNewline = raw.endsWith('\n');
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i];
 		if (!line) continue;
 		try {
-			applyRecord(state, validateRecord(JSON.parse(line), state));
+			const record = validateRecord(JSON.parse(line), state);
+			applyRecord(state, record);
+			if (record.kind === 'checkpoint') {
+				state.checkpointBytes = Buffer.byteLength(line, 'utf8') + 1;
+			}
 		} catch (error) {
 			const tailDetail =
 				i === lines.length - 1 && !endedWithNewline
@@ -2263,7 +2320,22 @@ async function appendRecord(
 	state: LedgerState,
 	row: JournalRecord,
 ): Promise<void> {
-	await appendFsynced(paths.journal, `${JSON.stringify(row)}\n`);
+	const line = `${JSON.stringify(row)}\n`;
+	const lineBytes = Buffer.byteLength(line, 'utf8');
+	const isExposure =
+		row.kind === 'membership_committed' ||
+		row.kind === 'empty_retrieval_committed';
+	const limit = isExposure
+		? Math.min(state.journalLimit, _internals.exposureJournalBytes)
+		: state.journalLimit;
+	if (state.journalBytes + lineBytes > limit) {
+		throw new ReceiptStoreError(
+			'receipt_policy_rejected',
+			`receipt journal is at its size limit (${limit} bytes); the architect can free space without losing receipts by running repair_knowledge_receipt_ledger`,
+		);
+	}
+	await appendFsynced(paths.journal, line);
+	state.journalBytes += lineBytes;
 	applyRecord(state, row);
 	queueRecordObservations(state, row);
 }
@@ -2295,7 +2367,11 @@ function queueRecordObservations(state: LedgerState, row: JournalRecord): void {
 		transition: row.kind,
 		schemaVersion: RECEIPT_SCHEMA_VERSION,
 	} as const;
-	if (row.kind === 'membership_committed' || row.kind === 'legacy_imported') {
+	if (
+		row.kind === 'membership_committed' ||
+		row.kind === 'membership_restored' ||
+		row.kind === 'legacy_imported'
+	) {
 		for (const value of Array.isArray(row.payload.memberships)
 			? row.payload.memberships
 			: []) {
@@ -2309,8 +2385,13 @@ function queueRecordObservations(state: LedgerState, row: JournalRecord): void {
 				sessionId: membership.session_id,
 				taskId: membership.task_id,
 				phase: membership.phase,
-				receiptOutcome: membership.terminal?.outcome,
-				receiptSource: membership.terminal?.source,
+				// A restored row can carry an outcome that was reported before.
+				...(row.kind === 'membership_restored'
+					? {}
+					: {
+							receiptOutcome: membership.terminal?.outcome,
+							receiptSource: membership.terminal?.source,
+						}),
 			});
 		}
 		return;
@@ -2477,8 +2558,8 @@ async function ensureCutoverLocked(
 	if (state.cutoverCompleted) return;
 	// Validate before cutover can turn a missing journal into apparent
 	// authority for a pre-existing archive.
-	if (state.recordCount === 0) await loadAndValidateArchive(paths, state);
-	const imported: ReceiptMembership[] = [];
+	if (state.recordCount === 0) await ensureArchives(paths, state);
+	let imported: ReceiptMembership[] = [];
 	const unverifiable = new Set<string>();
 	const unverifiableTraceIds = new Set<string>();
 	if (existsSync(paths.linkPointer)) {
@@ -2643,12 +2724,21 @@ async function ensureCutoverLocked(
 			);
 		}
 	}
-	if (imported.length)
-		await appendRecord(
-			paths,
-			state,
-			makeRecord(state, 'legacy_imported', { memberships: imported }),
-		);
+	if (imported.length) {
+		const row = makeRecord(state, 'legacy_imported', { memberships: imported });
+		if (
+			state.journalBytes + Buffer.byteLength(JSON.stringify(row), 'utf8') >
+			_internals.exposureJournalBytes
+		) {
+			// Too large for the journal: the same outcome as a legacy file above its
+			// read limit. The file itself stays untouched.
+			unverifiable.add('oversized_legacy_store');
+			for (const { trace_id } of imported) unverifiableTraceIds.add(trace_id);
+			imported = [];
+		} else {
+			await appendRecord(paths, state, row);
+		}
+	}
 	if (unverifiable.size) {
 		await appendRecord(
 			paths,
@@ -2688,6 +2778,9 @@ function isLegacyUnverifiableTrace(
 	if (state.legacyTraceRegistry.has(traceId)) return true;
 	if (state.legacyUnverifiableTraceIds.has(traceId)) return true;
 	if (!state.legacyUnverifiable) return false;
+	if (state.archives?.views.some((view) => view.derived.hasV2Rows)) {
+		return false;
+	}
 	// A project with no V2 authority yet cannot distinguish an absent/evicted
 	// pre-cutover trace. Once exact V2 memberships exist, unrelated unknown IDs
 	// are ordinary trace misses rather than being mislabeled legacy forever.
@@ -2852,9 +2945,16 @@ async function runLocked<T>(
 		state: LedgerState,
 		resolvedGraceDays: number,
 	) => Promise<T>,
-	options: { compact?: boolean; writeSnapshot?: boolean } = {},
+	options: {
+		compact?: boolean;
+		writeSnapshot?: boolean;
+		/** Load archive files for a read. A call that compacts always does. */
+		archives?: boolean;
+	} = {},
 ): Promise<ReceiptLedgerResult<T>> {
 	const observations: KnowledgeReceiptTransitionObservation[] = [];
+	const needsArchives = options.compact !== false || options.archives === true;
+	if (needsArchives) await warmArchives(directory);
 	try {
 		const result = await withReceiptLedgerLock(directory, async (paths) => {
 			const state = await loadState(paths, observations);
@@ -2863,6 +2963,8 @@ async function runLocked<T>(
 				(state.cutoverCompleted
 					? DEFAULT_RECEIPT_GRACE_DAYS
 					: configuredGraceDays(directory));
+			if (needsArchives) await ensureArchives(paths, state);
+			if (options.compact !== false) await settleArchivedRows(paths, state);
 			await ensureCutoverLocked(paths, state, resolvedGraceDays);
 			if (options.compact !== false) await compactIfNeeded(paths, state);
 			const result = await action(paths, state, resolvedGraceDays);
@@ -2907,10 +3009,10 @@ export async function withValidatedReceiptIdentity<T>(
 	directory: string,
 	action: (identity: string) => Promise<T>,
 ): Promise<T> {
+	await warmArchives(directory);
 	const result = await withReceiptLedgerLock(directory, async (paths) => {
 		const state = await loadState(paths);
-		const archive = await loadAndValidateArchive(paths, state);
-		const identity = receiptIdentity(state, archive.summaries);
+		const identity = receiptIdentity(state, await ensureArchives(paths, state));
 		// The lock wrapper classifies receipt I/O failures. Preserve an
 		// independent plan failure through lock release.
 		try {
@@ -2925,7 +3027,7 @@ export async function withValidatedReceiptIdentity<T>(
 
 function buildCheckpointPayload(
 	state: LedgerState,
-	archivePrefix: ArchivePrefixCommitment | undefined = state.archivePrefix,
+	commitments: ArchiveCommitments,
 ): Record<string, unknown> {
 	return {
 		memberships: [...state.memberships.values()],
@@ -2937,7 +3039,11 @@ function buildCheckpointPayload(
 		phase_lifecycle: [...state.phaseLifecycle.values()],
 		repair_uncertainties: [...state.repairUncertainties.values()],
 		audit_tail: state.auditTail,
-		...(archivePrefix ? { archive_prefix: archivePrefix } : {}),
+		...(commitments.prefix ? { archive_prefix: commitments.prefix } : {}),
+		// Written only after a second file exists.
+		...(commitments.segments.length
+			? { archive_segments: commitments.segments }
+			: {}),
 	};
 }
 
@@ -3105,14 +3211,18 @@ export async function repairKnowledgeReceiptLedger(
 		status:
 			| 'validated_projection'
 			| 'repaired_authority'
-			| 'pending_re_evaluation';
+			| 'pending_re_evaluation'
+			| 'recovered_oversized';
 		pending_re_evaluation: boolean;
+		/** Receipts moved to the archive files by an oversized-journal recovery. */
+		archived_receipts?: number;
 		repair_id?: string;
 		salvage_through_seq: number;
 		salvage_through_hash: string;
 	}>
 > {
 	const observations: KnowledgeReceiptTransitionObservation[] = [];
+	await warmArchives(directory);
 	try {
 		const result = await withReceiptLedgerLock(directory, async (paths) => {
 			const repairReason = input.reason.trim();
@@ -3129,7 +3239,10 @@ export async function repairKnowledgeReceiptLedger(
 			}
 			let raw: Buffer | null = null;
 			try {
-				raw = await readBytesIfPresent(paths.journal, MAX_JOURNAL_BYTES);
+				raw = await readBytesIfPresent(
+					paths.journal,
+					MAX_RECOVERY_JOURNAL_BYTES,
+				);
 			} catch (error) {
 				if (error instanceof ReceiptStoreError) throw error;
 				throw new ReceiptStoreError(
@@ -3138,14 +3251,25 @@ export async function repairKnowledgeReceiptLedger(
 				);
 			}
 			try {
-				const state = await loadState(paths, observations);
+				const state = await loadState(
+					paths,
+					observations,
+					MAX_RECOVERY_JOURNAL_BYTES,
+				);
+				const oversized = state.journalBytes > state.journalLimit;
+				if (oversized) state.journalLimit = MAX_RECOVERY_JOURNAL_BYTES;
 				const resolvedGraceDays =
 					input.grace_days ??
 					(state.cutoverCompleted
 						? DEFAULT_RECEIPT_GRACE_DAYS
 						: configuredGraceDays(directory));
 				await ensureCutoverLocked(paths, state, resolvedGraceDays);
-				await loadAndValidateArchive(paths, state);
+				await ensureArchives(paths, state);
+				const archivedReceipts =
+					state.journalBytes > _internals.journalHighBytes
+						? await recoverOversizedJournal(paths, state)
+						: 0;
+				const recovered = oversized || archivedReceipts > 0;
 				const overlaps = overlappingRepairUncertainties(state, {
 					phase: input.phase,
 					session_id: input.session_id,
@@ -3157,14 +3281,18 @@ export async function repairKnowledgeReceiptLedger(
 						status: 'pending_re_evaluation' as const,
 						pending_re_evaluation: true,
 						repair_id: overlaps[0]?.repair_id,
+						...(recovered ? { archived_receipts: archivedReceipts } : {}),
 						salvage_through_seq: state.lastSeq,
 						salvage_through_hash: state.lastHash,
 					};
 				}
 				return {
 					ok: true as const,
-					status: 'validated_projection' as const,
+					status: recovered
+						? ('recovered_oversized' as const)
+						: ('validated_projection' as const),
 					pending_re_evaluation: false,
+					...(recovered ? { archived_receipts: archivedReceipts } : {}),
 					salvage_through_seq: state.lastSeq,
 					salvage_through_hash: state.lastHash,
 				};
@@ -3190,8 +3318,8 @@ export async function repairKnowledgeReceiptLedger(
 						? DEFAULT_RECEIPT_GRACE_DAYS
 						: configuredGraceDays(directory));
 				await ensureCutoverLocked(paths, salvaged.state, resolvedGraceDays);
-				const archive = await loadAndValidateArchive(paths, salvaged.state);
-				const archivePrefix = makeArchivePrefixCommitment(archive.summaries);
+				const archives = await ensureArchives(paths, salvaged.state);
+				const commitments = commitViews(archives.views);
 				const key = repairUncertaintyKey(input.phase, input.session_id);
 				const existing = salvaged.state.repairUncertainties.get(key);
 				const repairId = existing?.repair_id ?? randomUUID();
@@ -3224,11 +3352,11 @@ export async function repairKnowledgeReceiptLedger(
 				fresh.phaseLifecycle = new Map(salvaged.state.phaseLifecycle);
 				fresh.repairUncertainties = new Map(salvaged.state.repairUncertainties);
 				fresh.auditTail = [...salvaged.state.auditTail];
-				fresh.archivePrefix = archivePrefix;
+				fresh.archiveCommitments = commitments;
 				const checkpoint = makeRecord(
 					fresh,
 					'checkpoint',
-					buildCheckpointPayload(salvaged.state, archivePrefix),
+					buildCheckpointPayload(salvaged.state, commitments),
 				);
 				const rewritten = [`${JSON.stringify(checkpoint)}\n`];
 				applyRecord(fresh, checkpoint);
@@ -3273,6 +3401,81 @@ export async function repairKnowledgeReceiptLedger(
 		}
 		return unavailable(error);
 	}
+}
+
+interface OpenTrace {
+	/** True when a displayed row of the trace exists, live or archived. */
+	exists: boolean;
+	membership(entryId: string): ReceiptMembership | undefined;
+	/** The live sentinel, else the newest archived one that matches. */
+	empty(
+		sessionId: string,
+		matchesArchived?: (trace: EmptyTrace) => boolean,
+	): EmptyTrace | undefined;
+	/** Bring archived rows back to the journal before they are changed. */
+	restore(entryIds: readonly string[]): Promise<void>;
+}
+
+/** Find a trace in the journal, then in the archive files (#4328). */
+async function openTrace(
+	paths: ReceiptLedgerPaths,
+	state: LedgerState,
+	traceId: string,
+): Promise<OpenTrace> {
+	const archives = await ensureArchives(paths, state);
+	const archivedMemberships = new Map<string, ReceiptMembership>();
+	const archivedEmpties: EmptyTrace[] = [];
+	for (const summary of (
+		await readArchivedTraces(
+			archives.views,
+			[traceId],
+			archiveCodec,
+			ARCHIVE_READ_LIMITS,
+		)
+	).values()) {
+		if (isMembershipSummary(summary)) {
+			archivedMemberships.set(
+				summary.entry_id,
+				withLaterPhaseClose(state, summary),
+			);
+		} else if (summary.summary_kind === 'empty_trace') {
+			const { summary_kind: _kind, ...trace } = summary;
+			archivedEmpties.push(trace);
+		}
+	}
+	return {
+		exists: state.traceIds.has(traceId) || archivedMemberships.size > 0,
+		membership: (entryId) =>
+			state.memberships.get(keyOf(traceId, entryId)) ??
+			archivedMemberships.get(entryId),
+		empty: (sessionId, matchesArchived = () => true) =>
+			state.emptyTraces.get(emptyKeyOf(traceId, sessionId)) ??
+			archivedEmpties
+				.filter(
+					(trace) => trace.session_id === sessionId && matchesArchived(trace),
+				)
+				.at(-1),
+		restore: async (entryIds) => {
+			const memberships = [...new Set(entryIds)].flatMap((entryId) => {
+				const archived = archivedMemberships.get(entryId);
+				if (!archived || state.memberships.has(keyOf(traceId, entryId))) {
+					return [];
+				}
+				return [
+					{
+						...archived,
+						archive_revision: (archived.archive_revision ?? 0) + 1,
+					},
+				];
+			});
+			if (memberships.length === 0) return;
+			await appendRecord(
+				paths,
+				state,
+				makeRecord(state, 'membership_restored', { memberships }),
+			);
+		},
+	};
 }
 
 export interface CommitDisplayedMembershipInput {
@@ -3331,25 +3534,23 @@ export async function commitDisplayedMembership(
 			const newMemberships: ReceiptMembership[] = [];
 			// Hoisted: the closed-lifecycle guard depends only on the input, not
 			// on the per-entry loop variable (#2947 review).
+			const exactScope = {
+				phase: input.phase,
+				phase_id: input.phase_id,
+				session_id: input.session_id,
+				task_id: input.task_id,
+			};
+			const findLifecycle = (scope: typeof exactScope) =>
+				findClosedLifecycleForPhase(state, scope) ??
+				findArchivedLifecycleForPhase(state, scope);
 			const closedLifecycle =
-				findClosedLifecycleForPhase(state, {
-					phase: input.phase,
-					phase_id: input.phase_id,
-					session_id: input.session_id,
-					task_id: input.task_id,
-				}) ??
+				findLifecycle(exactScope) ??
 				(input.task_id !== undefined
-					? findClosedLifecycleForPhase(state, {
-							phase: input.phase,
-							phase_id: input.phase_id,
-							session_id: input.session_id,
-							task_id: undefined,
-						})
+					? findLifecycle({ ...exactScope, task_id: undefined })
 					: undefined);
+			const trace = await openTrace(paths, state, input.trace_id);
 			for (const entry of input.entries) {
-				const existing = state.memberships.get(
-					keyOf(input.trace_id, entry.entry_id),
-				);
+				const existing = trace.membership(entry.entry_id);
 				if (existing) {
 					if (
 						existing.session_id !== input.session_id ||
@@ -3439,15 +3640,18 @@ export async function commitEmptyRetrieval(
 		| { event_id: string; terminal_event_id: string }
 		| { conflict: { code: ReceiptEmptyTraceConflictCode; detail: string } }
 	>(directory, input.grace_days, async (paths, state, graceDays) => {
-		const existing = state.emptyTraces.get(
-			emptyKeyOf(input.trace_id, input.session_id),
+		const isSameFiling = (trace: EmptyTrace): boolean =>
+			trace.phase === input.phase &&
+			trace.task_id === input.task_id &&
+			trace.grace_days === graceDays;
+		// An archived sentinel answers a repeat of itself. It does not stop a new
+		// filing for other work under the same id.
+		const existing = (await openTrace(paths, state, input.trace_id)).empty(
+			input.session_id,
+			isSameFiling,
 		);
 		if (existing) {
-			if (
-				existing.phase !== input.phase ||
-				existing.task_id !== input.task_id ||
-				existing.grace_days !== graceDays
-			) {
+			if (!isSameFiling(existing)) {
 				// #2965: the immutability conflict is a permanent semantic
 				// mismatch, not a store failure. Return the typed rejection
 				// instead of throwing so runLocked's catch-all never reports a
@@ -3650,10 +3854,9 @@ export async function validateAndCommitTerminalBatch(
 			event_id: string;
 		}> = [];
 		const rejected: Array<{ entry_id: string; reason: string }> = [];
+		const trace = await openTrace(paths, state, input.trace_id);
 		if (input.no_relevant_knowledge) {
-			const empty = state.emptyTraces.get(
-				emptyKeyOf(input.trace_id, input.session_id),
-			);
+			const empty = trace.empty(input.session_id);
 			if (!empty || empty.session_id !== input.session_id || items.length) {
 				// Field incident (3.22 test-engineer receipt wedge): a delegate that
 				// filed `no_relevant_knowledge:true` against a trace that surfaced
@@ -3669,7 +3872,7 @@ export async function validateAndCommitTerminalBatch(
 				// is store-global, a foreign-session filer can reach this branch
 				// too; the remedy text says per-entry outcomes must come from the
 				// session that was shown the directives.
-				if (empty === undefined && state.traceIds.has(input.trace_id)) {
+				if (empty === undefined && trace.exists) {
 					return {
 						accepted,
 						committed: accepted,
@@ -3709,9 +3912,7 @@ export async function validateAndCommitTerminalBatch(
 				idempotent_events: idempotentEvents,
 				rejected,
 				closes_no_relevant: true,
-				terminal_event_id: state.emptyTraces.get(
-					emptyKeyOf(input.trace_id, input.session_id),
-				)?.terminal_event_id,
+				terminal_event_id: empty.terminal_event_id,
 			};
 		}
 		const transitions: Array<{
@@ -3721,7 +3922,7 @@ export async function validateAndCommitTerminalBatch(
 			cohort_id?: string;
 			source_link_id?: string;
 		}> = [];
-		const traceExists = state.traceIds.has(input.trace_id);
+		const traceExists = trace.exists;
 		const stagedOutcomes = new Map<string, ReceiptOutcome>();
 		const reservedEventIds = new Set<string>();
 		// Issue #3036: sanitized authorized-filer set — trimmed, non-empty,
@@ -3744,9 +3945,7 @@ export async function validateAndCommitTerminalBatch(
 		const wrongSessionStamps: Record<string, string> = {};
 		let authorized = false;
 		for (const item of items) {
-			const membership = state.memberships.get(
-				keyOf(input.trace_id, item.entry_id),
-			);
+			const membership = trace.membership(item.entry_id);
 			if (!membership) {
 				rejected.push({
 					entry_id: item.entry_id,
@@ -3923,7 +4122,8 @@ export async function validateAndCommitTerminalBatch(
 				event_id: eventId,
 			});
 		}
-		if (transitions.length)
+		if (transitions.length) {
+			await trace.restore(transitions.map((item) => item.entry_id));
 			await appendRecord(
 				paths,
 				state,
@@ -3936,6 +4136,7 @@ export async function validateAndCommitTerminalBatch(
 					},
 				),
 			);
+		}
 		if (idempotent.length)
 			await appendRecord(
 				paths,
@@ -4014,12 +4215,11 @@ async function commitApplicationMarkerBatch(
 			entry_id: string;
 			marker: ReceiptApplicationMarker;
 		}> = [];
-		const traceExists = state.traceIds.has(input.trace_id);
+		const trace = await openTrace(paths, state, input.trace_id);
+		const traceExists = trace.exists;
 		const staged = new Map<string, ReceiptOutcome>();
 		for (const item of items) {
-			const membership = state.memberships.get(
-				keyOf(input.trace_id, item.entry_id),
-			);
+			const membership = trace.membership(item.entry_id);
 			if (!membership) {
 				rejected.push({
 					entry_id: item.entry_id,
@@ -4078,6 +4278,7 @@ async function commitApplicationMarkerBatch(
 			});
 		}
 		if (transitions.length) {
+			await trace.restore(transitions.map((item) => item.entry_id));
 			await appendRecord(
 				paths,
 				state,
@@ -4134,12 +4335,11 @@ export async function commitGateReleaseBatch(
 			entry_id: string;
 			release: ReceiptGateRelease;
 		}> = [];
-		const traceExists = state.traceIds.has(input.trace_id);
+		const trace = await openTrace(paths, state, input.trace_id);
+		const traceExists = trace.exists;
 		const staged = new Set<string>();
 		for (const item of input.items) {
-			const membership = state.memberships.get(
-				keyOf(input.trace_id, item.entry_id),
-			);
+			const membership = trace.membership(item.entry_id);
 			if (!membership) {
 				rejected.push({
 					entry_id: item.entry_id,
@@ -4195,6 +4395,7 @@ export async function commitGateReleaseBatch(
 			});
 		}
 		if (releases.length) {
+			await trace.restore(releases.map((item) => item.entry_id));
 			await appendRecord(
 				paths,
 				state,
@@ -4264,13 +4465,12 @@ export async function commitApplicationOutcomeBatch(
 			entry_id: string;
 			terminal: ReceiptTerminal;
 		}> = [];
-		const traceExists = state.traceIds.has(input.trace_id);
+		const trace = await openTrace(paths, state, input.trace_id);
+		const traceExists = trace.exists;
 		const staged = new Map<string, ReceiptOutcome>();
 		const stagedResults = new Map<string, (typeof committed)[number]>();
 		for (const item of input.items) {
-			const membership = state.memberships.get(
-				keyOf(input.trace_id, item.entry_id),
-			);
+			const membership = trace.membership(item.entry_id);
 			if (!membership) {
 				rejected.push({
 					entry_id: item.entry_id,
@@ -4360,6 +4560,9 @@ export async function commitApplicationOutcomeBatch(
 			}
 		}
 		if (markers.length || transitions.length) {
+			await trace.restore(
+				[...markers, ...transitions].map((item) => item.entry_id),
+			);
 			await appendRecord(
 				paths,
 				state,
@@ -4385,12 +4588,18 @@ export async function queryLiveMemberships(
 		include_phase_closed?: boolean;
 		exposure_kind?: ReceiptExposureKind;
 		grace_days?: number;
+		/**
+		 * Also return archived rows, for a caller that is about to record an
+		 * answer. Without `trace_ids`: every trace of `session_id` that still had
+		 * an unanswered row when it was archived.
+		 */
+		archived?: { trace_ids?: readonly string[] };
 	} = {},
 ): Promise<ReceiptLedgerResult<{ memberships: ReceiptMembership[] }>> {
 	return runLocked(
 		directory,
 		filters.grace_days,
-		async (_paths, state) => {
+		async (paths, state) => {
 			const overlaps = overlappingRepairUncertainties(state, {
 				phase: filters.phase,
 				session_id: filters.session_id,
@@ -4401,8 +4610,16 @@ export async function queryLiveMemberships(
 					repairUncertaintyUnavailable(overlaps).detail,
 				);
 			}
+			const archived = filters.archived
+				? await archivedMembershipsToAnswer(
+						paths,
+						state,
+						filters.session_id,
+						filters.archived.trace_ids,
+					)
+				: [];
 			return {
-				memberships: [...state.memberships.values()]
+				memberships: [...state.memberships.values(), ...archived]
 					.filter(
 						(m) =>
 							(filters.phase_id === undefined ||
@@ -4427,53 +4644,118 @@ export async function queryLiveMemberships(
 					})),
 			};
 		},
-		{ compact: false, writeSnapshot: false },
+		{
+			compact: false,
+			writeSnapshot: false,
+			archives: filters.archived !== undefined,
+		},
 	);
 }
 
+async function archivedMembershipsToAnswer(
+	paths: ReceiptLedgerPaths,
+	state: LedgerState,
+	sessionId: string | undefined,
+	traceIds: readonly string[] | undefined,
+): Promise<ReceiptMembership[]> {
+	const { views } = await ensureArchives(paths, state);
+	const wanted = new Set(
+		traceIds ??
+			views.flatMap((view) => [
+				...(view.derived.unansweredTraces.get(sessionId ?? '') ?? []),
+			]),
+	);
+	const rows = await readArchivedTraces(
+		views,
+		[...wanted],
+		archiveCodec,
+		ARCHIVE_READ_LIMITS,
+	);
+	const found: ReceiptMembership[] = [];
+	for (const row of rows.values()) {
+		if (
+			isMembershipSummary(row) &&
+			!state.memberships.has(keyOf(row.trace_id, row.entry_id))
+		) {
+			found.push(withLaterPhaseClose(state, row));
+		}
+	}
+	return found;
+}
+
+/**
+ * Receipts from the journal and all archive files, one row per receipt.
+ *
+ * `answeredOnly` returns only rows with a terminal or a marker and uses the
+ * parsed files in memory. `shown_counts` always covers every display, so a
+ * caller that counts displays does not need the unanswered rows.
+ */
 export async function queryHistoricalOutcomes(
 	directory: string,
 	entryIds?: string[],
 	graceDays?: number,
-): Promise<ReceiptLedgerResult<{ memberships: ReceiptMembership[] }>> {
+	options: { answeredOnly?: boolean } = {},
+): Promise<
+	ReceiptLedgerResult<{
+		memberships: ReceiptMembership[];
+		shown_counts: Map<string, number>;
+	}>
+> {
 	return runLocked(
 		directory,
 		graceDays,
 		async (paths, state) => {
 			const wanted = entryIds ? new Set(entryIds) : null;
+			const archives = await ensureArchives(paths, state);
 			const memberships = new Map<string, ReceiptMembership>();
+			const shownCounts = new Map<string, number>();
+			const addShown = (entryId: string, count: number): void => {
+				if (wanted && !wanted.has(entryId)) return;
+				shownCounts.set(entryId, (shownCounts.get(entryId) ?? 0) + count);
+			};
+			const add = (membership: ReceiptMembership): void => {
+				if (wanted && !wanted.has(membership.entry_id)) return;
+				if (options.answeredOnly && !isAnswered(membership)) return;
+				const key = archiveKey(membership);
+				const known = memberships.get(key);
+				if (
+					!known ||
+					(membership.archive_revision ?? 0) > (known.archive_revision ?? 0)
+				) {
+					memberships.set(key, { ...membership });
+				}
+			};
 			for (const membership of state.memberships.values()) {
-				if (!wanted || wanted.has(membership.entry_id)) {
-					memberships.set(archiveKey(membership), membership);
+				add(membership);
+				if (membership.archive_revision === undefined) {
+					addShown(membership.entry_id, 1);
 				}
 			}
-			const raw = await readUtf8IfPresent(paths.archive, MAX_ARCHIVE_BYTES);
-			if (raw) {
-				for (const line of raw.split('\n').filter(Boolean)) {
-					let summary: ArchiveSummary | null = null;
-					try {
-						summary = parseArchiveSummary(JSON.parse(line));
-					} catch {
-						// handled below
-					}
-					if (!summary) {
-						throw new ReceiptStoreError(
-							'store_corrupt',
-							'receipt archive contains an invalid authoritative summary',
+			for (const view of archives.views) {
+				for (const [entryId, count] of view.derived.shownCounts) {
+					addShown(entryId, count);
+				}
+				const rows = options.answeredOnly
+					? view.derived.answered
+					: await readArchiveRows(
+							view.filePath,
+							archiveCodec,
+							ARCHIVE_READ_LIMITS,
 						);
-					}
-					if (
-						'entry_id' in summary &&
-						(!wanted || wanted.has(summary.entry_id))
-					) {
-						const key = archiveKey(summary);
-						if (!memberships.has(key)) memberships.set(key, summary);
-					}
+				for (const row of rows) if (isMembershipSummary(row)) add(row);
+			}
+			// Rows that an interrupted compaction left in both places.
+			for (const row of archives.stillLive) {
+				if (isMembershipSummary(row) && row.archive_revision === undefined) {
+					addShown(row.entry_id, -1);
 				}
 			}
-			return { memberships: [...memberships.values()] };
+			return {
+				memberships: [...memberships.values()],
+				shown_counts: shownCounts,
+			};
 		},
-		{ compact: false, writeSnapshot: false },
+		{ compact: false, writeSnapshot: false, archives: true },
 	);
 }
 
@@ -4546,13 +4828,27 @@ async function phaseTransition(
 			)
 				addScope(lifecycle.session_id, lifecycle.task_id);
 		}
+		// A row archived before its phase was closed still has a scope to close.
+		for (const view of state.archives?.views ?? []) {
+			for (const scope of view.derived.openScopes.values()) {
+				if (
+					scope.label_only
+						? scope.phase === phase
+						: membershipMatchesPhaseIdentity(scope, phase, effectivePhaseId)
+				)
+					addScope(scope.session_id, scope.task_id);
+			}
+		}
 		if (scopeKeys.size === 0 && sessionId !== undefined) {
-			const closedLifecycle = findClosedLifecycleForPhase(state, {
+			const scope = {
 				phase,
 				phase_id: effectivePhaseId,
 				session_id: sessionId,
 				task_id: taskId,
-			});
+			};
+			const closedLifecycle =
+				findClosedLifecycleForPhase(state, scope) ??
+				findArchivedLifecycleForPhase(state, scope);
 			if (closedLifecycle) {
 				addScope(closedLifecycle.session_id, closedLifecycle.task_id);
 			}
@@ -4574,13 +4870,25 @@ async function phaseTransition(
 		}
 		let eventId = '';
 		for (const [key, scope] of scopeKeys) {
+			const lifecycleScope = {
+				phase,
+				phase_id: effectivePhaseId,
+				session_id: scope.session_id,
+				task_id: scope.task_id,
+			};
 			const lifecycle =
-				findClosedLifecycleForPhase(state, {
-					phase,
-					phase_id: effectivePhaseId,
-					session_id: scope.session_id,
-					task_id: scope.task_id,
-				}) ?? state.phaseLifecycle.get(key);
+				findClosedLifecycleForPhase(state, lifecycleScope) ??
+				state.phaseLifecycle.get(key);
+			const archived = lifecycle
+				? undefined
+				: findArchivedLifecycleForPhase(state, lifecycleScope);
+			if (archived) {
+				// Closed long ago and archived. Closing it again changes nothing.
+				eventId ||=
+					(kind === 'phase_close_intent' && archived.intent_event_id) ||
+					(archived.closed_event_id as string);
+				continue;
+			}
 			const existingEventId =
 				kind === 'phase_close_intent'
 					? lifecycle?.intent_event_id
@@ -4682,125 +4990,253 @@ export async function reconcilePhaseClose(
 	return result.ok ? { ok: true, reconciled: true } : result;
 }
 
+/**
+ * Rewrite the journal as one checkpoint without the given rows, after adding
+ * those rows to the archive files. The archive is written first: a crash in
+ * between leaves rows in both places, and the next call settles them.
+ *
+ * Returns false, with nothing written, when the checkpoint would not fit.
+ */
+async function rewriteJournal(
+	paths: ReceiptLedgerPaths,
+	state: LedgerState,
+	rows: readonly ArchiveSummary[],
+	verify?: (next: LedgerState, archives: ReceiptArchives) => void,
+): Promise<boolean> {
+	const archives = await ensureArchives(paths, state);
+	const limits = {
+		maxRecords: _internals.maxArchiveRecords,
+		maxBytes: _internals.maxArchiveBytes,
+	};
+	const settled = new Set(archives.stillLive.map(archiveKey));
+	const moved = rows.filter(
+		(row) =>
+			!settled.has(archiveKey(row)) &&
+			// A single row above the file cap could never be read back.
+			Buffer.byteLength(JSON.stringify(row), 'utf8') < limits.maxBytes,
+	);
+	const plan = planArchiveAppend(paths, archives, moved, limits);
+
+	const next: LedgerState = {
+		...state,
+		memberships: new Map(state.memberships),
+		emptyTraces: new Map(state.emptyTraces),
+		phaseLifecycle: new Map(state.phaseLifecycle),
+		archiveCommitments: plan.commitments,
+	};
+	const archivedLegacy = new Set(
+		archives.views.flatMap((view) => [...view.derived.legacyTraceIds]),
+	);
+	for (const row of [...archives.stillLive, ...moved]) {
+		if (isMembershipSummary(row)) {
+			next.memberships.delete(keyOf(row.trace_id, row.entry_id));
+			if (row.origin === 'legacy') archivedLegacy.add(row.trace_id);
+		} else if (row.summary_kind === 'empty_trace') {
+			next.emptyTraces.delete(emptyKeyOf(row.trace_id, row.session_id));
+		} else {
+			for (const [key, lifecycle] of next.phaseLifecycle) {
+				if (lifecycle.closed_event_id === row.closed_event_id) {
+					next.phaseLifecycle.delete(key);
+				}
+			}
+		}
+	}
+	const liveLegacy = new Set<string>();
+	next.traceIds = new Set();
+	for (const membership of next.memberships.values()) {
+		next.traceIds.add(membership.trace_id);
+		if (membership.origin === 'legacy') liveLegacy.add(membership.trace_id);
+	}
+	next.legacyTraceRegistry = new Set(
+		[...state.legacyTraceRegistry].filter(
+			(traceId) => liveLegacy.has(traceId) || !archivedLegacy.has(traceId),
+		),
+	);
+
+	const checkpoint = makeRecord(
+		emptyState(),
+		'checkpoint',
+		buildCheckpointPayload(next, plan.commitments),
+	);
+	const line = `${JSON.stringify(checkpoint)}\n`;
+	const lineBytes = Buffer.byteLength(line, 'utf8');
+	if (lineBytes > _internals.maxJournalBytes) return false;
+
+	next.archives = {
+		views: await writeArchivePlan(
+			archives,
+			plan,
+			archiveCodec,
+			ARCHIVE_READ_LIMITS,
+			_internals.atomicWriteFsynced,
+		),
+		stillLive: [],
+	};
+	verify?.(next, next.archives);
+	await _internals.atomicWriteFsynced(paths.journal, line);
+	Object.assign(state, next, {
+		journalBytes: lineBytes,
+		checkpointBytes: lineBytes,
+		journalLimit: _internals.maxJournalBytes,
+		lastSeq: checkpoint.seq,
+		lastHash: checkpoint.hash,
+		recordCount: 1,
+	});
+	queueRecordObservations(state, checkpoint);
+	return true;
+}
+
+/** Finish a compaction that stopped after its archive write. */
+async function settleArchivedRows(
+	paths: ReceiptLedgerPaths,
+	state: LedgerState,
+): Promise<void> {
+	const archives = await ensureArchives(paths, state);
+	if (archives.stillLive.length === 0) return;
+	if (!(await rewriteJournal(paths, state, []))) {
+		throw new ReceiptStoreError(
+			'receipt_policy_rejected',
+			'receipt journal checkpoint exceeds its size limit',
+		);
+	}
+}
+
+const sizeOf = (value: unknown): number =>
+	Buffer.byteLength(JSON.stringify(value), 'utf8') + 1;
+
+function hasBytes(rows: readonly ArchiveSummary[], minimum: number): boolean {
+	let bytes = 0;
+	for (const row of rows) {
+		bytes += sizeOf(row);
+		if (bytes >= minimum) return true;
+	}
+	return false;
+}
+
+/** Oldest rows first, only until the checkpoint is under the low mark. */
+function takeUntilLowMark(
+	state: LedgerState,
+	moved: readonly ArchiveSummary[],
+	candidates: readonly ArchiveSummary[],
+): ArchiveSummary[] {
+	let bytes = sizeOf(buildCheckpointPayload(state, state.archiveCommitments));
+	for (const row of moved) bytes -= sizeOf(row);
+	const taken: ArchiveSummary[] = [];
+	for (const row of candidates) {
+		if (bytes <= _internals.journalLowBytes) break;
+		taken.push(row);
+		bytes -= sizeOf(row);
+	}
+	return taken;
+}
+
+function withArchivableLifecycles(
+	state: LedgerState,
+	rows: readonly ArchiveSummary[],
+): ArchiveSummary[] {
+	const leaving = new Set(rows.map(archiveKey));
+	const staying = [...liveSummaries(state)].filter(
+		(row) =>
+			!('summary_kind' in row && row.summary_kind === 'phase_lifecycle') &&
+			!leaving.has(archiveKey(row)),
+	);
+	return [
+		...rows,
+		...selectArchivableLifecycles(
+			state.phaseLifecycle.values(),
+			staying,
+			_internals.nowMs(),
+			_internals.maxLiveClosedLifecycles,
+		).map(
+			(lifecycle): ArchivedPhaseLifecycle => ({
+				...lifecycle,
+				summary_kind: 'phase_lifecycle',
+			}),
+		),
+	];
+}
+
 async function compactIfNeeded(
 	paths: ReceiptLedgerPaths,
 	state: LedgerState,
 ): Promise<void> {
-	const now = _internals.nowMs();
-	const eligible = [...state.memberships.values()].filter(
-		(m) =>
-			(m.terminal || m.gate_release) &&
-			m.phase_closed_at &&
-			now >= Date.parse(m.phase_closed_at) + m.grace_days * 86_400_000,
-	);
-	const eligibleEmpty = [...state.emptyTraces.values()].filter(
-		(trace) =>
-			trace.terminal_event_id &&
-			trace.phase_closed_at &&
-			now >= Date.parse(trace.phase_closed_at) + trace.grace_days * 86_400_000,
-	);
+	const retention = planRetention({
+		memberships: state.memberships,
+		emptyTraces: state.emptyTraces,
+		lifecycles: state.phaseLifecycle,
+		nowMs: _internals.nowMs(),
+	});
+	const aboveHighMark = state.journalBytes > _internals.journalHighBytes;
+	// A rewrite must be worth its cost: either the journal grew, or enough rows
+	// can move. The second case also covers a large checkpoint whose rows only
+	// became old enough later.
+	const underPressure =
+		aboveHighMark &&
+		(state.journalBytes - state.checkpointBytes >=
+			_internals.pressureRerunBytes ||
+			hasBytes(
+				[...retention.aged, ...retention.pressure],
+				_internals.pressureRerunBytes,
+			));
 	if (
-		!eligible.length &&
-		!eligibleEmpty.length &&
-		state.recordCount <= _internals.maxJournalRecords
+		retention.settled.length === 0 &&
+		retention.aged.length < AGED_BATCH_ROWS &&
+		state.recordCount <= _internals.maxJournalRecords &&
+		!underPressure
 	)
 		return;
-	const existingArchive = await loadAndValidateArchive(paths, state);
-	const archiveById = new Map<string, ArchiveSummary>();
-	for (const summary of existingArchive.summaries) {
-		archiveById.set(archiveKey(summary), summary);
+	// `concat`, not `push(...rows)`: a large journal has more rows than a call
+	// accepts as arguments.
+	let rows: ArchiveSummary[] = [...retention.settled, ...retention.aged];
+	if (aboveHighMark) {
+		rows = rows.concat(takeUntilLowMark(state, rows, retention.pressure));
 	}
-	const retainedArchive = [...existingArchive.summaries];
-	let archiveContent = serializeArchive(retainedArchive);
-	let archiveBytes = Buffer.byteLength(archiveContent, 'utf8');
-	let archiveChanged = false;
-	const retainIfCapacity = (summary: ArchiveSummary): void => {
-		const key = archiveKey(summary);
-		if (archiveById.has(key)) return;
-		const line = `${JSON.stringify(summary)}\n`;
-		const lineBytes = Buffer.byteLength(line, 'utf8');
-		if (
-			retainedArchive.length + 1 > _internals.maxArchiveRecords ||
-			archiveBytes + lineBytes > _internals.maxArchiveBytes
-		) {
-			// Capacity pressure never discards prior authority. This summary remains
-			// live and protected until archive capacity becomes available.
-			return;
-		}
-		archiveById.set(key, summary);
-		retainedArchive.push(summary);
-		archiveContent += line;
-		archiveBytes += lineBytes;
-		archiveChanged = true;
-	};
-	for (const membership of eligible) retainIfCapacity(membership);
-	for (const trace of eligibleEmpty) {
-		retainIfCapacity({ ...trace, summary_kind: 'empty_trace' });
-	}
-	if (archiveChanged) {
-		await _internals.atomicWriteFsynced(paths.archive, archiveContent);
-	}
-	const archivePrefix = makeArchivePrefixCommitment(retainedArchive);
-	const retainedIds = new Set(retainedArchive.map(archiveKey));
-	for (const membership of eligible) {
-		if (retainedIds.has(archiveKey(membership))) {
-			state.memberships.delete(keyOf(membership.trace_id, membership.entry_id));
-		}
-	}
-	for (const trace of eligibleEmpty) {
-		const summary: ArchivedEmptyTrace = {
-			...trace,
-			summary_kind: 'empty_trace',
-		};
-		if (retainedIds.has(archiveKey(summary))) {
-			state.emptyTraces.delete(emptyKeyOf(trace.trace_id, trace.session_id));
-		}
-	}
-	for (const traceId of [...state.legacyTraceRegistry]) {
-		const stillLive = [...state.memberships.values()].some(
-			(membership) =>
-				membership.origin === 'legacy' && membership.trace_id === traceId,
-		);
-		const archivedLegacy = retainedArchive.some(
-			(summary) =>
-				'entry_id' in summary &&
-				summary.origin === 'legacy' &&
-				summary.trace_id === traceId,
-		);
-		if (!stillLive && archivedLegacy) state.legacyTraceRegistry.delete(traceId);
-	}
-	state.traceIds = new Set(
-		[...state.memberships.values()].map((membership) => membership.trace_id),
-	);
-	const fresh = emptyState(state.observations);
-	fresh.cutoverCompleted = state.cutoverCompleted;
-	fresh.legacyUnverifiable = state.legacyUnverifiable;
-	fresh.legacyTraceRegistry = new Set(state.legacyTraceRegistry);
-	fresh.legacyUnverifiableTraceIds = new Set(state.legacyUnverifiableTraceIds);
-	fresh.phaseLifecycle = new Map(state.phaseLifecycle);
-	fresh.repairUncertainties = new Map(state.repairUncertainties);
-	fresh.auditTail = [...state.auditTail];
-	fresh.archivePrefix = archivePrefix;
-	const checkpoint = makeRecord(
-		fresh,
-		'checkpoint',
-		buildCheckpointPayload(state, archivePrefix),
-	);
-	await _internals.atomicWriteFsynced(
-		paths.journal,
-		`${JSON.stringify(checkpoint)}\n`,
-	);
-	state.lastSeq = checkpoint.seq;
-	state.lastHash = checkpoint.hash;
-	state.recordCount = 1;
-	state.archivePrefix = archivePrefix;
-	queueRecordObservations(state, checkpoint);
+	await rewriteJournal(paths, state, withArchivableLifecycles(state, rows));
 }
 
-function serializeArchive(summaries: ArchiveSummary[]): string {
-	return summaries.length
-		? `${summaries.map((summary) => JSON.stringify(summary)).join('\n')}\n`
-		: '';
+/**
+ * Repair of a valid journal that grew too large (#4328). Moves history to the
+ * archive files and proves that no receipt changed before it replaces the
+ * journal. Returns the number of rows moved.
+ */
+async function recoverOversizedJournal(
+	paths: ReceiptLedgerPaths,
+	state: LedgerState,
+): Promise<number> {
+	const retention = planRetention({
+		memberships: state.memberships,
+		emptyTraces: state.emptyTraces,
+		lifecycles: state.phaseLifecycle,
+		nowMs: _internals.nowMs(),
+		includeRecent: true,
+	});
+	const settled: ArchiveSummary[] = [...retention.settled, ...retention.aged];
+	const rows = settled.concat(
+		takeUntilLowMark(state, settled, retention.pressure),
+	);
+	const archives = await ensureArchives(paths, state);
+	const before = receiptIdentity(state, archives);
+	const liveBefore = state.memberships.size + state.emptyTraces.size;
+	const written = await rewriteJournal(
+		paths,
+		state,
+		withArchivableLifecycles(state, rows),
+		(next, nextArchives) => {
+			if (receiptIdentity(next, nextArchives) !== before) {
+				throw new ReceiptStoreError(
+					'store_unavailable',
+					'receipt recovery would change receipt authority; the journal was not replaced',
+				);
+			}
+		},
+	);
+	if (!written) {
+		throw new ReceiptStoreError(
+			'receipt_policy_rejected',
+			`critical receipts of open phases alone exceed ${_internals.maxJournalBytes} bytes, and receipts that can still block a gate are never moved. Nothing was changed. Do not retry; an operator must restore the receipt files from a backup`,
+		);
+	}
+	return liveBefore - state.memberships.size - state.emptyTraces.size;
 }
 
 export async function ensureLegacyCutover(
@@ -4935,6 +5371,12 @@ export const _internals = {
 	/** Test-only migration fixture for pre-atomic marker-only state. */
 	commitApplicationMarkerBatch,
 	maxJournalRecords: MAX_JOURNAL_RECORDS,
+	maxJournalBytes: MAX_JOURNAL_BYTES,
+	exposureJournalBytes: EXPOSURE_JOURNAL_BYTES,
+	journalHighBytes: JOURNAL_HIGH_BYTES,
+	journalLowBytes: JOURNAL_LOW_BYTES,
+	pressureRerunBytes: PRESSURE_RERUN_BYTES,
+	maxLiveClosedLifecycles: MAX_LIVE_CLOSED_LIFECYCLES,
 	maxArchiveRecords: MAX_ARCHIVE_RECORDS,
 	maxArchiveBytes: MAX_ARCHIVE_BYTES,
 	maxRepairQuarantineRecords: MAX_REPAIR_QUARANTINE_RECORDS,
