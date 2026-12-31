@@ -17,6 +17,7 @@ afterEach(() => {
 	expect(cleanupScenes()).toEqual({
 		fixtures: [],
 		descendants: [],
+		scenes: [],
 		nativeJobs: [],
 	});
 });

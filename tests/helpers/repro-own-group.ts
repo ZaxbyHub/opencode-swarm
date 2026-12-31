@@ -9,7 +9,6 @@ import {
 	leftoverDescendants,
 	readPidFile,
 	readPidLines,
-	registerShellDescendant,
 	SCRIPT,
 	stopRun,
 } from './bounded-log';
@@ -21,6 +20,8 @@ import { canonicalMkdtemp } from './tmpdir';
  */
 
 export interface Scene {
+	/** Unique; in the environment of everything the scene starts. */
+	token: string;
 	repo: string;
 	base: string;
 	pidFile: string;
@@ -33,9 +34,51 @@ export interface Scene {
 }
 
 const roots: string[] = [];
-/** A scene whose native job carries a token in its command line. */
-export interface NativeScene extends Scene {
-	token: string;
+
+/** Every process of a scene lives longer than the 120 s limit of a test. */
+export const FIXTURE_LIFE_S = 150;
+
+/** Tokens of the scenes that are not confirmed stopped. */
+const running = new Set<string>();
+
+/** The environment entry that proves that a process belongs to this scene. */
+export function sceneEnv(token: string): Record<string, string> {
+	running.add(token);
+	return { REPRO_FIXTURE_TOKEN: token };
+}
+
+/** Two empty scans in a row confirm the stop; the last word is the answer. */
+const STOP_SCENE = [
+	'n=0',
+	'for _ in 1 2 3 4 5 6 7 8; do',
+	'  m=',
+	'  for p in $(grep -lzxF -- "$1" /proc/[0-9]*/environ 2>/dev/null | tr -dc "0-9\\n"); do',
+	'    grep -qzxF -- "$1" "/proc/$p/environ" 2>/dev/null || continue',
+	'    kill -KILL "$p" 2>/dev/null',
+	'    m=1',
+	'  done',
+	'  if [ -n "$m" ]; then n=0; else n=$((n + 1)); fi',
+	'  if [ "$n" -ge 2 ]; then echo stopped; exit 0; fi',
+	'  sleep 0.2',
+	'done',
+].join('\n');
+
+/**
+ * Stop what a scene started. A recorded PID can be reused, so none is
+ * signalled: a target must hold the token of the scene in its own environment,
+ * read again before the KILL.
+ */
+function stopScene(token: string): void {
+	if (!running.has(token)) return;
+	const result = Bun.spawnSync({
+		cmd: bashCommand('-c', STOP_SCENE, 'sh', `REPRO_FIXTURE_TOKEN=${token}`),
+		cwd: process.cwd(),
+		stdin: 'ignore',
+		stdout: 'pipe',
+		stderr: 'ignore',
+		timeout: 90_000,
+	});
+	if (result.stdout.toString().trim() === 'stopped') running.delete(token);
 }
 
 /** The native jobs, to prove that the cleanup stopped them. */
@@ -81,7 +124,7 @@ export function nativeJobSurvives(pid: number, token: string): boolean {
 
 const shellPath = (p: string) => JSON.stringify(p.replaceAll('\\', '/'));
 
-export function newScene(): NativeScene {
+export function newScene(): Scene {
 	const token = `repro-own-group-${crypto.randomUUID()}`;
 	const repo = canonicalMkdtemp('repro-owngroup-repo-');
 	roots.push(repo);
@@ -103,10 +146,10 @@ export function newScene(): NativeScene {
 			'# Head leg only: there .git is a directory. The base leg ends at once.',
 			'if [ -d .git ]; then',
 			'\t# Control: stays in the group of the check.',
-			'\tsleep 80 &',
+			`\tsleep ${FIXTURE_LIFE_S} &`,
 			`\t${record}`,
 			'\t# timeout makes its own group; its inner sleep goes with it.',
-			'\ttimeout 80 sleep 80 &',
+			`\ttimeout ${FIXTURE_LIFE_S} sleep ${FIXTURE_LIFE_S} &`,
 			'\tparent=$!',
 			`\t${record}`,
 			'\tinner=',
@@ -123,13 +166,13 @@ export function newScene(): NativeScene {
 			`\techo "$inner" >> ${shellPath(pidFile)}`,
 			'\t# Job control: each job below gets its own group.',
 			'\tset -m',
-			'\tsleep 80 &',
+			`\tsleep ${FIXTURE_LIFE_S} &`,
 			`\t${record}`,
-			`\t${shellPath(process.execPath)} -e 'setTimeout(()=>{},80000)/*${token}*/' &`,
+			`\t${shellPath(process.execPath)} -e 'setTimeout(()=>{},${FIXTURE_LIFE_S}000)/*${token}*/' &`,
 			`\t${record}`,
 			'\tset +m',
 			`\t: > ${shellPath(readyFile)}`,
-			'\tsleep 80',
+			`\tsleep ${FIXTURE_LIFE_S}`,
 			'fi',
 			'exit 0',
 			'',
@@ -170,8 +213,10 @@ function shell(cwd: string, script: string, ...args: number[]) {
 }
 
 /** Start the run and a bystander, prove all are alive, then send TERM. */
-export async function signalRun(scene: NativeScene, forceFallback: '0' | '1') {
+export async function signalRun(scene: Scene, forceFallback: '0' | '1') {
 	const env = {
+		...process.env,
+		...sceneEnv(scene.token),
 		TMPDIR: scene.tmpRoot,
 		REPRO_CHECK_FORCE_FALLBACK: forceFallback,
 	};
@@ -179,15 +224,21 @@ export async function signalRun(scene: NativeScene, forceFallback: '0' | '1') {
 	scene.bystander = Bun.spawn(
 		bashCommand(
 			'-c',
-			'echo $$ > "$1"; exec sleep 80',
+			'echo $$ > "$1"; exec sleep "$2"',
 			'bystander',
 			scene.bystanderPidFile.replaceAll('\\', '/'),
+			String(FIXTURE_LIFE_S),
 		),
-		{ cwd: scene.repo, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' },
+		{
+			cwd: scene.repo,
+			env,
+			stdin: 'ignore',
+			stdout: 'ignore',
+			stderr: 'ignore',
+		},
 	);
 	await waitFor(() => readPidFile(scene.bystanderPidFile) !== null, 10_000);
 	const bystander = readPidFile(scene.bystanderPidFile) as number;
-	registerShellDescendant(bystander);
 
 	scene.proc = Bun.spawn(
 		bashCommand(
@@ -198,29 +249,25 @@ export async function signalRun(scene: NativeScene, forceFallback: '0' | '1') {
 		),
 		{
 			cwd: scene.repo,
-			env: { ...process.env, ...env, REPRO_RUN_PIDFILE: scene.runPidFile },
+			env: { ...env, REPRO_RUN_PIDFILE: scene.runPidFile },
 			stdin: 'ignore',
 			stdout: 'ignore',
 			stderr: 'ignore',
-			timeout: 90_000,
+			timeout: 130_000,
 		},
 	);
-	await waitFor(() => {
-		for (const pid of readPidLines(scene.pidFile)) registerShellDescendant(pid);
-		return fs.existsSync(scene.readyFile);
-	}, 40_000);
+	await waitFor(() => fs.existsSync(scene.readyFile), 40_000);
 	expect(fs.existsSync(scene.readyFile), 'the head leg must be ready').toBe(
 		true,
 	);
 
 	const pids = readPidLines(scene.pidFile);
-	for (const pid of pids) registerShellDescendant(pid);
 	// Order: control, timeout, inner sleep, set -m sleep, set -m native job.
 	expect(new Set(pids).size).toBe(5);
-	// One shell call: name every dead PID, and read the native job's winpid.
+	// One shell call: every dead PID, the native job's winpid, all group ids.
 	const probe = shell(
 		scene.repo,
-		'w=$1; shift; d=; for p; do kill -0 "$p" 2>/dev/null || d="$d $p"; done; echo "dead=$d"; echo "winpid=$(cat "/proc/$w/winpid")"',
+		'w=$1; shift; d=; for p; do kill -0 "$p" 2>/dev/null || d="$d $p"; done; echo "dead=$d"; echo "winpid=$(cat "/proc/$w/winpid")"; echo "groups=$(for p; do cat "/proc/$p/pgid"; done | tr "\\n" " ")"',
 		pids[4],
 		...pids,
 		bystander,
@@ -229,6 +276,12 @@ export async function signalRun(scene: NativeScene, forceFallback: '0' | '1') {
 	const winPid = Number(/^winpid=(\d+)$/m.exec(probe)?.[1]);
 	expect(winPid).toBeGreaterThan(0);
 	nativeJobs.push({ pid: winPid, token: scene.token });
+	const groups = (/^groups=(.*)$/m.exec(probe)?.[1] ?? '').trim().split(' ');
+	expect(groups.length).toBe(6);
+	expect(
+		groups.slice(1, 5),
+		"the escaped jobs must be outside the control's group",
+	).not.toContain(groups[0]);
 	expect(scene.proc.exitCode).toBeNull();
 	expect(scene.proc.signalCode).toBeNull();
 
@@ -242,17 +295,10 @@ export async function signalRun(scene: NativeScene, forceFallback: '0' | '1') {
 	return { control: pids[0], escaped: pids.slice(1), bystander, exited };
 }
 
-/** Stop the run, every recorded PID and the bystander. Safe on any failure. */
+/** Stop the run, then everything that holds the scene's token. */
 export async function teardown(scene: Scene): Promise<void> {
 	if (scene.proc) await stopRun(scene.proc, scene.runPidFile);
-	for (const pid of readPidLines(scene.pidFile)) registerShellDescendant(pid);
-	const bystander = readPidFile(scene.bystanderPidFile);
-	if (bystander !== null) registerShellDescendant(bystander);
-	// One KILL for all recorded PIDs; cleanupFixtures then confirms each one.
-	const recorded = readPidLines(scene.pidFile);
-	if (bystander !== null) recorded.push(bystander);
-	if (recorded.length > 0)
-		shell(scene.repo, 'kill -KILL "$@" 2>/dev/null; true', ...recorded);
+	stopScene(scene.token);
 	cleanupFixtures();
 	if (scene.bystander)
 		await Promise.race([scene.bystander.exited, Bun.sleep(5_000)]);
@@ -260,6 +306,8 @@ export async function teardown(scene: Scene): Promise<void> {
 
 /** Remove every scene and report what is left; all three must be empty. */
 export function cleanupScenes() {
+	// Normally none is left; a test that ran out of time leaves one.
+	for (const token of [...running]) stopScene(token);
 	cleanupFixtures();
 	const fixtures: string[] = [];
 	for (const root of roots.splice(0)) {
@@ -277,6 +325,7 @@ export function cleanupScenes() {
 	return {
 		fixtures,
 		descendants: leftoverDescendants(),
+		scenes: [...running],
 		nativeJobs: nativeJobs
 			.splice(0)
 			.filter(({ pid, token }) => nativeJobSurvives(pid, token))

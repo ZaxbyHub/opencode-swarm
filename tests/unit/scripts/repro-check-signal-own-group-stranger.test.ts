@@ -7,14 +7,15 @@ import {
 	pidGoneBash,
 	readPidFile,
 	readPidLines,
-	registerShellDescendant,
 	SCRIPT,
 } from '../../helpers/bounded-log';
 import {
 	cleanupScenes,
-	type NativeScene,
+	FIXTURE_LIFE_S,
 	nativeJobSurvives,
 	newScene,
+	type Scene,
+	sceneEnv,
 	teardown,
 } from '../../helpers/repro-own-group';
 
@@ -55,19 +56,19 @@ public static class Stranger {
 }
 '@
 $id = 0
-$cmd = '"' + $Exe + '" -e "setTimeout(()=>{},60000)/*' + $Token + '*/"'
+$cmd = '"' + $Exe + '" -e "setTimeout(()=>{},${FIXTURE_LIFE_S}000)/*' + $Token + '*/"'
 $h = [Stranger]::Start($Parent, $cmd, $env:SystemRoot, [ref]$id)
 try {
   $s = Get-CimInstance Win32_Process -Filter "ProcessId=$id"
   $j = Get-CimInstance Win32_Process -Filter "ProcessId=$Parent"
-  [Console]::Out.WriteLine("parent=$($s.ParentProcessId) own=$($s.CommandLine.Contains($Token)) job=$($j.CommandLine)")
+  [Console]::Out.WriteLine("id=$id parent=$($s.ParentProcessId) own=$($s.CommandLine.Contains($Token)) job=$($j.CommandLine)")
   while ($null -ne [Console]::In.ReadLine()) {
     # 258 = still running after one second.
     [Console]::Out.WriteLine("alive=$([Stranger]::WaitForSingleObject($h, 1000) -eq 258)")
   }
 } finally {
   [void][Stranger]::TerminateProcess($h, 0)
-  [void][Stranger]::WaitForSingleObject($h, 5000)
+  if ([Stranger]::WaitForSingleObject($h, 5000) -ne 0) { throw 'the stranger did not end' }
 }
 `;
 
@@ -85,7 +86,7 @@ function shell(cwd: string, script: string, pid: number) {
 	});
 }
 
-function startStranger(scene: NativeScene, parent: number) {
+function startStranger(scene: Scene, parent: number) {
 	const script = path.join(path.dirname(scene.pidFile), 'stranger.ps1');
 	fs.writeFileSync(script, STRANGER_PS1);
 	const proc = Bun.spawn(
@@ -99,7 +100,7 @@ function startStranger(scene: NativeScene, parent: number) {
 			stdin: 'pipe',
 			stdout: 'pipe',
 			stderr: 'inherit',
-			timeout: 90_000,
+			timeout: 130_000,
 		},
 	);
 	const reader = proc.stdout.getReader();
@@ -122,7 +123,12 @@ afterEach(() => {
 	const left = cleanupScenes();
 	for (const { winPid, token } of jobs.splice(0))
 		if (nativeJobSurvives(winPid, token)) left.nativeJobs.push(winPid);
-	expect(left).toEqual({ fixtures: [], descendants: [], nativeJobs: [] });
+	expect(left).toEqual({
+		fixtures: [],
+		descendants: [],
+		scenes: [],
+		nativeJobs: [],
+	});
 });
 
 test.skipIf(process.platform !== 'win32')(
@@ -142,6 +148,7 @@ test.skipIf(process.platform !== 'win32')(
 					cwd: scene.repo,
 					env: {
 						...process.env,
+						...sceneEnv(scene.token),
 						TMPDIR: scene.tmpRoot,
 						REPRO_CHECK_FORCE_FALLBACK: '0',
 						REPRO_RUN_PIDFILE: scene.runPidFile,
@@ -149,14 +156,13 @@ test.skipIf(process.platform !== 'win32')(
 					stdin: 'ignore',
 					stdout: 'ignore',
 					stderr: 'ignore',
-					timeout: 90_000,
+					timeout: 130_000,
 				},
 			);
 			const deadline = performance.now() + 40_000;
 			while (!fs.existsSync(scene.readyFile) && performance.now() < deadline)
 				await Bun.sleep(100);
 			const pids = readPidLines(scene.pidFile);
-			for (const pid of pids) registerShellDescendant(pid);
 			expect(pids.length, 'the head leg must be ready').toBe(5);
 			const job = pids[4]; // the set -m native job
 			const winPid = Number(
@@ -167,7 +173,10 @@ test.skipIf(process.platform !== 'win32')(
 
 			stranger = startStranger(scene, winPid);
 			const facts = await stranger.nextLine();
-			expect(facts).toStartWith(`parent=${winPid} own=True job=`);
+			const strangerPid = Number(/^id=(\d+) /.exec(facts)?.[1]);
+			expect(strangerPid).toBeGreaterThan(0);
+			jobs.push({ winPid: strangerPid, token: `stranger-${scene.token}` });
+			expect(facts).toContain(` parent=${winPid} own=True job=`);
 			expect(facts, 'the parent must be the job').toContain(scene.token);
 			expect(pidAliveBash(job), 'the job must be alive').toBe(true);
 			stranger.proc.stdin.write('alive?\n');

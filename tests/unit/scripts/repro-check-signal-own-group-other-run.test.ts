@@ -6,15 +6,15 @@ import {
 	git,
 	pidAliveBash,
 	readPidFile,
-	readPidLines,
-	registerShellDescendant,
 	SCRIPT,
 	stopRun,
 	survivorsOfRun,
 } from '../../helpers/bounded-log';
 import {
 	cleanupScenes,
+	FIXTURE_LIFE_S,
 	type Scene,
+	sceneEnv,
 	teardown,
 } from '../../helpers/repro-own-group';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
@@ -42,8 +42,8 @@ function newRun(name: string, ignoresTerm: boolean): Scene {
 	git(repo, 'config', 'user.name', 'Trace');
 	// The ready marker of the TERM-ignoring job is written after its trap.
 	const job = ignoresTerm
-		? `bash -c 'trap "" TERM; : > "$1"; exec sleep 80' job ${shellPath(readyFile)} &`
-		: 'sleep 80 &';
+		? `bash -c 'trap "" TERM; : > "$1"; exec sleep ${FIXTURE_LIFE_S}' job ${shellPath(readyFile)} &`
+		: `sleep ${FIXTURE_LIFE_S} &`;
 	fs.writeFileSync(
 		path.join(repo, 'check.sh'),
 		[
@@ -66,6 +66,7 @@ function newRun(name: string, ignoresTerm: boolean): Scene {
 	git(repo, 'add', '-A');
 	git(repo, 'commit', '-q', '-m', 'base');
 	return {
+		token: `repro-other-run-${crypto.randomUUID()}`,
 		repo,
 		base: git(repo, 'rev-parse', 'HEAD'),
 		pidFile,
@@ -88,6 +89,7 @@ function start(scene: Scene, slug: string): void {
 			cwd: scene.repo,
 			env: {
 				...process.env,
+				...sceneEnv(scene.token),
 				TMPDIR: scene.tmpRoot,
 				REPRO_CHECK_FORCE_FALLBACK: '0',
 				REPRO_RUN_PIDFILE: scene.runPidFile,
@@ -95,7 +97,7 @@ function start(scene: Scene, slug: string): void {
 			stdin: 'ignore',
 			stdout: 'ignore',
 			stderr: 'ignore',
-			timeout: 90_000,
+			timeout: 130_000,
 		},
 	);
 }
@@ -121,13 +123,7 @@ async function signalFirstRun(a: Scene, b: Scene) {
 			(s) => fs.existsSync(s.readyFile) && readPidFile(s.pidFile) !== null,
 		);
 	const deadline = performance.now() + 30_000;
-	while (!ready() && performance.now() < deadline) {
-		for (const s of [a, b])
-			for (const pid of readPidLines(s.pidFile)) registerShellDescendant(pid);
-		await Bun.sleep(100);
-	}
-	for (const s of [a, b])
-		for (const pid of readPidLines(s.pidFile)) registerShellDescendant(pid);
+	while (!ready() && performance.now() < deadline) await Bun.sleep(100);
 	expect(ready(), 'both head legs must be ready').toBe(true);
 
 	const jobA = readPidFile(a.pidFile) as number;
@@ -137,13 +133,17 @@ async function signalFirstRun(a: Scene, b: Scene) {
 	// Job A gets a TERM here: it must ignore it, or the last check is empty.
 	const probe = shell(
 		a.repo,
-		'kill -TERM "$1" || exit 1; sleep 0.3; d=; for p; do kill -0 "$p" 2>/dev/null || d="$d $p"; done; echo "dead=$d"',
+		'kill -TERM "$1" || exit 1; sleep 0.3; d=; for p; do kill -0 "$p" 2>/dev/null || d="$d $p"; done; echo "dead=$d"; echo "groups=$(cat "/proc/$1/pgid") $(cat "/proc/$2/pgid")"',
 		jobA,
 		jobB,
 		runA,
 		runB,
 	).stdout.toString();
 	expect(/^dead=(.*)$/m.exec(probe)?.[1], 'all four must be alive').toBe('');
+	expect(
+		/^groups=(.*)$/m.exec(probe)?.[1],
+		'each job must lead its own process group',
+	).toBe(`${jobA} ${jobB}`);
 
 	const signal = shell(a.repo, 'kill -TERM "$1"', runA);
 	expect(signal.exitCode, signal.stderr.toString()).toBe(0);
@@ -169,7 +169,12 @@ afterEach(() => {
 			left.fixtures.push(root);
 		}
 	}
-	expect(left).toEqual({ fixtures: [], descendants: [], nativeJobs: [] });
+	expect(left).toEqual({
+		fixtures: [],
+		descendants: [],
+		scenes: [],
+		nativeJobs: [],
+	});
 });
 
 test.skipIf(process.platform !== 'win32')(
@@ -189,7 +194,7 @@ test.skipIf(process.platform !== 'win32')(
 				"a job outside the check's process group that ignores TERM survived the signal",
 			).toEqual([]);
 		} finally {
-			// Both runs stop before any recorded PID is removed by force.
+			// Both runs stop before anything is removed by force.
 			for (const s of [a, b]) if (s.proc) await stopRun(s.proc, s.runPidFile);
 			await teardown(a);
 			await teardown(b);

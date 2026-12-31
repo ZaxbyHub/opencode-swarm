@@ -13,12 +13,13 @@ group stayed alive after the runner had ended. A `set -m` job and a nested `time
 - The runner does not select a process by its name, its folder or its command line. This new
   step sends KILL only, and to one process at a time, so a process that the check did not start
   stays alive.
-- If the runner can still see a marked process at the end, it prints a message.
+- If the runner cannot confirm that all marked processes have stopped, it prints a message.
 
 ## Why
 
 The leftover processes kept the folder of the check open, so it could not be removed. They
-could also still write to the live checkout. Issue #4279 has the details.
+could also still write to the live checkout. Issue #4279 covers the signal. Issue #4349
+describes how a process leaves the group.
 
 ## Migration
 
@@ -31,7 +32,9 @@ None.
 ## Known caveats
 
 - After a signal on Windows, the runner takes some seconds longer to end, because it reads
-  the running processes several times.
+  the running processes several times. We measured about 4 to 6 seconds for this step. A caller
+  that sends TERM and then KILL must wait longer than that. If not, the runner can end before it
+  removes its disposable worktree and its temporary folder.
 - Some processes are not found, and no message tells you: a process that clears its environment
   (`env -i`), a suspended process, and a native Windows process that another native program
   started when that program has already ended (for example with `Start-Process`) or ends in this
@@ -40,4 +43,5 @@ None.
   to every process that Windows lists as a child of a native process in the group. Windows
   reuses process numbers, so in rare cases that can be an unrelated process.
 - A process outside the check's group can still stay alive after a deadline or a normal end, and
-  after a signal on Linux and macOS. #4349 tracks the deadline.
+  after a signal on Linux and macOS. #4349 tracks the deadline. #4371 tracks the other cases and
+  the TERM of the group stop.
