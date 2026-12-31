@@ -3286,6 +3286,8 @@ async function settleCoder(
 				? null
 				: settlementRetryReason(git, staleReason);
 		if (retryReason) return retryPending(retryReason);
+		if (staleReason && !proven && git.timedOut)
+			staleReason += ` (${git.timedOut})`;
 		if (staleReason || observedFiles === null) {
 			const preserved = await observerInternals.updateCoderSettlement(
 				directory,

@@ -324,9 +324,11 @@ from the child transcript alone.
 
 **Coder settlement after a git failure:** when a git call fails or runs out of
 time while the settlement reads the coder's changes, the settlement is retried at
-most 5 times. If every attempt fails, the record becomes `stale`, the coder slot
-is free, and one notice names the cause and where the work is. That settlement merged nothing: run
-`/swarm recover <task>`, or review the work and merge it by hand.
+most 5 times. In a shared root there is no retry when the data from the launch can
+never attribute the files. If every attempt fails, the record becomes `stale`, the
+coder slot is free, and one notice names the cause and where the work is. That
+settlement merged nothing: run `/swarm recover <task>`, or review the work and
+merge it by hand.
 
 ## 11. Wedged Coder Settlement (CODER_DISPATCH_IN_PROGRESS)
 

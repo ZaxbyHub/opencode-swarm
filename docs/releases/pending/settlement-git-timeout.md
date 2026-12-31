@@ -8,9 +8,9 @@ issue: 4331
 
 - When a background coder finishes, the plugin reads the workspace with git. If a git call runs out of time (3 s) or fails, the plugin now tries again. Before, one such call ended the settlement for good.
 - The retry uses the existing closeout replay: at most 5 replays, at least 60 s apart. A timer starts each replay, so a quiet session also recovers. The git calls no longer block the host.
-- If every attempt fails, the plugin frees the coder slot, keeps the work where it is, and sends one notice. The notice names the git command that timed out, or says that git failed and what was not possible because of it. It also names the lane path, the branch and the recovery steps. Nothing is merged.
+- If every attempt fails, the plugin frees the coder slot, keeps the work where it is, and sends one notice. The notice names the git command that timed out, or says that git failed and what was not possible because of it. It also names the recovery steps and, for a worktree lane, the lane path and branch. Nothing is merged.
 - The reason "shared-root HEAD changed before coder completion" is now used only when HEAD really changed. An unknown or unreadable HEAD has its own reason.
-- An attribution that is really unproven is still never merged.
+- An attribution that is really unproven is still never merged. In a shared root, a git failure is final at once when the data from the launch can never attribute the files: no declared scope, or a workspace that was dirty or could not be read at launch.
 - If `/swarm recover` records the work while a retry is pending, the next replay closes the settlement and says so. It does not report the work as lost.
 - If a newer launch of the same task already uses the lane, the retry merges nothing, leaves the lane alone, and closes the older settlement with a notice.
 

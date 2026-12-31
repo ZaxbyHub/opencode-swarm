@@ -88,14 +88,21 @@ describe('#4331 git fails without a timeout on the first attempt', () => {
 		['unknown files at launch', { baselineChangedFiles: null }],
 	];
 	for (const [name, options] of NEVER_ATTRIBUTABLE) {
-		test(`shared root, ${name}: a git failure is final at once`, async () => {
+		test.each([
+			'fail',
+			'timeout',
+		] as const)(`shared root, ${name}: final at once, git fault: %s`, async (fault) => {
 			const fx = start(false);
 			await dispatchCoder(fx, options);
-			fx.setGit('fail');
+			fx.setGit(fault);
 			await deliverCompletion(fx);
 			expect(fx.faultHits()).toBeGreaterThan(0);
-			expect(readRecord(fx).coderSettlement?.state).toBe('preserved');
-			expect(readRecord(fx).status).toBe('stale');
+			const record = readRecord(fx);
+			expect(record.coderSettlement?.state).toBe('preserved');
+			expect(record.status).toBe('stale');
+			const reason = record.coderSettlement?.outcome?.reason ?? '';
+			expect(reason).toContain('could not be');
+			expect(reason.includes('timed out')).toBe(fault === 'timeout');
 		});
 	}
 
@@ -124,7 +131,7 @@ describe('#4331 git fails without a timeout on the first attempt', () => {
 		expect(readRecord(fx).status).toBe('stale');
 	});
 
-	test('worktree lane: a dirty baseline is final before git is asked', async () => {
+	test('worktree lane: a dirty baseline is final on the first attempt', async () => {
 		const fx = start(true);
 		await dispatchCoder(fx, { wal: true, dirtyBeforeBaseline: true });
 		await deliverCompletion(fx);
