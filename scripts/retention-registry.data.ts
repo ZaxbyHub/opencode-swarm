@@ -2761,8 +2761,8 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/hooks/knowledge-receipt-ledger-storage.ts', 'src/hooks/knowledge-receipt-archive.ts'],
 		writerCitations: [
-			'src/hooks/knowledge-receipt-ledger-storage.ts:711 appendFsynced (dev/ino identity checks)',
-			'src/hooks/knowledge-receipt-ledger-storage.ts:768 atomicWriteFsynced (snapshot, checkpoint, newest archive file)',
+			'src/hooks/knowledge-receipt-ledger-storage.ts:716 appendFsynced (dev/ino identity checks)',
+			'src/hooks/knowledge-receipt-ledger-storage.ts:773 atomicWriteFsynced (snapshot, checkpoint, newest archive file)',
 			'src/hooks/knowledge-receipt-archive.ts:584 writeArchivePlan (archive files, through an injected atomic writer)',
 			'src/hooks/knowledge-receipt-ledger.ts:3504 commitDisplayedMembership',
 			'src/hooks/knowledge-receipt-ledger.ts:3792 validateAndCommitTerminalBatch',

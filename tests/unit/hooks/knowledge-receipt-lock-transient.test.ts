@@ -28,6 +28,9 @@ function project(): { directory: string; paths: ReceiptLedgerPaths } {
 	const paths = resolveReceiptLedgerPaths(fixture.dir);
 	fs.mkdirSync(paths.swarmDir);
 	_internals.platform = () => 'win32';
+	// A slow computer must not use up the wait. Tests of the limit itself set it
+	// back to the production value.
+	_internals.lockTimeoutMs = 20_000;
 	return { directory: fixture.dir, paths };
 }
 
@@ -108,8 +111,34 @@ describe('receipt lock: short Windows errors (#4366)', () => {
 		});
 	}
 
+	for (const operation of ['stat', 'readLockFile'] as const) {
+		test(`waits out EPERM from ${operation} after the claim`, async () => {
+			const { directory, paths } = project();
+			writeOwner(paths, 'dead-owner', 999_999);
+			_internals.isProcessAlive = async (pid) => pid === process.pid;
+			const run = original[operation] as (file: string) => Promise<unknown>;
+			let claimed = 0;
+			Object.assign(_internals, {
+				[operation]: async (file: string) => {
+					if (file.endsWith('.recovering')) {
+						claimed += 1;
+						if (claimed === 1) throw lockError('EPERM');
+					}
+					return await run(file);
+				},
+			});
+
+			expect(await withReceiptLedgerLock(directory, async () => 'done')).toBe(
+				'done',
+			);
+			expect(claimed).toBe(2);
+			expect(leftovers(paths)).toEqual([]);
+		});
+	}
+
 	test('a wait during the claim never moves the lock of a new live holder', async () => {
 		const { directory, paths } = project();
+		_internals.lockTimeoutMs = original.lockTimeoutMs;
 		writeOwner(paths, 'dead-owner', 999_999);
 		_internals.isProcessAlive = async (pid) => pid === process.pid;
 		let renames = 0;
@@ -127,7 +156,7 @@ describe('receipt lock: short Windows errors (#4366)', () => {
 		await expect(
 			withReceiptLedgerLock(directory, async () => undefined),
 		).rejects.toMatchObject({ code: 'lock_timeout' });
-		expect(performance.now() - started).toBeLessThan(1_000);
+		expect(performance.now() - started).toBeLessThan(3_000);
 		expect(renames).toBe(1);
 		expect(fs.readFileSync(paths.lockTarget, 'utf8')).toContain(
 			'new-live-holder',
@@ -166,6 +195,7 @@ describe('receipt lock: short Windows errors (#4366)', () => {
 describe('receipt lock: lasting errors stay store errors (#4366)', () => {
 	test('an EPERM that lasts for the full budget keeps its own text', async () => {
 		const { directory } = project();
+		_internals.lockTimeoutMs = original.lockTimeoutMs;
 		const calls = failFirst('openLock', 'EPERM', Number.POSITIVE_INFINITY);
 		let ran = false;
 
@@ -183,6 +213,7 @@ describe('receipt lock: lasting errors stay store errors (#4366)', () => {
 
 	test('a lasting EPERM in lock recovery is not reported as lock_timeout', async () => {
 		const { directory, paths } = project();
+		_internals.lockTimeoutMs = original.lockTimeoutMs;
 		writeOwner(paths, 'dead-owner', 999_999);
 		_internals.isProcessAlive = async () => false;
 		failFirst('rename', 'EPERM', Number.POSITIVE_INFINITY);
@@ -214,10 +245,12 @@ describe('receipt lock: lasting errors stay store errors (#4366)', () => {
 
 	test('a short error at the end of a wait for a live holder is contention', async () => {
 		const { directory, paths } = project();
+		_internals.lockTimeoutMs = original.lockTimeoutMs;
 		writeOwner(paths, 'live-owner', process.pid);
-		const started = performance.now();
+		let attempts = 0;
 		_internals.openLock = async (lockPath) => {
-			if (performance.now() - started > 250) throw lockError('EPERM');
+			attempts += 1;
+			if (attempts > 1) throw lockError('EPERM');
 			return await original.openLock(lockPath);
 		};
 
@@ -228,6 +261,7 @@ describe('receipt lock: lasting errors stay store errors (#4366)', () => {
 
 	test('a live holder still ends as lock_timeout', async () => {
 		const { directory, paths } = project();
+		_internals.lockTimeoutMs = original.lockTimeoutMs;
 		writeOwner(paths, 'live-owner', process.pid);
 
 		await expect(

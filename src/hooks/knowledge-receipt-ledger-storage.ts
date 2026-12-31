@@ -411,9 +411,11 @@ async function releaseOwnLock(
 				: created !== undefined &&
 					sameIdentity(await existingFileIdentity(lockPath), created);
 			if (!own) return;
-			await _internals.rm(lockPath, { force: true });
+			// No `force`: a recovery can move the lock after the read above, and a
+			// missing file must then count as not deleted.
+			await _internals.rm(lockPath);
 			removed = true;
-		}, performance.now() + LOCK_TIMEOUT_MS);
+		}, performance.now() + _internals.lockTimeoutMs);
 	} finally {
 		if (!removed) {
 			abandonedLockTokens.add(ownerToken);
@@ -463,7 +465,7 @@ async function readLockOwner(
  */
 async function recoverLockIfSafe(
 	paths: ReceiptLedgerPaths,
-	deadline = performance.now() + LOCK_TIMEOUT_MS,
+	deadline = performance.now() + _internals.lockTimeoutMs,
 ): Promise<void> {
 	const lockPath = paths.lockTarget;
 	const expectedRoot = paths.root;
@@ -524,6 +526,7 @@ async function recoverLockIfSafe(
 			deadline,
 		);
 		claimedPath = undefined;
+		if (owner) abandonedLockTokens.delete(owner.owner_token);
 		await syncParentDirectory(parent);
 		return;
 	}
@@ -559,7 +562,7 @@ async function acquireReceiptLock(
 	// Use a monotonic clock for the elapsed contention budget. Receipt tests and
 	// callers may freeze wall-clock time for deterministic lifecycle timestamps;
 	// that must never disable the correctness-lock timeout.
-	const deadline = performance.now() + LOCK_TIMEOUT_MS;
+	const deadline = performance.now() + _internals.lockTimeoutMs;
 	let contended = false;
 	for (;;) {
 		let handle: Awaited<ReturnType<typeof open>> | undefined;
@@ -591,19 +594,21 @@ async function acquireReceiptLock(
 				).catch(() => undefined);
 				throw error;
 			}
+			let attemptFailure: unknown;
 			try {
 				if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
 				await _internals.recoverLockIfSafe(paths, deadline);
 				contended = fs.existsSync(lockPath);
 			} catch (attemptError) {
-				// A lasting error keeps its own text. A short one at the end of a wait
-				// for a live holder is still contention.
-				const expired = performance.now() >= deadline;
-				if (!isTransientLockError(attemptError) || (expired && !contended)) {
-					throw attemptError;
-				}
+				if (!isTransientLockError(attemptError)) throw attemptError;
+				attemptFailure = attemptError;
 			}
 			const remainingMs = deadline - performance.now();
+			// A lasting error keeps its own text. A short one at the end of a wait
+			// for a live holder is still contention.
+			if (remainingMs <= 0 && attemptFailure && !contended) {
+				throw attemptFailure;
+			}
 			if (remainingMs <= 0) break;
 			await waitForLockRetry(remainingMs);
 		}
@@ -843,6 +848,7 @@ export const _internals = {
 	},
 	readLinuxProcStat,
 	procStateReadTimeoutMs: PROC_STATE_READ_TIMEOUT_MS,
+	lockTimeoutMs: LOCK_TIMEOUT_MS,
 	isProcessAlive,
 	openLock: (lockPath: string) => open(lockPath, 'wx'),
 	readLockFile: (lockPath: string) => readFile(lockPath, 'utf8'),

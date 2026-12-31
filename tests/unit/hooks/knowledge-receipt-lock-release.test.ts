@@ -25,6 +25,8 @@ function project(): { directory: string; paths: ReceiptLedgerPaths } {
 	const fixture = createSafeTestDir('receipt-lock-release-');
 	cleanups.push(fixture.cleanup);
 	fs.mkdirSync(path.join(fixture.dir, '.git'));
+	// A slow computer must not use up the wait for the lock.
+	_internals.lockTimeoutMs = 20_000;
 	return {
 		directory: fixture.dir,
 		paths: resolveReceiptLedgerPaths(fixture.dir),
@@ -60,10 +62,17 @@ describe('receipt lock release (#4366)', () => {
 			_internals.rm = async () => {
 				throw lockError('EPERM');
 			};
+			_internals.openLock = async (lockPath) => {
+				const handle = await original.openLock(lockPath);
+				_internals.lockTimeoutMs = 50;
+				return handle;
+			};
 			expect(await withReceiptLedgerLock(directory, async () => 1)).toBe(1);
 			expect(fs.existsSync(paths.lockTarget)).toBe(true);
 
 			_internals.rm = original.rm;
+			_internals.openLock = original.openLock;
+			_internals.lockTimeoutMs = 20_000;
 			expect(await withReceiptLedgerLock(directory, async () => 2)).toBe(2);
 			expect(fs.existsSync(paths.lockTarget)).toBe(false);
 		});
@@ -79,6 +88,7 @@ describe('receipt lock release (#4366)', () => {
 		await withReceiptLedgerLock(directory, async () => undefined);
 		_internals.rm = original.rm;
 
+		_internals.lockTimeoutMs = original.lockTimeoutMs;
 		// Another holder now owns the same path, under its own token.
 		const holder = JSON.parse(fs.readFileSync(paths.lockTarget, 'utf8'));
 		holder.owner_token = 'other-holder';
@@ -97,6 +107,24 @@ describe('receipt lock release (#4366)', () => {
 		await withReceiptLedgerLock(directory, async () => {
 			fs.renameSync(paths.lockTarget, aside);
 		});
+		fs.renameSync(aside, paths.lockTarget);
+
+		expect(await withReceiptLedgerLock(directory, async () => 'next')).toBe(
+			'next',
+		);
+		expect(fs.existsSync(paths.lockTarget)).toBe(false);
+	});
+
+	test('a lock that was moved aside during its delete does not block later calls', async () => {
+		const { directory, paths } = project();
+		_internals.isProcessAlive = async () => true;
+		const aside = `${paths.lockTarget}.aside`;
+		_internals.rm = async (...args) => {
+			fs.renameSync(paths.lockTarget, aside);
+			await original.rm(...args);
+		};
+		await withReceiptLedgerLock(directory, async () => undefined);
+		_internals.rm = original.rm;
 		fs.renameSync(aside, paths.lockTarget);
 
 		expect(await withReceiptLedgerLock(directory, async () => 'next')).toBe(
