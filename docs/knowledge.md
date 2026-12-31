@@ -603,10 +603,11 @@ The journal must stay readable, so rows leave it by these rules. Grace is
 
 | Row | Leaves the journal |
 |---|---|
-| Critical, phase not closed by the row's own session (or an open architect directive) | Never. It can still block a gate. |
+| Critical, with a phase that the row's own session did not close | Never. It can still block a gate. |
+| Critical architect directive, not closed | Never. It can still block a gate. |
 | Phase closed for the row | After grace |
 | Not critical, phase closed by another session after the row was written (for example, a lane row of a child session) | After grace |
-| No phase | After grace, at least 7 days |
+| No phase, any other row | After grace, at least 7 days |
 | Not critical, phase never closed | After grace, at least 30 days |
 
 Size pressure starts when the journal is larger than 3 MiB. The oldest rows
@@ -642,9 +643,9 @@ or unavailable store fails receipt gates closed with a typed recovery action.
 The architect may then call `repair_knowledge_receipt_ledger` for the exact
 phase and session with a substantive reason. Repair of readable authority
 rebuilds the derived snapshot. If the journal is larger than 3 MiB, also above
-the 32 MiB read limit, repair moves its history to the archive files too and
-reports `recovered_oversized`. The tool replaces the journal only after it
-verified that no receipt changed. Corrupt authority is captured byte-for-byte in a bounded
+the 32 MiB read limit, repair moves its history to the archive files too. It
+reports `recovered_oversized` when it moved receipts. The tool replaces the
+journal only after it verified that no receipt changed. Corrupt authority is captured byte-for-byte in a bounded
 append-only quarantine, and only its validated hash-chain prefix is installed.
 The repaired phase/session remains explicitly uncertain and blocked until the
 architect performs a comprehensive `knowledge_recall` for the affected scope

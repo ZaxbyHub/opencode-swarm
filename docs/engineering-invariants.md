@@ -300,7 +300,7 @@ Each entry below points at a release note in `docs/releases/` and the invariant(
   redirection, and never follow a knowledge link, hive path, cohort store, or
   `process.cwd()`.
 - **Lifecycle and cutover:** live membership has no event-count cap. Rows
-  of a closed phase leave the journal after the bounded
+  whose own session closed their phase leave the journal after the bounded
   `knowledge.receipt_close_grace_days` interval (default seven days). Every
   receipt is kept (#4328): archived rows go to `-archive.jsonl` and then to
   numbered `-archive.N.jsonl` files, and a full file is never changed or

@@ -7,14 +7,14 @@
   archive no longer keeps settled rows in the journal.
 - Rows without a phase, and non-critical lane rows that carry a child session,
   now leave the journal too. Rows that can still block a phase or application
-  gate stay. Critical rows stay until their own session closes the phase.
+  gate stay. Critical rows with a phase stay until their own session closes it.
 - Non-critical rows of a phase that is still open leave the journal after 30
   days, or after 24 hours when the journal is larger than 3 MiB. A reviewer
   prompt lists only rows in the journal, so it can show fewer old directives.
 - `repair_knowledge_receipt_ledger` now recovers a valid journal that is over
   its 32 MiB read limit. For any readable journal above 3 MiB it moves history
-  to the archive files, and reports `recovered_oversized` and the number of
-  receipts it moved.
+  to the archive files. When it moved receipts, it reports `recovered_oversized`
+  and their number.
 - The ledger refuses new receipts above 28 MiB. Answers and phase closes still
   have room, so a journal can no longer grow past its own read limit.
 - An empty retrieval id (such as `none`) can be filed again after its first
