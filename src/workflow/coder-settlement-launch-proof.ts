@@ -82,8 +82,9 @@ export async function readCommittedSettlementForLaunch(
 
 /**
  * True when the WAL of the task belongs to another launch that was recorded
- * after `launchedAt`: that launch now owns the task and its lane (#4331). Throws
- * when the WAL exists but cannot be read.
+ * after `launchedAt`: that launch now owns the task and its lane (#4331). A
+ * refused dispatch (`coder-preflight:`) starts no coder and does not count.
+ * Throws when the WAL exists but cannot be read.
  */
 export async function isLaunchSuperseded(
 	directory: string,
@@ -99,6 +100,7 @@ export async function isLaunchSuperseded(
 	return (
 		wal !== null &&
 		wal.transitionId !== transitionId &&
+		wal.transitionId.startsWith('coder:') &&
 		!(Date.parse(wal.recordedAt) <= launchedAt)
 	);
 }

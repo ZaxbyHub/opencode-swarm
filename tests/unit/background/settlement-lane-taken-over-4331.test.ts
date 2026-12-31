@@ -140,14 +140,14 @@ describe('#4331 a newer launch of the task took over', () => {
 	}
 
 	/** Write the settlement log of the other launch, with no owner in memory. */
-	async function launchOther(): Promise<void> {
+	async function launchOther(prefix = 'coder'): Promise<void> {
 		const generation = getTaskWorkflowSnapshot(
 			await readTaskEvidence(fx.directory, TASK_ID),
 		).generation;
 		await beginCoderSettlement({
 			directory: fx.directory,
 			taskId: TASK_ID,
-			transitionId: `coder:${OTHER_CALL}`,
+			transitionId: `${prefix}:${OTHER_CALL}`,
 			actor: PARENT,
 			expectedGeneration: generation,
 			context: {
@@ -237,6 +237,16 @@ describe('#4331 a newer launch of the task took over', () => {
 			expect(mainFile(fx)).toBe(CODER_BYTES);
 		});
 	}
+
+	test('a later dispatch that was refused is not a newer launch', async () => {
+		await dispatchCoder(fx);
+		fs.rmSync(path.join(fx.workdir, CODER_FILE));
+		await launchOther('coder-preflight');
+		fs.writeFileSync(path.join(fx.workdir, CODER_FILE), CODER_BYTES);
+		await deliverCompletion(fx);
+		expect(fx.mergeCount()).toBe(1);
+		expect(mainFile(fx)).toBe(CODER_BYTES);
+	});
 
 	test('older leftovers and a damaged marker do not stop a first attempt', async () => {
 		leaveMarker();
