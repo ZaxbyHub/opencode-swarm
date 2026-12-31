@@ -304,7 +304,7 @@ describe('receipt lock: lasting errors stay store errors (#4366)', () => {
 		expect(leftovers(paths)).toEqual([]);
 	});
 
-	test('waits after the claim use the deadline of the call', async () => {
+	test('recovery gets the deadline of the call', async () => {
 		const { directory, paths } = project();
 		_internals.lockTimeoutMs = 200;
 		writeOwner(paths, 'live-owner', process.pid);
@@ -320,16 +320,40 @@ describe('receipt lock: lasting errors stay store errors (#4366)', () => {
 		).rejects.toMatchObject({ code: 'lock_timeout' });
 		expect(deadlines.size).toBe(1);
 		expect([...deadlines][0]).toBeGreaterThan(latest);
-
-		// A deadline that has passed leaves one attempt for the claimed file.
-		_internals.isProcessAlive = async () => false;
-		const deletes = failFirst('rm', 'EPERM', Number.POSITIVE_INFINITY);
-		await expect(
-			original.recoverLockIfSafe(paths, performance.now() - 1),
-		).rejects.toMatchObject({ code: 'EPERM' });
-		expect(deletes.count).toBe(1);
-		expect(fs.existsSync(paths.lockTarget)).toBe(false);
 	});
+
+	for (const kind of ['dead', 'abandoned'] as const) {
+		for (const operation of ['stat', 'readLockFile', 'rm'] as const) {
+			test(`a passed deadline ends the wait for ${operation} of a claimed ${kind} lock`, async () => {
+				const { directory, paths } = project();
+				if (kind === 'dead') {
+					writeOwner(paths, 'dead-owner', 999_999);
+				} else {
+					_internals.rm = async () => {
+						throw lockError('EIO');
+					};
+					await withReceiptLedgerLock(directory, async () => undefined);
+					_internals.rm = original.rm;
+				}
+				_internals.isProcessAlive = async () => kind === 'abandoned';
+				const run = original[operation] as (file: string) => Promise<unknown>;
+				let claimed = 0;
+				Object.assign(_internals, {
+					[operation]: async (file: string) => {
+						if (!file.endsWith('.recovering')) return await run(file);
+						claimed += 1;
+						throw lockError('EPERM');
+					},
+				});
+
+				await expect(
+					_internals.recoverLockIfSafe(paths, performance.now() - 1),
+				).rejects.toMatchObject({ code: 'EPERM' });
+				expect(claimed).toBe(1);
+				expect(fs.existsSync(paths.lockTarget)).toBe(false);
+			});
+		}
+	}
 
 	test('other platforms and other errors fail at the first attempt', async () => {
 		const { directory } = project();
