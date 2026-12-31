@@ -32,9 +32,9 @@ const decide = (runTry: ReturnType<typeof fakeTries>['runTry']) =>
 	decideTiming({ runTry, ...LIMITS });
 
 describe('repro-2910-v2 timing decision', () => {
-	test('the fixed minimum is 2 tries and the maximum is 5', () => {
+	test('the fixed minimum is 2 tries and the maximum is 3', () => {
 		expect(TIMING_MIN_TRIES).toBe(2);
-		expect(TIMING_MAX_TRIES).toBe(5);
+		expect(TIMING_MAX_TRIES).toBe(3);
 	});
 
 	test('AC1: two slow tries and a later good one pass, with every time printed', async () => {
@@ -46,12 +46,12 @@ describe('repro-2910-v2 timing decision', () => {
 		expect(calls).toEqual([1, 2, 3]);
 		expect(timing.times).toEqual([1365.9, 828.3, 315.7]);
 		expect(describeTiming(timing, LIMIT, TIMING_MAX_TRIES)).toBe(
-			'v2-setup: min=315.7 ms (deadline=400ms) tries=3/5 per-rep ms: rep1=1365.9 rep2=828.3 rep3=315.7',
+			'v2-setup: min=315.7 ms (deadline=400ms) tries=3/3 per-rep ms: rep1=1365.9 rep2=828.3 rep3=315.7',
 		);
 	});
 
 	test('AC1: a good try at the last allowed position passes', async () => {
-		const { calls, runTry } = fakeTries([900, 900, 900, 900, 400]);
+		const { calls, runTry } = fakeTries([900, 900, 400]);
 
 		const timing = await decide(runTry);
 
@@ -60,15 +60,15 @@ describe('repro-2910-v2 timing decision', () => {
 	});
 
 	test('AC2: tries that are all slow fail after the maximum, naming the limit and every time', async () => {
-		// The sixth outcome is good, and must stay out of reach.
-		const { calls, runTry } = fakeTries([401, 502, 603, 704, 805, 100]);
+		// The fourth outcome is good, and must stay out of reach.
+		const { calls, runTry } = fakeTries([401, 502, 603, 100]);
 
 		const timing = await decide(runTry);
 
 		expect(timing.passed).toBe(false);
-		expect(calls).toEqual([1, 2, 3, 4, 5]);
+		expect(calls).toEqual([1, 2, 3]);
 		expect(describeTiming(timing, LIMIT, TIMING_MAX_TRIES)).toBe(
-			'v2-setup: min=401.0 ms (deadline=400ms) tries=5/5 per-rep ms: rep1=401.0 rep2=502.0 rep3=603.0 rep4=704.0 rep5=805.0',
+			'v2-setup: min=401.0 ms (deadline=400ms) tries=3/3 per-rep ms: rep1=401.0 rep2=502.0 rep3=603.0',
 		);
 	});
 
@@ -113,7 +113,7 @@ describe('repro-2910-v2 timing decision', () => {
 	});
 
 	test('AC2: the failure text of all-slow tries names the deadline and every time', async () => {
-		const { runTry } = fakeTries([401, 402, 403, 404, 405]);
+		const { runTry } = fakeTries([401, 402, 403]);
 
 		const text = describeFailure(await decide(runTry), LIMITS);
 

@@ -1,11 +1,13 @@
 /**
  * Timing decision of scripts/repro-2910-v2.mjs (issue #4374).
  *
- * A short slow period of a CI machine can make two setup() tries slow. A real
- * slowdown makes every try slow. So there are always at least TIMING_MIN_TRIES
- * tries (a second setup() in the same process can hang when the first did not),
- * and more, up to a small fixed maximum, only while none is within the limit.
- * The limit is not relaxed.
+ * A short slow period of a CI machine can make two setup() tries slow. So there
+ * are always at least TIMING_MIN_TRIES tries (a second setup() in the same
+ * process can hang when the first did not), and more, up to
+ * TIMING_MAX_TRIES, only while none is within the limit. The limit value is
+ * unchanged, but more tries are more chances to meet it, and later tries run
+ * warm: a large slowdown still fails, a moderate one can pass more often than
+ * with two tries. That is why the maximum is small.
  *
  * A try that took longer than the hang limit ends the check as a failure. The
  * caller's timer alone cannot see this when setup() blocks the event loop,
@@ -15,7 +17,7 @@
  */
 
 export const TIMING_MIN_TRIES = 2;
-export const TIMING_MAX_TRIES = 5;
+export const TIMING_MAX_TRIES = 3;
 
 /**
  * Run `runTry(n)` (n from 1) at least `minTries` times, then until one result so

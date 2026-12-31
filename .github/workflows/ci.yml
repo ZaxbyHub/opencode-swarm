@@ -2106,7 +2106,7 @@ jobs:
         #      setup() timing: asserts the default export carries { id,
         #      server, setup } and that setup() resolves within the same
         #      deadline class as repro-704 (one try <= 400 ms; 2 tries
-        #      always, at most 5; scripts/repro-2910-v2-timing.mjs, #4374).
+        #      always, at most 3; scripts/repro-2910-v2-timing.mjs, #4374).
         #   2. node scripts/repro-2910-v2-host.mjs — pinned REAL v2 host
         #      (npm @opencode/cli@2.0.29 installed into a temp prefix): an
         #      AUTH-FREE load proof — the loading-plugin line, the swarm

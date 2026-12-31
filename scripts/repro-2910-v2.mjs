@@ -15,11 +15,11 @@
  *     to TIMING_MAX_TRIES, only while no resolution is <= TIMING_DEADLINE_MS =
  *     400 — the SAME deadline as scripts/repro-704.mjs
  *     (repro-2910-v2-timing.mjs, issue #4374). A short slow period of the
- *     machine passes on a later try; a real slowdown is slow on every try and
- *     fails. A try that outlasts SETUP_RACE_MS fails the run without more
- *     tries, also after a good try: at once when setup() does not settle, and
- *     when it returns if it blocked the event loop. Every try must return a
- *     cleanup function.
+ *     machine can pass on a later try. A large slowdown still fails; a moderate
+ *     one can pass more often than with two tries. A try that outlasts
+ *     SETUP_RACE_MS fails the run without more tries, also after a good try: at
+ *     once when setup() does not settle, and when it returns if it blocked the
+ *     event loop. Every try must return a cleanup function.
  *   Test 3 — Registration engagement: the recording ctx must observe the
  *     agent, command, and tool registration surfaces touched.
  *     Each rep prints when setup() touched each surface.
@@ -436,14 +436,12 @@ async function main() {
 	// disposed now so only one registration set remains live.
 	const last = reps[reps.length - 1];
 	for (const early of reps.slice(0, -1)) {
-		if (typeof early.cleanup === 'function') {
-			try {
-				await within(Promise.resolve(early.cleanup()), BUDGET_MS, 'cleanup()');
-			} catch (err) {
-				fail(
-					`cleanup() rep ${early.rep}: ${err instanceof Error ? err.message : String(err)}`,
-				);
-			}
+		try {
+			await within(Promise.resolve(early.cleanup()), BUDGET_MS, 'cleanup()');
+		} catch (err) {
+			fail(
+				`cleanup() rep ${early.rep}: ${err instanceof Error ? err.message : String(err)}`,
+			);
 		}
 	}
 
