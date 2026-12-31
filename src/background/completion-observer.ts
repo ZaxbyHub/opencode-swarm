@@ -1181,6 +1181,7 @@ export function createBackgroundCompletionObserver(opts: {
 						const descriptor = record.worktree;
 						if (!standardWorktreeByCallID.has(record.callID)) {
 							standardWorktreeByCallID.set(record.callID, {
+								provisionedAt: record.createdAt,
 								callID: descriptor.callID,
 								parentSessionID: descriptor.parentSessionId,
 								taskId: descriptor.taskId,
@@ -3142,16 +3143,15 @@ async function settleCoder(
 	// the lane between two attempts. Then this attempt must not read or merge it.
 	const closeIfTakenOver = async () => {
 		let reason: string | null = null;
-		if (resumed) {
-			try {
-				reason = await readCoderSettlementRecovery(directory, record, {
-					strict: true,
-				});
-			} catch {
-				return retryPending(
-					`the recovery record .swarm/coder-settlements/${record.planTaskId ?? '<task>'}.json could not be read. Keep that file, reconcile the work of the task, and only then move it aside`,
-				);
-			}
+		try {
+			const found = await readCoderSettlementRecovery(directory, record, {
+				strict: resumed,
+			});
+			if (resumed || found === RECOVERY_SUPERSEDED_REASON) reason = found;
+		} catch {
+			return retryPending(
+				`the recovery record .swarm/coder-settlements/${record.planTaskId ?? '<task>'}.json could not be read. Keep that file, reconcile the work of the task, and only then move it aside`,
+			);
 		}
 		const lane = record.worktree;
 		if (!reason && lane && !settlementResume(record)) {
@@ -3160,13 +3160,16 @@ async function settleCoder(
 				record.callID,
 				lane.worktreePath,
 				lane.branchName,
+				record.createdAt,
 			);
 			if (owner?.kind === 'uncertain') {
-				return retryPending(
-					`the owner of the lane could not be read (${owner.reason})`,
-				);
-			}
-			if (owner) reason = RECOVERY_SUPERSEDED_REASON;
+				// A first attempt goes on: a damaged marker of any lane must not
+				// stop it, and its lane was provisioned for this launch.
+				if (resumed)
+					return retryPending(
+						`the owner of the lane could not be read (${owner.reason})`,
+					);
+			} else if (owner) reason = RECOVERY_SUPERSEDED_REASON;
 		}
 		if (!reason) return null;
 		const closed = await closeRecoveredCoderSettlement(

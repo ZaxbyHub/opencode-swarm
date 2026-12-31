@@ -8996,8 +8996,15 @@ function releaseUnresolvedCoderSettlement(
 		inbox === undefined
 			? terminalEventId
 			: `bgc1:settlement-released:${record.correlationId}`;
+	const lane =
+		recovery === RECOVERY_SUPERSEDED_REASON && record.worktree
+			? ` The lane is ${record.worktree.worktreePath} on branch ${record.worktree.branchName}, and it can hold the work of both launches.`
+			: '';
 	const messages = recovery
-		? [`closed: ${reason}. This launch holds no coder slot any more`]
+		? [lane, ''].map(
+				(where) =>
+					`closed: ${reason}.${where} This launch holds no coder slot any more`,
+			)
 		: [
 				settlementReleaseOutcome(record, reason),
 				`not settled: ${reason}. This settlement has not merged the work. The coder slot is free`,

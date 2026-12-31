@@ -15,6 +15,7 @@ import {
 	readTaskEvidence,
 } from '../../../src/gate-evidence';
 import { standardWorktreeByCallID } from '../../../src/hooks/delegation-gate/worktree-isolation';
+import { recordWorktreeProvisioningOwner } from '../../../src/hooks/delegation-gate/worktree-provisioning-owner';
 import {
 	beginCoderSettlement,
 	recoverStaleCoderSettlements,
@@ -37,7 +38,7 @@ import {
 	TASK_ID,
 } from './_settlement-git-timeout-4331-helpers';
 
-const NEW_CALL = 'newer-call';
+const OTHER_CALL = 'other-call';
 const HALF_DONE = 'export const halfDone';
 
 describe('#4331 a newer launch of the task took over', () => {
@@ -49,14 +50,15 @@ describe('#4331 a newer launch of the task took over', () => {
 	});
 	afterEach(() => {
 		snapshotInternals.bunSpawn = realSpawn;
-		releaseCoderDispatchOwnership(fx.directory, TASK_ID, `coder:${NEW_CALL}`);
+		releaseCoderDispatchOwnership(fx.directory, TASK_ID, `coder:${OTHER_CALL}`);
 		fx.dispose();
 	});
 
-	/** The live owner entry that a dispatch in this process registers. */
-	function registerNewOwner(): void {
-		standardWorktreeByCallID.set(NEW_CALL, {
-			callID: NEW_CALL,
+	/** The owner entry that a dispatch in this process registers. */
+	function registerOwner(provisionedAt: number): void {
+		standardWorktreeByCallID.set(OTHER_CALL, {
+			provisionedAt,
+			callID: OTHER_CALL,
 			parentSessionID: PARENT,
 			taskId: TASK_ID,
 			planTaskId: TASK_ID,
@@ -80,6 +82,7 @@ describe('#4331 a newer launch of the task took over', () => {
 		expect(record.status).toBe('stale');
 		expect(record.coderSettlement?.state).toBe('preserved');
 		expect(record.advisoryInbox?.message).toMatch(/newer launch/);
+		expect(record.advisoryInbox?.message).toContain(fx.workdir);
 		expect(record.advisoryInbox?.message).not.toContain('/swarm recover');
 	}
 
@@ -103,7 +106,7 @@ describe('#4331 a newer launch of the task took over', () => {
 			git(fx.directory, ['branch', '-D', BRANCH]);
 		}
 		git(fx.directory, ['worktree', 'add', '-b', BRANCH, fx.workdir, 'HEAD']);
-		await launchNewer();
+		await launchOther();
 		fs.writeFileSync(path.join(fx.workdir, CODER_FILE), HALF_DONE);
 
 		const merges = fx.mergeCount();
@@ -112,15 +115,39 @@ describe('#4331 a newer launch of the task took over', () => {
 		expect(mainFile(fx)).toBe(CODER_BYTES);
 	}, 60_000);
 
-	/** Write the settlement log of the newer launch, with no owner in memory. */
-	async function launchNewer(): Promise<void> {
+	function damageOwnerStore(): string {
+		const file = path.join(
+			fx.directory,
+			'.swarm',
+			'worktree-provisioning-owners',
+			'garbage.json',
+		);
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, 'x'.repeat(17_000));
+		return file;
+	}
+
+	function leaveMarker(): void {
+		recordWorktreeProvisioningOwner(fx.directory, {
+			callID: OTHER_CALL,
+			parentSessionId: PARENT,
+			worktreeSessionId: PARENT,
+			taskId: TASK_ID,
+			reservationId: 'older-reservation',
+			generation: 1,
+			branchName: BRANCH,
+		});
+	}
+
+	/** Write the settlement log of the other launch, with no owner in memory. */
+	async function launchOther(): Promise<void> {
 		const generation = getTaskWorkflowSnapshot(
 			await readTaskEvidence(fx.directory, TASK_ID),
 		).generation;
 		await beginCoderSettlement({
 			directory: fx.directory,
 			taskId: TASK_ID,
-			transitionId: `coder:${NEW_CALL}`,
+			transitionId: `coder:${OTHER_CALL}`,
 			actor: PARENT,
 			expectedGeneration: generation,
 			context: {
@@ -129,7 +156,7 @@ describe('#4331 a newer launch of the task took over', () => {
 				workflowGeneration: generation,
 			},
 			worktree: {
-				callID: NEW_CALL,
+				callID: OTHER_CALL,
 				parentSessionId: PARENT,
 				taskId: TASK_ID,
 				planTaskId: TASK_ID,
@@ -149,7 +176,7 @@ describe('#4331 a newer launch of the task took over', () => {
 		fx.setGit('timeout');
 		await deliverCompletion(fx);
 		fx.setGit('healthy');
-		registerNewOwner();
+		registerOwner(readRecord(fx).createdAt + 1);
 		fs.writeFileSync(path.join(fx.workdir, CODER_FILE), HALF_DONE);
 
 		await createMaintenance(fx)();
@@ -164,8 +191,9 @@ describe('#4331 a newer launch of the task took over', () => {
 		fx.setGit('healthy');
 		fs.writeFileSync(path.join(fx.workdir, CODER_FILE), HALF_DONE);
 		const spawn = snapshotInternals.bunSpawn;
+		const later = readRecord(fx).createdAt + 1;
 		snapshotInternals.bunSpawn = ((...args: Parameters<typeof spawn>) => {
-			registerNewOwner();
+			registerOwner(later);
 			return spawn(...args);
 		}) as typeof spawn;
 
@@ -179,14 +207,7 @@ describe('#4331 a newer launch of the task took over', () => {
 		fx.setGit('timeout');
 		await deliverCompletion(fx);
 		fx.setGit('healthy');
-		const owners = path.join(
-			fx.directory,
-			'.swarm',
-			'worktree-provisioning-owners',
-			'garbage.json',
-		);
-		fs.mkdirSync(path.dirname(owners), { recursive: true });
-		fs.writeFileSync(owners, 'x'.repeat(17_000));
+		const owners = damageOwnerStore();
 		const maintain = createMaintenance(fx);
 		await maintain();
 		expect(fx.mergeCount()).toBe(0);
@@ -196,5 +217,42 @@ describe('#4331 a newer launch of the task took over', () => {
 		await maintain();
 		expect(fx.mergeCount()).toBe(1);
 		expect(readRecord(fx).coderSettlement?.state).toBe('settled');
+	});
+
+	// Leftovers of an OLDER launch of the task must not stop good work.
+	const leftovers: [string, () => void | Promise<void>][] = [
+		['provisioning marker', () => leaveMarker()],
+		['tracking entry', () => registerOwner(1)],
+		['settlement log', () => launchOther()],
+	];
+	for (const [name, leave] of leftovers) {
+		test(`an older ${name} does not stop the retry`, async () => {
+			await leave();
+			await dispatchCoder(fx);
+			fx.setGit('timeout');
+			await deliverCompletion(fx);
+			fx.setGit('healthy');
+			await createMaintenance(fx)();
+			expect(fx.mergeCount()).toBe(1);
+			expect(mainFile(fx)).toBe(CODER_BYTES);
+		});
+	}
+
+	test('older leftovers and a damaged marker do not stop a first attempt', async () => {
+		leaveMarker();
+		registerOwner(1);
+		await dispatchCoder(fx);
+		damageOwnerStore();
+		await deliverCompletion(fx);
+		expect(fx.mergeCount()).toBe(1);
+		expect(mainFile(fx)).toBe(CODER_BYTES);
+	});
+
+	test('a first attempt does not merge the lane of a newer launch', async () => {
+		await dispatchCoder(fx);
+		registerOwner(readRecord(fx).createdAt + 1);
+		fs.writeFileSync(path.join(fx.workdir, CODER_FILE), HALF_DONE);
+		await deliverCompletion(fx);
+		expectLaneUntouched(0);
 	});
 });
