@@ -3,11 +3,17 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+	abandonUnclaimableCoderSettlements,
+	closeRecoveredCoderSettlement,
 	_internals as delegationInternals,
 	MAX_CLOSEOUT_REDRIVE_ATTEMPTS,
 	noteTerminalCloseoutRedriveAttempt,
+	putPendingBackgroundAdvisory,
 } from '../../../src/background/pending-delegations';
-import { recoverStaleCoderSettlements } from '../../../src/workflow/coder-settlement';
+import {
+	recoverStaleCoderSettlements,
+	settleCoderDispatch,
+} from '../../../src/workflow/coder-settlement';
 import {
 	CODER_BYTES,
 	CODER_FILE,
@@ -16,11 +22,14 @@ import {
 	createMaintenance,
 	deliverCompletion,
 	dispatchCoder,
+	EXHAUSTING_PASSES,
 	type Fixture,
 	mainFile,
+	PARENT,
 	readRecord,
 	reserveOtherTask,
 	TASK_ID,
+	TRANSITION_ID,
 } from './_settlement-git-timeout-4331-helpers';
 
 describe.each([
@@ -77,6 +86,51 @@ describe.each([
 		await expectClosedAsRecovered(fx);
 	});
 
+	test('an earlier notice in the inbox does not hide the close notice', async () => {
+		const { fx, maintain } = await openSettlement(1);
+		const { terminalResult } = readRecord(fx);
+		await putPendingBackgroundAdvisory(fx.directory, CORRELATION_ID, {
+			eventId: terminalResult?.eventId ?? '',
+			parentSessionId: PARENT,
+			message: 'interim notice',
+		});
+		await recover(fx);
+
+		await maintain();
+
+		const record = readRecord(fx);
+		expect(record.status).toBe('stale');
+		expect(record.advisoryInbox?.message).toBe('interim notice');
+		expect(record.closeoutAdvisories?.map((entry) => entry.message)).toEqual([
+			expect.stringMatching(/already recovered/),
+		]);
+	});
+
+	test('the close is one write: settlement, status and notice together', async () => {
+		const { fx } = await openSettlement(1);
+		const operationId = readRecord(fx).coderSettlement?.operationId ?? '';
+
+		expect(
+			await closeRecoveredCoderSettlement(
+				fx.directory,
+				CORRELATION_ID,
+				'another-operation',
+				'reason',
+			),
+		).toBeNull();
+		expect(readRecord(fx).coderSettlement?.state).toBe('settling');
+
+		const closed = await closeRecoveredCoderSettlement(
+			fx.directory,
+			CORRELATION_ID,
+			operationId,
+			'reason',
+		);
+		expect(closed?.status).toBe('stale');
+		expect(closed?.coderSettlement?.state).toBe('preserved');
+		expect(closed?.advisoryInbox?.message).toMatch(/closed: reason/);
+	});
+
 	test('the give-up reports a recovery that landed before its charge', async () => {
 		const { fx } = await openSettlement(MAX_CLOSEOUT_REDRIVE_ATTEMPTS - 1);
 		await recover(fx);
@@ -124,6 +178,67 @@ describe('#4331 recovery that recorded no change in the declared files', () => {
 		} finally {
 			delegationInternals.resetCoderSettlementRetryReasons();
 			fx.dispose();
+		}
+	});
+});
+
+describe('#4331 shared root: the settlement WAL is already committed', () => {
+	async function replayAfterCommit(outcome: {
+		accepted: boolean;
+		settlementFailed: boolean;
+	}) {
+		const fx = createFixture({ worktree: false });
+		await dispatchCoder(fx, { wal: true });
+		fx.setGit('timeout');
+		await deliverCompletion(fx);
+		fx.setGit('healthy');
+		await settleCoderDispatch({
+			directory: fx.directory,
+			taskId: TASK_ID,
+			transitionId: TRANSITION_ID,
+			testEngineerExempt: false,
+			...outcome,
+		});
+		await createMaintenance(fx)();
+		return fx;
+	}
+
+	function cleanUp(fx: Fixture) {
+		delegationInternals.resetCoderSettlementRetryReasons();
+		fx.dispose();
+	}
+
+	test('no accepted change: the replay still settles', async () => {
+		const fx = await replayAfterCommit({
+			accepted: false,
+			settlementFailed: false,
+		});
+		try {
+			expect(readRecord(fx).coderSettlement?.state).toBe('settled');
+		} finally {
+			cleanUp(fx);
+		}
+	});
+
+	test('rework is named, also when the old record is removed later', async () => {
+		const fx = await replayAfterCommit({
+			accepted: true,
+			settlementFailed: true,
+		});
+		try {
+			expect(readRecord(fx).advisoryInbox?.message).toMatch(/needs rework/);
+
+			await createMaintenance(fx)(EXHAUSTING_PASSES);
+			await abandonUnclaimableCoderSettlements(fx.directory, {
+				now: Date.now() + 60 * 86_400_000,
+			});
+			const messages = (readRecord(fx).closeoutAdvisories ?? []).map(
+				(entry) => entry.message,
+			);
+			expect(messages).toEqual([expect.stringMatching(/needs rework/)]);
+			expect(messages.join()).not.toMatch(/swarm recover|reset-session/);
+		} finally {
+			cleanUp(fx);
 		}
 	});
 });

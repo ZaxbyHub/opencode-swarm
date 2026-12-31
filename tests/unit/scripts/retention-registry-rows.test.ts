@@ -312,8 +312,8 @@ describe('retention registry rows — coverage plumbing', () => {
 		// Includes durable review lane budget exhaustion, the Z43 closeout
 		// writers (retireOrphanedTerminalCloseout, noteTerminalCloseoutRedriveAttempt),
 		// and the #4128 liveness-expiry writers (expireStaleTerminalAdvisories,
-		// abandonUnclaimableCoderSettlements).
-		expect(mutationCount).toBe(32);
+		// abandonUnclaimableCoderSettlements), and closeRecoveredCoderSettlement (#4331).
+		expect(mutationCount).toBe(33);
 		expect(row.writerCitations).toEqual([
 			`src/background/pending-delegations.ts:${appendRecord} appendRecord — SQLite coordination event+state transaction with post-commit JSON projection`,
 			`src/background/pending-delegations.ts:${durableWriter} writeDurableFileSync — fsync+rename-with-retry for legacy checkpoint/manifest/rolled-tail compatibility`,

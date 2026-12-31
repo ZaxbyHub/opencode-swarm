@@ -64,6 +64,8 @@ describe('#4331 settlement reason after every attempt failed', () => {
 			...timeoutFacts(reason, notice),
 			noticeNamesLane: slashes(notice).includes(slashes(fx.workdir)),
 			noticeNamesBranch: notice.includes(BRANCH),
+			// `/swarm recover` is a human-only command.
+			noticeAsksTheUser: notice.includes('ask the user to run /swarm recover'),
 			noticeSaysNotMerged:
 				/\bnot\b[^.]{0,40}\bmerged\b|\bunmerged\b|\bwithout merging\b|\bnothing\b[^.]{0,20}\bmerged\b/i.test(
 					notice,
@@ -72,6 +74,7 @@ describe('#4331 settlement reason after every attempt failed', () => {
 			...NAMES_THE_TIMEOUT,
 			noticeNamesLane: true,
 			noticeNamesBranch: true,
+			noticeAsksTheUser: true,
 			noticeSaysNotMerged: true,
 		});
 	});

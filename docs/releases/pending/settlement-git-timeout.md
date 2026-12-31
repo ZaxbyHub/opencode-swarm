@@ -19,7 +19,7 @@ On a busy machine, `git status` can need more than 3 s. One such call stored a f
 
 ## Migration steps
 
-None. Settlements that an older version already stored as `preserved` do not change. Recover them with `/swarm recover <task>`.
+None. Settlements that an older version already stored as `preserved`, or left open after it used all 5 replays, do not change. Recover them with `/swarm recover <task>`.
 
 ## Breaking changes
 

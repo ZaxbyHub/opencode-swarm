@@ -54,7 +54,8 @@ describe('#4331 git times out on every attempt', () => {
 			expect(fs.existsSync(fx.workdir)).toBe(true);
 			expect(laneFile(fx)).toBe(CODER_BYTES);
 			const record = readRecord(fx);
-			expect(record.coderSettlement?.state).not.toBe('settled');
+			expect(record.coderSettlement?.state).toBe('preserved');
+			expect(record.status).toBe('stale');
 			if (worktree) {
 				expect(mainFile(fx)).toBeNull();
 				expect(isUnsettledWorktreeOwner(record)).toBe(true);

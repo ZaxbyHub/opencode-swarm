@@ -72,6 +72,7 @@ import {
 	claimTerminalCloseoutStep,
 	claimTerminalResult,
 	clearLegacyCoderSettlementTransferPending,
+	closeRecoveredCoderSettlement,
 	type DurableIngestionOutcome,
 	findDelegationForCompletion,
 	formatBackgroundCompletionAdvisory,
@@ -3141,33 +3142,16 @@ async function settleCoder(
 	if (recovery) {
 		// #4331: `/swarm recover` finished the work between two attempts. Another
 		// attempt would read a removed lane or ingest the same mutation again.
-		const closed = await observerInternals.updateCoderSettlement(
+		const closed = await closeRecoveredCoderSettlement(
 			directory,
 			record.correlationId,
-			{
-				operationId,
-				state: 'preserved',
-				observedFiles: null,
-				outcome: {
-					kind: record.worktree ? 'standard-worktree' : 'shared-root',
-					result: 'failed',
-					reason: recovery,
-				},
-			},
+			operationId,
+			recovery,
 		);
-		if (!closed) {
-			return { ok: false, record, outcome: 'settlement persistence failed' };
-		}
-		// INTENTIONAL-EVENTLESS: post-claim terminal→terminal flip (issue #2700
-		// disposition), same as the shared-root failure path below.
-		const flipped = await appendDelegationTransition(
-			directory,
-			record.correlationId,
-			{ status: 'stale', expectedCurrentStatuses: ['completed'] },
-		);
+		if (!closed) return retryPending('the recovery could not be recorded');
 		return {
 			ok: false,
-			record: flipped ?? closed,
+			record: closed,
 			outcome: `stale: ${recovery}`,
 		};
 	}
@@ -3279,6 +3263,14 @@ async function settleCoder(
 					},
 				},
 			);
+			// An overlapping attempt already settled this launch: keep its result.
+			if (preserved?.coderSettlement?.state === 'settled') {
+				return {
+					ok: true,
+					record: preserved,
+					outcome: 'completed and settled',
+				};
+			}
 			// INTENTIONAL-EVENTLESS: post-claim terminal→terminal flip (issue
 			// #2700 disposition) — the record's typed terminal event came from
 			// the claim that opened this coder settlement; the preserved→stale

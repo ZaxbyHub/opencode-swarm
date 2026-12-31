@@ -2833,7 +2833,13 @@ export function createSettlementGit(): SettlementGit {
 			timedOut ??= `${command} timed out: the time limit of the check was used up`;
 			return null;
 		}
-		const result = await runGitAsyncDetailed(directory, args, timeoutMs);
+		// A `git status` that is killed on timeout must not leave `index.lock`
+		// behind: the retry commits and merges in the same lane.
+		const result = await runGitAsyncDetailed(
+			directory,
+			['--no-optional-locks', ...args],
+			timeoutMs,
+		);
 		if (result.ok) return result.text;
 		failed = true;
 		if (result.reason === 'timeout') {

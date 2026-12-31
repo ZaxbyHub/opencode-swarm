@@ -202,6 +202,8 @@ export interface DispatchOptions {
 	reservation?: boolean;
 	/** Damage the attribution baseline the record keeps. */
 	baselineChangedFiles?: null;
+	/** Record the PR head (`@{upstream}`) in the baseline. */
+	trackPrHead?: boolean;
 	/** Uncommitted file present before the baseline is captured. */
 	dirtyBeforeBaseline?: boolean;
 }
@@ -240,7 +242,12 @@ export async function dispatchCoder(
 	if (options.dirtyBeforeBaseline) {
 		fs.writeFileSync(path.join(workdir, 'pre-existing.txt'), 'dirt\n');
 	}
-	const captured = captureWorkspaceSnapshot(workdir);
+	const captured = {
+		...captureWorkspaceSnapshot(workdir),
+		...(options.trackPrHead
+			? { prHeadSha: git(workdir, ['rev-parse', '@{upstream}']) }
+			: {}),
+	};
 	const baseline =
 		options.baselineChangedFiles === null
 			? { ...captured, changedFiles: null }
