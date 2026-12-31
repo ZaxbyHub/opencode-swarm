@@ -72,10 +72,14 @@ describe('handleCloseCommand — archive and clean stages', () => {
 
 		it('copies every receipt archive file and cleans none (#4328)', async () => {
 			await writePlan();
-			ledgerInternals.maxArchiveRecords = 1;
-			await archiveRounds(harness.testDir, 0, 3);
-			const receiptFiles = archiveFiles(harness.testDir);
-			resetReceiptFixture();
+			let receiptFiles: string[];
+			try {
+				ledgerInternals.maxArchiveRecords = 1;
+				await archiveRounds(harness.testDir, 0, 3);
+				receiptFiles = archiveFiles(harness.testDir);
+			} finally {
+				resetReceiptFixture();
+			}
 			expect(receiptFiles).toHaveLength(3);
 
 			const before = new Map(

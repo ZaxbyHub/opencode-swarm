@@ -89,7 +89,7 @@ export async function executeRepairKnowledgeReceiptLedger(
 				result.status === 'validated_projection'
 					? 'knowledge receipt projection validated'
 					: result.status === 'recovered_oversized'
-						? `knowledge receipt journal was too large and is recovered: ${result.archived_receipts ?? 0} receipt(s) moved to the archive files, none lost. Retry the blocked action.`
+						? `knowledge receipt journal was large and is now smaller: ${result.archived_receipts ?? 0} receipt(s) moved to the archive files, none lost. If an action was blocked, retry it.`
 						: result.status === 'pending_re_evaluation'
 							? `knowledge receipt ledger still pending re-evaluation; as architect, run knowledge_recall with a comprehensive query and repair_re_evaluation ${reEvaluationArgs}`
 							: `knowledge receipt ledger repaired and blocked pending re-evaluation; as architect, run knowledge_recall with a comprehensive query and repair_re_evaluation ${reEvaluationArgs}`,

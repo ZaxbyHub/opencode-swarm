@@ -122,7 +122,7 @@ export function planRetention(input: {
 	emptyTraces: ReadonlyMap<string, EmptyTrace>;
 	lifecycles: ReadonlyMap<string, PhaseLifecycle>;
 	nowMs: number;
-	/** An explicit repair of an oversized journal also moves today's rows. */
+	/** A repair of a journal above the high mark also moves today's rows. */
 	includeRecent?: boolean;
 }): RetentionPlan {
 	const { nowMs } = input;
@@ -140,7 +140,8 @@ export function planRetention(input: {
 			);
 		}
 		// Another session closed this phase after the row was written. Rows that
-		// carry a child session are released here.
+		// carry a child session are released here, but not critical ones: those
+		// are gate rows until their own session closes the phase.
 		const closedMs = Math.max(
 			phaseId === undefined ? 0 : (closes.byId.get(phaseId) ?? 0),
 			row.phase === undefined ? 0 : (closes.byLabel.get(row.phase) ?? 0),

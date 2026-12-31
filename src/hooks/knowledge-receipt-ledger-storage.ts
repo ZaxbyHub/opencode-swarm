@@ -641,7 +641,7 @@ export async function atomicWriteFsynced(
 	await existingFileIdentity(targetPath);
 	const tempPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`;
 	const handle = await open(tempPath, 'wx');
-	let tempIdentity: FileIdentity;
+	let tempIdentity: FileIdentity | undefined;
 	try {
 		await writeAll(handle, content);
 		await handle.sync();
@@ -650,6 +650,10 @@ export async function atomicWriteFsynced(
 		tempIdentity = { dev: info.dev, ino: info.ino };
 	} finally {
 		await handle.close();
+		// A full disk must not also keep the partial file.
+		if (!tempIdentity) {
+			await rm(tempPath, { force: true }).catch(() => undefined);
+		}
 	}
 	try {
 		const onDiskTemp = await existingFileIdentity(tempPath);

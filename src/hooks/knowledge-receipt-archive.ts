@@ -309,7 +309,9 @@ async function loadView<Row, Derived>(
 	}
 	const view = emptyView(filePath, codec);
 	view.statKey = statKey;
-	view.bytes = raw.byteLength;
+	// An append adds a missing final newline, so count it now.
+	view.bytes =
+		raw.byteLength + (raw.byteLength > 0 && raw.at(-1) !== 0x0a ? 1 : 0);
 	for (let index = 0; index < lines.length; index++) {
 		if (index > 0 && index % PARSE_YIELD_ROWS === 0) {
 			await new Promise<void>((resolve) => setImmediate(resolve));
@@ -346,33 +348,48 @@ export async function readArchiveRows<Row>(
 	);
 }
 
-/** Newest archived version of every row of one trace. */
-export async function readArchivedTrace<Row, Derived>(
+/** Newest archived version of every row of the traces. Reads each file once. */
+export async function readArchivedTraces<Row, Derived>(
 	views: ReadonlyArray<ArchiveView<Derived>>,
-	traceId: string,
+	traceIds: readonly string[],
 	codec: ArchiveCodec<Row, Derived>,
 	limits: ArchiveLimits,
 ): Promise<Map<string, Row>> {
 	const found = new Map<string, Row>();
+	const keepNewest = (row: Row): void => {
+		const key = codec.key(row);
+		const known = found.get(key);
+		if (!known || codec.revision(row) > codec.revision(known)) {
+			found.set(key, row);
+		}
+	};
 	for (const view of views) {
-		if (!view.traceIds.has(traceId)) continue;
+		const wanted = traceIds.filter((traceId) => view.traceIds.has(traceId));
+		if (wanted.length === 0) continue;
 		const raw = await readArchiveFile(view.filePath, limits.maxBytes);
-		// Rows are written by JSON.stringify, so this text is exact. Only
-		// matching lines are parsed.
-		const needle = Buffer.from(`"trace_id":${JSON.stringify(traceId)}`);
-		for (let at = raw.indexOf(needle); at >= 0; ) {
-			const start = raw.lastIndexOf(0x0a, at) + 1;
-			const newline = raw.indexOf(0x0a, at);
-			const end = newline < 0 ? raw.byteLength : newline;
-			const row = parseLine(raw.toString('utf8', start, end), codec);
-			if (codec.traceId(row) === traceId) {
-				const key = codec.key(row);
-				const known = found.get(key);
-				if (!known || codec.revision(row) > codec.revision(known)) {
-					found.set(key, row);
+		for (const traceId of wanted) {
+			// Rows are written by JSON.stringify, so this text is exact. Only
+			// matching lines are parsed.
+			const needle = Buffer.from(`"trace_id":${JSON.stringify(traceId)}`);
+			let matched = false;
+			for (let at = raw.indexOf(needle); at >= 0; ) {
+				const start = raw.lastIndexOf(0x0a, at) + 1;
+				const newline = raw.indexOf(0x0a, at);
+				const end = newline < 0 ? raw.byteLength : newline;
+				const [line = ''] = decodeLines(raw.subarray(start, end));
+				const row = parseLine(line, codec);
+				if (codec.traceId(row) === traceId) {
+					matched = true;
+					keepNewest(row);
 				}
+				at = raw.indexOf(needle, end);
 			}
-			at = raw.indexOf(needle, end);
+			if (matched) continue;
+			// Another tool wrote the same rows with other JSON spacing.
+			for (const line of decodeLines(raw)) {
+				const row = parseLine(line, codec);
+				if (codec.traceId(row) === traceId) keepNewest(row);
+			}
 		}
 	}
 	return found;
@@ -388,6 +405,11 @@ export async function loadArchives<Row, Derived>(
 	const views: Array<ArchiveView<Derived>> = [];
 	for (const filePath of listArchiveFiles(paths)) {
 		views.push(await loadView(filePath, codec, limits));
+	}
+	// Empty files at the end hold nothing; the next write replaces them.
+	while (views.length > 1 && views.at(-1)?.count === 0) views.pop();
+	if (views.slice(0, -1).some((view) => view.count === 0)) {
+		throw corrupt('receipt archive has an empty file before a later file');
 	}
 	if (live.recordCount === 0 && views.some((view) => view.count > 0)) {
 		throw corrupt('receipt archive exists without journal authority');

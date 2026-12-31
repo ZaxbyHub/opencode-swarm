@@ -19,7 +19,7 @@ import {
 	type LoadedArchives,
 	loadArchives,
 	planArchiveAppend,
-	readArchivedTrace,
+	readArchivedTraces,
 	readArchiveRows,
 	removeIdentity,
 	stableReceiptJson,
@@ -574,23 +574,27 @@ function findArchivedLifecycleForPhase(
 	state: LedgerState,
 	scope: Parameters<typeof findClosedLifecycleForPhase>[1],
 ): PhaseLifecycle | undefined {
-	const archived = archivedLifecycles(state);
-	if (archived.length === 0) return undefined;
-	return findClosedLifecycleForPhase(
-		{
-			phaseLifecycle: new Map(
-				archived.map((lifecycle) => [
-					phaseLifecycleKey(
-						lifecycle.phase,
-						lifecycle.session_id,
-						lifecycle.task_id,
-					),
-					lifecycle,
+	// One label can be archived several times under different phase ids, so look
+	// at each record, newest first.
+	for (const lifecycle of archivedLifecycles(state).reverse()) {
+		const found = findClosedLifecycleForPhase(
+			{
+				phaseLifecycle: new Map([
+					[
+						phaseLifecycleKey(
+							lifecycle.phase,
+							lifecycle.session_id,
+							lifecycle.task_id,
+						),
+						lifecycle,
+					],
 				]),
-			),
-		},
-		scope,
-	);
+			},
+			scope,
+		);
+		if (found) return found;
+	}
+	return undefined;
 }
 
 /**
@@ -2363,7 +2367,11 @@ function queueRecordObservations(state: LedgerState, row: JournalRecord): void {
 		transition: row.kind,
 		schemaVersion: RECEIPT_SCHEMA_VERSION,
 	} as const;
-	if (row.kind === 'membership_committed' || row.kind === 'legacy_imported') {
+	if (
+		row.kind === 'membership_committed' ||
+		row.kind === 'membership_restored' ||
+		row.kind === 'legacy_imported'
+	) {
 		for (const value of Array.isArray(row.payload.memberships)
 			? row.payload.memberships
 			: []) {
@@ -2377,8 +2385,13 @@ function queueRecordObservations(state: LedgerState, row: JournalRecord): void {
 				sessionId: membership.session_id,
 				taskId: membership.task_id,
 				phase: membership.phase,
-				receiptOutcome: membership.terminal?.outcome,
-				receiptSource: membership.terminal?.source,
+				// A restored row can carry an outcome that was reported before.
+				...(row.kind === 'membership_restored'
+					? {}
+					: {
+							receiptOutcome: membership.terminal?.outcome,
+							receiptSource: membership.terminal?.source,
+						}),
 			});
 		}
 		return;
@@ -3413,9 +3426,9 @@ async function openTrace(
 	const archivedMemberships = new Map<string, ReceiptMembership>();
 	const archivedEmpties: EmptyTrace[] = [];
 	for (const summary of (
-		await readArchivedTrace(
+		await readArchivedTraces(
 			archives.views,
-			traceId,
+			[traceId],
 			archiveCodec,
 			ARCHIVE_READ_LIMITS,
 		)
@@ -4652,21 +4665,19 @@ async function archivedMembershipsToAnswer(
 				...(view.derived.unansweredTraces.get(sessionId ?? '') ?? []),
 			]),
 	);
+	const rows = await readArchivedTraces(
+		views,
+		[...wanted],
+		archiveCodec,
+		ARCHIVE_READ_LIMITS,
+	);
 	const found: ReceiptMembership[] = [];
-	for (const traceId of wanted) {
-		const rows = await readArchivedTrace(
-			views,
-			traceId,
-			archiveCodec,
-			ARCHIVE_READ_LIMITS,
-		);
-		for (const row of rows.values()) {
-			if (
-				isMembershipSummary(row) &&
-				!state.memberships.has(keyOf(row.trace_id, row.entry_id))
-			) {
-				found.push(withLaterPhaseClose(state, row));
-			}
+	for (const row of rows.values()) {
+		if (
+			isMembershipSummary(row) &&
+			!state.memberships.has(keyOf(row.trace_id, row.entry_id))
+		) {
+			found.push(withLaterPhaseClose(state, row));
 		}
 	}
 	return found;

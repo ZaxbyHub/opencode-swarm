@@ -603,15 +603,15 @@ The journal must stay readable, so rows leave it by these rules. Grace is
 
 | Row | Leaves the journal |
 |---|---|
-| Critical, phase still open (or an open architect directive) | Never. It can still block a gate. |
+| Critical, phase not closed by the row's own session (or an open architect directive) | Never. It can still block a gate. |
 | Phase closed for the row | After grace |
-| Phase closed by another session after the row was written (for example, a lane row of a child session) | After grace |
+| Not critical, phase closed by another session after the row was written (for example, a lane row of a child session) | After grace |
 | No phase | After grace, at least 7 days |
 | Not critical, phase never closed | After grace, at least 30 days |
 
 Size pressure starts when the journal is larger than 3 MiB. The oldest rows
 that cannot block a gate then move until the journal is under 1.5 MiB. Rows
-younger than 24 hours stay, except in a repair of an oversized journal. The
+younger than 24 hours stay, except when the architect runs the repair. The
 2,000-record threshold only starts a checkpoint rewrite; it is not a retention
 limit.
 
@@ -630,7 +630,7 @@ history grows. A test with 195,000 archived rows needed about 16 seconds and
 Never delete or edit an archive file. If one is missing or damaged, every receipt
 write fails and repair cannot rebuild it. Restore the file from a backup.
 
-Do not downgrade the plugin after this version has compacted a project. Older
+Do not downgrade the plugin after this version has written to a project. Older
 versions can report the receipt store as corrupt. Do not keep an older version
 open on the same project.
 
@@ -640,10 +640,11 @@ Receipt reads never repair authority as a side effect. An unterminated final
 line, interior corruption, hash mismatch, unsupported schema, permission error,
 or unavailable store fails receipt gates closed with a typed recovery action.
 The architect may then call `repair_knowledge_receipt_ledger` for the exact
-phase and session with a substantive reason. Readable authority only rebuilds
-the derived snapshot. A valid journal over the 32 MiB read limit is recovered in
-place: its history moves to the archive files, and the tool replaces the journal
-only after it verified that no receipt changed. Corrupt authority is captured byte-for-byte in a bounded
+phase and session with a substantive reason. Repair of readable authority
+rebuilds the derived snapshot. If the journal is larger than 3 MiB, also above
+the 32 MiB read limit, repair moves its history to the archive files too and
+reports `recovered_oversized`. The tool replaces the journal only after it
+verified that no receipt changed. Corrupt authority is captured byte-for-byte in a bounded
 append-only quarantine, and only its validated hash-chain prefix is installed.
 The repaired phase/session remains explicitly uncertain and blocked until the
 architect performs a comprehensive `knowledge_recall` for the affected scope

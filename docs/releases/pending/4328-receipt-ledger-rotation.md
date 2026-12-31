@@ -5,10 +5,15 @@
 - The receipt archive can now grow into further files
   (`.swarm/knowledge-receipts-v2-archive.2.jsonl`, `.3.jsonl`, and so on). A full
   archive no longer keeps settled rows in the journal.
-- Rows without a phase, and lane rows that carry a child session, now leave the
-  journal too. Rows that can still block a phase or application gate stay.
+- Rows without a phase, and non-critical lane rows that carry a child session,
+  now leave the journal too. Rows that can still block a phase or application
+  gate stay. Critical rows stay until their own session closes the phase.
+- Non-critical rows of a phase that is still open leave the journal after 30
+  days, or after 24 hours when the journal is larger than 3 MiB. A reviewer
+  prompt lists only rows in the journal, so it can show fewer old directives.
 - `repair_knowledge_receipt_ledger` now recovers a valid journal that is over
-  its 32 MiB read limit. It reports `recovered_oversized` and the number of
+  its 32 MiB read limit. For any readable journal above 3 MiB it moves history
+  to the archive files, and reports `recovered_oversized` and the number of
   receipts it moved.
 - The ledger refuses new receipts above 28 MiB. Answers and phase closes still
   have room, so a journal can no longer grow past its own read limit.
@@ -28,7 +33,7 @@ the documented repair failed at the same read (issue #4328).
 - No action is needed. The first compaction moves old rows.
 - No receipt is dropped or summarized. Disk use grows with the number of
   receipts.
-- Do not downgrade the plugin after this version has compacted a project, and do
+- Do not downgrade the plugin after this version has written to a project, and do
   not keep an older version open on the same project. Older versions can report
   the receipt store as corrupt.
 - Never delete an archive file, including the numbered ones. Restore a missing or

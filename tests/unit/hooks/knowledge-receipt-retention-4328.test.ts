@@ -78,9 +78,43 @@ describe('rows that can block a gate (#4328)', () => {
 		]);
 	});
 
+	test('stay live also when they are answered or released', async () => {
+		const directory = receiptProject('receipt-4328-gate-answered-');
+		const entries = [{ entry_id: 'entry', critical: true }];
+		for (const outcome of ['applied', 'violated', 'contradicted'] as const) {
+			await show(directory, { trace_id: outcome, phase: PHASE, entries });
+			unwrap(
+				await validateAndCommitTerminalBatch(directory, {
+					trace_id: outcome,
+					session_id: 'architect',
+					items: [{ entry_id: 'entry', outcome }],
+				}),
+			);
+		}
+		await show(directory, { trace_id: 'released', phase: PHASE, entries });
+		unwrap(
+			await commitGateReleaseBatch(directory, {
+				trace_id: 'released',
+				session_id: 'architect',
+				items: [{ entry_id: 'entry' }],
+			}),
+		);
+		advanceDays(400);
+		compactAlways();
+		pressure();
+		await compact(directory);
+		expect(await liveTraces(directory)).toEqual([
+			'applied',
+			'contradicted',
+			'released',
+			'violated',
+		]);
+	});
+
 	test('the application gate keeps its newest scope', async () => {
 		const directory = receiptProject('receipt-4328-scope-');
 		const exposure_kind = 'architect_directive' as const;
+		await show(directory, { trace_id: 'first', phase: PHASE, exposure_kind });
 		await show(directory, {
 			trace_id: 'older-critical',
 			phase: PHASE,
@@ -325,6 +359,10 @@ describe('late answers to archived rows (#4328)', () => {
 		advanceDays(8);
 		compactAlways();
 		await compact(directory);
+		const [checkpoint] = fs
+			.readFileSync(receiptFile(directory, JOURNAL), 'utf8')
+			.split('\n');
+		expect(JSON.parse(checkpoint as string).payload.empty_traces).toEqual([]);
 		expect(unwrap(await commitEmptyRetrieval(directory, sentinel))).toEqual(
 			first,
 		);
