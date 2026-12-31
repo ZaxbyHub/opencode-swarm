@@ -51,6 +51,7 @@ import {
 	discardReviewerScopeGenerationClaim,
 	isReviewerScopeGenerationCurrent,
 	peekReviewerScopeGenerationClaim,
+	releaseApprovedReviewerScopeGenerationClaim,
 } from '../state.js';
 import { telemetry } from '../telemetry.js';
 import * as logger from '../utils/logger.js';
@@ -500,6 +501,9 @@ function discardConsumedReviewerClaim(input: {
 		parentSessionID: input.sessionID,
 		taskId: input.scope.taskId,
 		reviewerCallID: input.reviewerCallID,
+		coderCallID: input.scope.coderCallID,
+		generation: input.scope.generation,
+		sessionIncarnation: input.scope.sessionIncarnation,
 	});
 }
 
@@ -696,11 +700,33 @@ export async function collectReviewerReceiptFromTranscript(
 			}
 			throw error;
 		}
-		discardConsumedReviewerClaim({
-			sessionID,
-			reviewerCallID: input.reviewerCallID,
-			scope,
-		});
+		if (
+			parsed.verdict === 'approved' &&
+			input.reviewerCallID &&
+			hasExactScopeIdentity(scope)
+		) {
+			const released = releaseApprovedReviewerScopeGenerationClaim({
+				parentSessionID: sessionID,
+				taskId: scope.taskId,
+				coderCallID: scope.coderCallID,
+				generation: scope.generation,
+				sessionIncarnation: scope.sessionIncarnation,
+				reviewerCallID: input.reviewerCallID,
+			});
+			if (!released) {
+				discardConsumedReviewerClaim({
+					sessionID,
+					reviewerCallID: input.reviewerCallID,
+					scope,
+				});
+			}
+		} else {
+			discardConsumedReviewerClaim({
+				sessionID,
+				reviewerCallID: input.reviewerCallID,
+				scope,
+			});
+		}
 		const candidates =
 			parsed.structuredFindings?.filter((finding) =>
 				isValidationCandidate(finding, minConfidence),
