@@ -7,7 +7,7 @@
 - A notice counts as delivered after its second offer. An insertion that was
   rolled back does not count as an offer.
 - If a pending coder-transfer warning was already delivered, the final "requires
-  manual recovery" notice now replaces it. Before, the final notice was lost.
+  manual recovery" notice now replaces it. Before, the final notice could be lost.
 
 ## Why
 

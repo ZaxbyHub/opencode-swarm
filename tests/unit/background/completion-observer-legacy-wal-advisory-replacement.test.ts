@@ -194,14 +194,18 @@ describe('issue #2402 legacy coder advisory replacement', () => {
 		await observer.ackObservedAdvisories('parent', [interim]);
 		expect((await read())?.advisoryInbox?.state).toBe('delivered');
 
-		observerInternals.transferCoderSettlementToBackground = async () => {
-			throw new Error('CODER_SETTLEMENT_WAL_REPLACED');
-		};
+		// The real transfer refuses this file for good.
+		fs.writeFileSync(
+			path.join(directory, '.swarm', 'coder-settlements', '1.1.json'),
+			'{ malformed legacy WAL',
+		);
 		await maintainBackgroundDelegations(directory, {
 			lockTimeoutMs: 1_000,
 			onLegacyCoderSettlementReconciled: observer.reconcilePending,
 			onLegacyCoderSettlementAdvisoryReplaced:
 				observer.notifyLegacyCoderSettlementAdvisoryReplaced,
+			// The closeout replay can repair this too, but its retries are bounded.
+			onTerminalCloseoutPending: async () => false,
 		});
 		const record = await read();
 		expect(record?.advisoryInbox?.state).toBe('pending');
