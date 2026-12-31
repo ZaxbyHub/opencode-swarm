@@ -2,7 +2,10 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import { collectLaneDelegateAcks } from '../../../src/hooks/delegate-ack-collector.js';
-import { knowledgeApplicationTransformScan } from '../../../src/hooks/knowledge-application-gate.js';
+import {
+	_internals as gateInternals,
+	knowledgeApplicationTransformScan,
+} from '../../../src/hooks/knowledge-application-gate.js';
 import {
 	_internals,
 	commitEmptyRetrieval,
@@ -70,6 +73,8 @@ describe('a sentinel id that is filed again (#4328)', () => {
 		);
 		expect(archived).toContain(first.event_id);
 		expect(archived).toContain(second.event_id);
+		// Not only the newest archived sentinel answers a repeat.
+		expect(await file(PHASE)).toEqual(first);
 	});
 });
 
@@ -109,6 +114,86 @@ describe('size pressure (#4328)', () => {
 		_internals.exposureJournalBytes = size;
 		await show(directory, { trace_id: 'new', phase: PHASE });
 		expect((await live(directory)).map((row) => row.trace_id)).toEqual(['new']);
+	});
+});
+
+describe('rows released by time (#4328)', () => {
+	test('start a rewrite by size, before their number does', async () => {
+		const directory = receiptProject('receipt-4328-aged-');
+		for (const trace_id of ['a', 'b', 'c']) {
+			await show(directory, { trace_id, agent: 'x'.repeat(1_000) });
+		}
+		_internals.maxJournalRecords = 0;
+		await compact(directory);
+		_internals.maxJournalRecords = 2_000;
+		_internals.journalHighBytes = 1_000;
+		_internals.pressureRerunBytes = 3_000;
+		advanceDays(8);
+		await compact(directory);
+		expect(await live(directory)).toEqual([]);
+	});
+});
+
+describe('a row that comes back after its phase was closed (#4328)', () => {
+	test('is closed too and does not change the application gate', async () => {
+		const directory = receiptProject('receipt-4328-closed-');
+		const exposure_kind = 'architect_directive' as const;
+		await show(directory, {
+			trace_id: 'critical',
+			exposure_kind,
+			phase: PHASE,
+			entries: [{ entry_id: ENTRY, critical: true }],
+		});
+		advanceDays(HOUR);
+		await show(directory, {
+			trace_id: 'answered-late',
+			exposure_kind,
+			phase: 'Phase 2: Ship',
+		});
+		advanceDays(HOUR);
+		await show(directory, {
+			trace_id: 'newest',
+			exposure_kind,
+			phase: 'Phase 3: Run',
+		});
+		advanceDays(2);
+		_internals.journalHighBytes = 0;
+		_internals.journalLowBytes = 0;
+		_internals.pressureRerunBytes = 0;
+		await compact(directory);
+		expect((await live(directory)).map((row) => row.trace_id)).toEqual([
+			'critical',
+			'newest',
+		]);
+		for (const phase of ['Phase 2: Ship', 'Phase 3: Run']) {
+			unwrap(await commitPhaseClosed(directory, phase, 'architect'));
+		}
+		const scope = async () =>
+			gateInternals
+				.selectCurrentArchitectDirectiveMemberships(await live(directory))
+				.map((row) => row.trace_id);
+		expect(await scope()).toEqual(['critical']);
+		unwrap(
+			await validateAndCommitTerminalBatch(directory, {
+				trace_id: 'answered-late',
+				session_id: 'architect',
+				items: [{ entry_id: 'entry', outcome: 'applied' }],
+			}),
+		);
+		const restored = (await live(directory)).find(
+			(row) => row.trace_id === 'answered-late',
+		);
+		expect(restored?.phase_closed_at).toBeDefined();
+		expect(await scope()).toEqual(['critical']);
+		expect(
+			unwrap(
+				await queryLiveMemberships(directory, {
+					session_id: 'architect',
+					include_phase_closed: false,
+					archived: { trace_ids: ['answered-late'] },
+				}),
+			).memberships.map((row) => row.trace_id),
+		).toEqual(['critical']);
 	});
 });
 

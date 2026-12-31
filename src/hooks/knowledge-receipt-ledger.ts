@@ -593,6 +593,32 @@ function findArchivedLifecycleForPhase(
 	);
 }
 
+/**
+ * An archived row as it would be now if it had stayed live: a phase that was
+ * closed after the row left the journal is closed for the row too.
+ */
+function withLaterPhaseClose(
+	state: LedgerState,
+	row: ReceiptMembership,
+): ReceiptMembership {
+	if (row.phase_closed_at) return row;
+	for (const lifecycle of [
+		...state.phaseLifecycle.values(),
+		...archivedLifecycles(state),
+	]) {
+		if (
+			lifecycle.closed_at &&
+			lifecycle.session_id === row.session_id &&
+			lifecycle.task_id === row.task_id &&
+			Date.parse(lifecycle.closed_at) >= Date.parse(row.committed_at) &&
+			membershipMatchesPhaseIdentity(row, lifecycle.phase, lifecycle.phase_id)
+		) {
+			return { ...row, phase_closed_at: lifecycle.closed_at };
+		}
+	}
+	return row;
+}
+
 function nowIso(): string {
 	return new Date(_internals.nowMs()).toISOString();
 }
@@ -3368,7 +3394,11 @@ interface OpenTrace {
 	/** True when a displayed row of the trace exists, live or archived. */
 	exists: boolean;
 	membership(entryId: string): ReceiptMembership | undefined;
-	empty(sessionId: string): EmptyTrace | undefined;
+	/** The live sentinel, else the newest archived one that matches. */
+	empty(
+		sessionId: string,
+		matchesArchived?: (trace: EmptyTrace) => boolean,
+	): EmptyTrace | undefined;
 	/** Bring archived rows back to the journal before they are changed. */
 	restore(entryIds: readonly string[]): Promise<void>;
 }
@@ -3381,7 +3411,7 @@ async function openTrace(
 ): Promise<OpenTrace> {
 	const archives = await ensureArchives(paths, state);
 	const archivedMemberships = new Map<string, ReceiptMembership>();
-	const archivedEmpties = new Map<string, EmptyTrace>();
+	const archivedEmpties: EmptyTrace[] = [];
 	for (const summary of (
 		await readArchivedTrace(
 			archives.views,
@@ -3391,10 +3421,13 @@ async function openTrace(
 		)
 	).values()) {
 		if (isMembershipSummary(summary)) {
-			archivedMemberships.set(summary.entry_id, summary);
+			archivedMemberships.set(
+				summary.entry_id,
+				withLaterPhaseClose(state, summary),
+			);
 		} else if (summary.summary_kind === 'empty_trace') {
 			const { summary_kind: _kind, ...trace } = summary;
-			archivedEmpties.set(trace.session_id, trace);
+			archivedEmpties.push(trace);
 		}
 	}
 	return {
@@ -3402,9 +3435,13 @@ async function openTrace(
 		membership: (entryId) =>
 			state.memberships.get(keyOf(traceId, entryId)) ??
 			archivedMemberships.get(entryId),
-		empty: (sessionId) =>
+		empty: (sessionId, matchesArchived = () => true) =>
 			state.emptyTraces.get(emptyKeyOf(traceId, sessionId)) ??
-			archivedEmpties.get(sessionId),
+			archivedEmpties
+				.filter(
+					(trace) => trace.session_id === sessionId && matchesArchived(trace),
+				)
+				.at(-1),
 		restore: async (entryIds) => {
 			const memberships = [...new Set(entryIds)].flatMap((entryId) => {
 				const archived = archivedMemberships.get(entryId);
@@ -3594,15 +3631,12 @@ export async function commitEmptyRetrieval(
 			trace.phase === input.phase &&
 			trace.task_id === input.task_id &&
 			trace.grace_days === graceDays;
-		const live = state.emptyTraces.get(
-			emptyKeyOf(input.trace_id, input.session_id),
-		);
-		const known =
-			live ??
-			(await openTrace(paths, state, input.trace_id)).empty(input.session_id);
 		// An archived sentinel answers a repeat of itself. It does not stop a new
 		// filing for other work under the same id.
-		const existing = live ?? (known && isSameFiling(known) ? known : undefined);
+		const existing = (await openTrace(paths, state, input.trace_id)).empty(
+			input.session_id,
+			isSameFiling,
+		);
 		if (existing) {
 			if (!isSameFiling(existing)) {
 				// #2965: the immutability conflict is a permanent semantic
@@ -4631,7 +4665,7 @@ async function archivedMembershipsToAnswer(
 				isMembershipSummary(row) &&
 				!state.memberships.has(keyOf(row.trace_id, row.entry_id))
 			) {
-				found.push(row);
+				found.push(withLaterPhaseClose(state, row));
 			}
 		}
 	}
@@ -5129,7 +5163,10 @@ async function compactIfNeeded(
 		aboveHighMark &&
 		(state.journalBytes - state.checkpointBytes >=
 			_internals.pressureRerunBytes ||
-			hasBytes(retention.pressure, _internals.pressureRerunBytes));
+			hasBytes(
+				[...retention.aged, ...retention.pressure],
+				_internals.pressureRerunBytes,
+			));
 	if (
 		retention.settled.length === 0 &&
 		retention.aged.length < AGED_BATCH_ROWS &&
