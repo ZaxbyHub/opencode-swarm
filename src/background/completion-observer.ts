@@ -3033,18 +3033,26 @@ async function classifyHeadMovement(
 
 /**
  * Why this attempt must be retried and not be final, or null when its failed
- * attribution is final (#4331). A git timeout proves nothing about the work.
- * Another git failure is final on the first attempt, but on a resumed
- * settlement it stays open: an earlier attempt already ended without a
- * verdict, and only the end of the retry budget releases the slot.
+ * attribution is final (#4331). A failed git call proves nothing about the
+ * work, so only the end of the retry budget releases the slot.
  */
 function settlementRetryReason(
 	git: SettlementGit,
-	resumed: boolean,
 	reason: string,
 ): string | null {
 	if (git.timedOut) return git.timedOut;
-	return resumed && git.failed ? `git failed: ${reason}` : null;
+	return git.failed ? `git failed: ${reason}` : null;
+}
+
+/** False when the recorded launch data can never attribute the coder files. */
+function launchCanAttribute(
+	context: NonNullable<BackgroundDelegationRecord['taskChangeContext']>,
+): boolean {
+	const { baseline, declaredFiles } = context;
+	if (!declaredFiles?.length || baseline.changedFiles == null) return false;
+	return baseline.gitHead
+		? baseline.changedFiles.every(isSwarmRuntimePath)
+		: baseline.changedFiles.length === 0 && baseline.dirtyHash !== null;
 }
 
 async function settleCoder(
@@ -3274,9 +3282,9 @@ async function settleCoder(
 			proven = repositoryDelta !== null;
 		}
 		const retryReason =
-			staleReason === null || proven
+			staleReason === null || proven || !launchCanAttribute(context)
 				? null
-				: settlementRetryReason(git, resumed, staleReason);
+				: settlementRetryReason(git, staleReason);
 		if (retryReason) return retryPending(retryReason);
 		if (staleReason || observedFiles === null) {
 			const preserved = await observerInternals.updateCoderSettlement(
@@ -3374,9 +3382,7 @@ async function settleCoder(
 	if (observedFiles === null) {
 		const reason =
 			'worktree files could not be attributed to the clean baseline';
-		const retryReason = resume
-			? null
-			: settlementRetryReason(git, resumed, reason);
+		const retryReason = resume ? null : settlementRetryReason(git, reason);
 		if (retryReason) return retryPending(retryReason);
 		const preserved = await observerInternals.updateCoderSettlement(
 			directory,
