@@ -33,12 +33,56 @@ export interface Scene {
 }
 
 const roots: string[] = [];
-/** Windows PIDs of the native jobs, to prove that the cleanup stopped them. */
-const nativeWinPids: number[] = [];
+/** A scene whose native job carries a token in its command line. */
+export interface NativeScene extends Scene {
+	token: string;
+}
+
+/** The native jobs, to prove that the cleanup stopped them. */
+const nativeJobs: { pid: number; token: string }[] = [];
+
+/** The command line of one native PID; null: no process; undefined: unknown. */
+function commandLineOf(pid: number): string | null | undefined {
+	if (process.platform !== 'win32') {
+		try {
+			return fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8') || undefined;
+		} catch {
+			return undefined;
+		}
+	}
+	const query = `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' -ErrorAction Stop; if ($p) { 'cmd=' + $p.CommandLine } else { 'gone' }`;
+	const result = Bun.spawnSync({
+		cmd: ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', query],
+		cwd: process.cwd(),
+		stdin: 'ignore',
+		stdout: 'pipe',
+		stderr: 'ignore',
+		// Above the longest wait here: Bun counts from the previous spawnSync.
+		timeout: 90_000,
+	});
+	if (result.exitCode !== 0) return undefined;
+	const answer = result.stdout.toString().trim();
+	if (answer === 'gone') return null;
+	return answer.startsWith('cmd=') && answer.length > 4 ? answer : undefined;
+}
+
+/**
+ * True when the process with this number is still the job. Windows reuses PID
+ * numbers within seconds, so the token decides. No answer while the number is
+ * alive counts as a survivor. Nothing is signalled by this number.
+ */
+export function nativeJobSurvives(pid: number, token: string): boolean {
+	if (!isAlive(pid)) return false;
+	const commandLine = commandLineOf(pid);
+	if (commandLine === null) return false;
+	if (commandLine === undefined) return isAlive(pid);
+	return commandLine.includes(token);
+}
 
 const shellPath = (p: string) => JSON.stringify(p.replaceAll('\\', '/'));
 
-export function newScene(): Scene {
+export function newScene(): NativeScene {
+	const token = `repro-own-group-${crypto.randomUUID()}`;
 	const repo = canonicalMkdtemp('repro-owngroup-repo-');
 	roots.push(repo);
 	const scratch = canonicalMkdtemp('repro-owngroup-scratch-');
@@ -81,7 +125,7 @@ export function newScene(): Scene {
 			'\tset -m',
 			'\tsleep 80 &',
 			`\t${record}`,
-			`\t${shellPath(process.execPath)} -e 'setTimeout(()=>{},80000)' &`,
+			`\t${shellPath(process.execPath)} -e 'setTimeout(()=>{},80000)/*${token}*/' &`,
 			`\t${record}`,
 			'\tset +m',
 			`\t: > ${shellPath(readyFile)}`,
@@ -97,6 +141,7 @@ export function newScene(): Scene {
 	git(repo, 'add', '-A');
 	git(repo, 'commit', '-q', '-m', 'base');
 	return {
+		token,
 		repo,
 		base: git(repo, 'rev-parse', 'HEAD'),
 		pidFile,
@@ -125,7 +170,7 @@ function shell(cwd: string, script: string, ...args: number[]) {
 }
 
 /** Start the run and a bystander, prove all are alive, then send TERM. */
-export async function signalRun(scene: Scene, forceFallback: '0' | '1') {
+export async function signalRun(scene: NativeScene, forceFallback: '0' | '1') {
 	const env = {
 		TMPDIR: scene.tmpRoot,
 		REPRO_CHECK_FORCE_FALLBACK: forceFallback,
@@ -183,7 +228,7 @@ export async function signalRun(scene: Scene, forceFallback: '0' | '1') {
 	expect(/^dead=(.*)$/m.exec(probe)?.[1], 'all six must be alive').toBe('');
 	const winPid = Number(/^winpid=(\d+)$/m.exec(probe)?.[1]);
 	expect(winPid).toBeGreaterThan(0);
-	nativeWinPids.push(winPid);
+	nativeJobs.push({ pid: winPid, token: scene.token });
 	expect(scene.proc.exitCode).toBeNull();
 	expect(scene.proc.signalCode).toBeNull();
 
@@ -232,6 +277,9 @@ export function cleanupScenes() {
 	return {
 		fixtures,
 		descendants: leftoverDescendants(),
-		nativeJobs: nativeWinPids.splice(0).filter(isAlive),
+		nativeJobs: nativeJobs
+			.splice(0)
+			.filter(({ pid, token }) => nativeJobSurvives(pid, token))
+			.map(({ pid }) => pid),
 	};
 }
