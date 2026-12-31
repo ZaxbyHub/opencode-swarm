@@ -85,7 +85,7 @@ describe('Keenable wiring surfaces (PR #3753)', () => {
 		);
 	});
 
-	test('every command help line that says "Requires council.general.enabled" mentions Keenable and SpecStream', () => {
+	test('every command help line that says "Requires council.general.enabled" mentions Keenable, SpecStream and SearchApi', () => {
 		let checked = 0;
 		for (const rel of [
 			'src/commands/registry.ts',
@@ -98,11 +98,24 @@ describe('Keenable wiring surfaces (PR #3753)', () => {
 			for (const line of lines) {
 				expect(line.toLowerCase()).toContain('keenable');
 				expect(line.toLowerCase()).toContain('specstream');
+				expect(line.toLowerCase()).toContain('searchapi');
 				checked++;
 			}
 		}
 		// council + deep-research entries in registry.ts, plus the two command files.
 		expect(checked).toBeGreaterThanOrEqual(4);
+	});
+
+	test('command help names the Tavily/Brave key paths (FB-004)', () => {
+		expect(read('src/commands/registry.ts')).toContain(
+			'Tavily/Brave: searchApiKey or env',
+		);
+		expect(read('src/commands/council.ts')).toContain(
+			'Tavily or Brave search API key in council.general.searchApiKey',
+		);
+		expect(read('src/commands/deep-research.ts')).toContain(
+			'Tavily/Brave key in council.general.searchApiKey',
+		);
 	});
 
 	test('docs/council/README.md documents Keenable freshness, privacy and limits', () => {

@@ -105,7 +105,7 @@ If `.swarm/` already exists, the architect resumes from it instead of repeating 
 <summary>More features</summary>
 
 - Knowledge and memory: lessons are kept per project and can be promoted across projects ([knowledge](docs/knowledge.md), [memory](docs/memory.md)).
-- General Council: advisory agents (`council_generalist`, `council_skeptic`, `council_domain_expert`) that discuss a question, optionally on different models and with web search through Tavily, Brave Search, SpecStream, or the keyless Keenable provider ([council docs](docs/council/README.md)). Web search calls external APIs only when you enable it and supply a key, except the keyless Keenable provider.
+- General Council: advisory agents (`council_generalist`, `council_skeptic`, `council_domain_expert`) that discuss a question, optionally on different models and with web search through Tavily, Brave Search, SpecStream, SearchApi, or the keyless Keenable provider ([council docs](docs/council/README.md)). Web search calls external APIs only when you enable it and supply a key, except the keyless Keenable provider.
 - Deep dive: a read-only codebase audit with parallel explorers ([`/swarm deep-dive`](docs/commands.md)).
 - Skills: generated skills ([skills](docs/skills.md)), external skill curation ([configuration](docs/configuration.md#external-skills-curation-pipeline)), and governed optimizers for skills and the harness ([skill optimizer](docs/skill-optimizer.md), [harness optimizer](docs/harness-optimizer.md)).
 - Forges: GitHub and GitLab pull request review, feedback, and CI monitoring through `gh` and `glab` ([`/swarm pr-review`](docs/commands.md), [GitLab CLI](docs/configuration.md#gitlab-cli-glab)).

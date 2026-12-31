@@ -362,6 +362,13 @@ which logs the query and IP, and are limited to 1,000 requests/hour and
 environment (an inline `searchApiKey` is not sent to SpecStream). Each search is
 one `GET` to api.specstream.ai with the key as a Bearer token.
 
+`"searchProvider": "searchapi"` needs `SEARCHAPI_API_KEY`, read only from the
+environment (an inline `searchApiKey` is not sent to SearchApi). Each search is
+one `GET` to www.searchapi.io with the key as a Bearer token
+(https://www.searchapi.io/docs/google). Some result links are Google
+redirects, kept as returned with the site in the title; `web_fetch` on them can
+return a Google check page instead of the page behind them.
+
 > 🛈 **Deprecated fields.** Older configs may carry `members`, `presets`,
 > `moderator`, and `moderatorModel` under `council.general`. These are
 > retained on the strict schema for backward compatibility but are ignored
@@ -430,8 +437,9 @@ dispatch:
   generated query such as `latest multi-agent debate research 2025` is searched
   as `latest multi-agent debate research` when the current year is later;
 - Tavily receives `time_range` for inferred freshness, and Brave receives its
-  equivalent `freshness` parameter; freshness is not mapped for Keenable or
-  SpecStream (neither sends a time-range filter), so it is not reported as applied;
+  equivalent `freshness` parameter, and SearchApi receives `time_period`;
+  freshness is not mapped for Keenable or SpecStream (neither sends a time-range
+  filter), so it is not reported as applied;
 - the tool response includes `originalQuery`, normalized `query`,
   `temporalIntent`, `freshness`, and `removedStaleYears` so the architect can
   include that audit metadata in the RESEARCH CONTEXT.
@@ -481,7 +489,7 @@ Council's evidence path so the two systems never collide.
 
 ### Limitations
 
-- Requires a search API key for Tavily, Brave or SpecStream (Keenable needs none). Without a
+- Requires a search API key for Tavily, Brave, SpecStream or SearchApi (Keenable needs none). Without a
   required key, members fail with a structured "missing_api_key" error.
 - Each council agent needs runtime access to its underlying model
   (reviewer / critic / SME) — the council does not validate model
