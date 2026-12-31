@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.208.9",
+  "tagCommit": "664ca8bc3562e56bb2de15b8e01e922494f3afbd",
+  "targetCommitish": "664ca8bc3562e56bb2de15b8e01e922494f3afbd",
+  "releaseBodySha256": "aa826bfbe0eaa798a4fe693f4588bad2e67854cbacc16fbf3002ea5cb2455118",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 2,
+      "path": "docs/releases/pending/4184-timeout-kill-status.md",
+      "sha256": "2212812b30132c9e6f7bd3857daf8849cbd67d128c280e4529c734d770aadad7"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/win32-wrapper-current-dir.md",
+      "sha256": "cfe1764fbe0250fc2687063eda693e0f4b79925a02c59b84cac638e7db6533d5"
+    },
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/windows-file-lock-retries.md",
+      "sha256": "78cae7b2b7867d38a7455c3f6d318a5771834365652ce8fca33d00af98dfda22"
+    }
+  ]
+}
