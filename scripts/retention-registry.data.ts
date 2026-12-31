@@ -494,12 +494,12 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			'src/hooks/pr-workflow-gate.ts',
 		],
 		writerCitations: [
-			'src/background/pending-delegations.ts:4777 appendRecord — SQLite coordination event+state transaction with post-commit JSON projection',
-			'src/background/pending-delegations.ts:2421 writeDurableFileSync — fsync+rename-with-retry for legacy checkpoint/manifest/rolled-tail compatibility',
+			'src/background/pending-delegations.ts:4774 appendRecord — SQLite coordination event+state transaction with post-commit JSON projection',
+			'src/background/pending-delegations.ts:2418 writeDurableFileSync — fsync+rename-with-retry for legacy checkpoint/manifest/rolled-tail compatibility',
 		],
 		readerCitations: [
-			'src/background/pending-delegations.ts:4661 readDelegations — SQLite authority with bounded legacy compatibility, sync',
-			'src/background/pending-delegations.ts:4676 scanDelegationsForRecovery — strict, fails closed',
+			'src/background/pending-delegations.ts:4658 readDelegations — SQLite authority with bounded legacy compatibility, sync',
+			'src/background/pending-delegations.ts:4673 scanDelegationsForRecovery — strict, fails closed',
 			'pr-workflow-session-resolver / pr-workflow-gate / init-orphan-recovery / delegation-gate worktree-collision-ownership — via readDelegations',
 		],
 		schemaVersion:
@@ -513,13 +513,13 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		writeLimits: {
 			bound: 'compaction high-water 1 MiB / low 256 KiB (:162-163); MAX_RECOVERY_LEDGER_BYTES 4 MiB (delegation-health.ts:35), for a marked projection of the rows MAX_RECOVERY_PROJECTION_BYTES 64 MiB; MAX_CHECKPOINT_BYTES 2 MiB / 2048 records (:165,:169); TOMBSTONE_MIN_AGE 72 h (:195)',
 			scope: 'global',
-			citation: 'src/background/pending-delegations.ts:165-198; src/background/delegation-health.ts:35 (#2034)',
+			citation: 'src/background/pending-delegations.ts:162-195; src/background/delegation-health.ts:35 (#2034)',
 		},
 		readBound: {
 			pattern: 'indexed (checkpoint+tail) with full-fold fallback',
 			bound: 'legacy/tail reads hard-bounded at 4 MiB (MAX_RECOVERY_LEDGER_BYTES); a marked projection of the rows without a manifest at 64 MiB (MAX_RECOVERY_PROJECTION_BYTES, #4204)',
 			sync: true,
-			citation: 'src/background/pending-delegations.ts:145-156,2895',
+			citation: 'src/background/pending-delegations.ts:142-153,2895',
 		},
 		lockModel: 'withEvidenceLock agent=background on every mutation (:221-224); reads lock-free',
 		crashBehavior:
@@ -538,7 +538,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		owner: '#2034 (merged)',
 		disposition: {
 			kind: 'not-a-defect',
-			proof: 'Bounded by the #2034 checkpoint/tail compaction contract: 1 MiB high-water global trigger, 4 MiB hard recovery bound (64 MiB for a marked projection of the rows), 2 MiB/2048-record checkpoint validation, 72 h tombstone floor; when the kept records do not fit in a checkpoint, compactWithoutCheckpointLocked removes the other closed rows without one, so only live, young and time-limited held records can exceed the budget (src/background/pending-delegations.ts:165-198; src/background/delegation-health.ts:35).',
+			proof: 'Bounded by the #2034 checkpoint/tail compaction contract: 1 MiB high-water global trigger, 4 MiB hard recovery bound (64 MiB for a marked projection of the rows), 2 MiB/2048-record checkpoint validation, 72 h tombstone floor; when the kept records do not fit in a checkpoint, compactWithoutCheckpointLocked removes the other closed rows without one, so only live, young and time-limited held records can exceed the budget (src/background/pending-delegations.ts:162-195; src/background/delegation-health.ts:35).',
 		},
 	},
 	{
@@ -609,14 +609,14 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/background/pending-delegations.ts'],
 		writerCitations: [
-			'src/background/pending-delegations.ts:10390 writeDelegationFallback / :10441 removeDelegationFallback',
-			'src/background/pending-delegations.ts:11068 writeBackgroundCoderReservations',
+			'src/background/pending-delegations.ts:10375 writeDelegationFallback / :10426 removeDelegationFallback',
+			'src/background/pending-delegations.ts:11053 writeBackgroundCoderReservations',
 		],
 		readerCitations: [
-			'src/background/pending-delegations.ts:10245 readDelegationFallback / :10257 listDelegationFallbacks / :10291 scanDelegationFallbacksForRecovery',
-			'src/background/pending-delegations.ts:11046 scanBackgroundCoderReservationsForAdmission',
+			'src/background/pending-delegations.ts:10230 readDelegationFallback / :10242 listDelegationFallbacks / :10276 scanDelegationFallbacksForRecovery',
+			'src/background/pending-delegations.ts:11031 scanBackgroundCoderReservationsForAdmission',
 		],
-		schemaVersion: 'fallback schemaVersion 1 (:1728)',
+		schemaVersion: 'fallback schemaVersion 1 (:1725)',
 		stateClass: 'authoritative',
 		privacyClass: 'metadata',
 		directFileExemption: {
@@ -624,12 +624,12 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			reviewedIssue: 2034,
 		},
 		writeLimits: {
-			bound: 'MAX_LIVE_BACKGROUND_FALLBACKS 256 (:134); per-file 1 MiB (:156); reservations ≤256 entries / 2 MiB store (:135, :10786), enforced on write/scan (:1525, :10880)',
+			bound: 'MAX_LIVE_BACKGROUND_FALLBACKS 256 (:131); per-file 1 MiB (:153); reservations ≤256 entries / 2 MiB store (:132, :10771), enforced on write/scan (:1522, :10865)',
 			scope: 'global',
-			citation: 'src/background/pending-delegations.ts:134-156,10786',
+			citation: 'src/background/pending-delegations.ts:131-153,10771',
 		},
-		readBound: { pattern: 'directory-scan', bound: '≤256 files × 1 MiB', sync: false, citation: 'src/background/pending-delegations.ts:10291-10366' },
-		lockModel: 'separate lock tasks FALLBACK_LOCK_TASK / RESERVATION_LOCK_TASK (:227-228)',
+		readBound: { pattern: 'directory-scan', bound: '≤256 files × 1 MiB', sync: false, citation: 'src/background/pending-delegations.ts:10276-10351' },
+		lockModel: 'separate lock tasks FALLBACK_LOCK_TASK / RESERVATION_LOCK_TASK (:224-225)',
 		crashBehavior: 'bunWrite single-file artifacts; strict recovery scans fail closed',
 		closePolicy: 'untouched (cross-session recovery state)',
 		closeArrayMembership: {
@@ -640,7 +640,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		issue2487Legacy: { path: '.swarm/background-delegation-fallback/*.json + background-coder-reservations.json', sourceFile: 'src/background/pending-delegations.ts', tokens: ['BACKGROUND_DELEGATION_FALLBACK_DIR', 'BACKGROUND_CODER_RESERVATIONS_FILE', 'scanBackgroundCoderReservationsForAdmission', 'readFallbackDirectory'], readers: ['src/background/pending-delegations.ts:readFallbackDirectory', 'src/background/pending-delegations.ts:scanBackgroundCoderReservationsForAdmission'], writers: ['src/background/pending-delegations.ts:BACKGROUND_DELEGATION_FALLBACK_DIR', 'src/background/pending-delegations.ts:BACKGROUND_CODER_RESERVATIONS_FILE'] },
 		healthSignal: 'recovery scans report fallback promotion',
 		owner: '#2034 (merged)',
-		disposition: { kind: 'not-a-defect', proof: 'Hard capacity bounds: 256 fallback artifacts / 1 MiB each, 256 reservations / 2 MiB store, enforced on write and scan (src/background/pending-delegations.ts:134-156,10786).' },
+		disposition: { kind: 'not-a-defect', proof: 'Hard capacity bounds: 256 fallback artifacts / 1 MiB each, 256 reservations / 2 MiB store, enforced on write and scan (src/background/pending-delegations.ts:131-153,10771).' },
 	},
 	{
 		id: 'background-pending-completions',

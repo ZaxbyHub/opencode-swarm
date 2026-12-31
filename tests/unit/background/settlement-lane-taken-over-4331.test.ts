@@ -243,7 +243,10 @@ describe('#4331 a newer launch of the task took over', () => {
 		fs.rmSync(path.join(fx.workdir, CODER_FILE));
 		await launchOther('coder-preflight');
 		fs.writeFileSync(path.join(fx.workdir, CODER_FILE), CODER_BYTES);
+		fx.setGit('timeout');
 		await deliverCompletion(fx);
+		fx.setGit('healthy');
+		await createMaintenance(fx)();
 		expect(fx.mergeCount()).toBe(1);
 		expect(mainFile(fx)).toBe(CODER_BYTES);
 	});

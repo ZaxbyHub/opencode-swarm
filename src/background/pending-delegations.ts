@@ -87,10 +87,7 @@ import {
 	sameProjectRoot,
 } from '../utils/canonical-root.js';
 import * as logger from '../utils/logger.js';
-import {
-	isLaunchSuperseded,
-	readCommittedSettlementForLaunch,
-} from '../workflow/coder-settlement-launch-proof.js';
+import { readCommittedSettlementForLaunch } from '../workflow/coder-settlement-launch-proof.js';
 import { childActivityState, childBlocksStaleSweep } from './child-activity';
 import {
 	appendDelegationMaintenanceObservation,
@@ -8907,22 +8904,10 @@ export async function readCoderSettlementRecovery(
 		directory,
 		record.planTaskId,
 		`coder:${record.callID}`,
-		options,
+		{ ...options, launchedAt: record.createdAt },
 	);
-	if (!committed) {
-		try {
-			const superseded = await isLaunchSuperseded(
-				directory,
-				record.planTaskId,
-				`coder:${record.callID}`,
-				record.createdAt,
-			);
-			return superseded ? RECOVERY_SUPERSEDED_REASON : null;
-		} catch (error) {
-			if (options.strict) throw error;
-			return null;
-		}
-	}
+	if (!committed) return null;
+	if (committed.superseded) return RECOVERY_SUPERSEDED_REASON;
 	if (!committed.accepted) {
 		return record.worktree ? RECOVERY_NO_CHANGE_REASON : null;
 	}

@@ -3143,11 +3143,13 @@ async function settleCoder(
 	// the lane between two attempts. Then this attempt must not read or merge it.
 	const closeIfTakenOver = async () => {
 		let reason: string | null = null;
+		// A first attempt settles as before; its ingestion names a replaced log.
 		try {
-			const found = await readCoderSettlementRecovery(directory, record, {
-				strict: resumed,
-			});
-			if (resumed || found === RECOVERY_SUPERSEDED_REASON) reason = found;
+			if (resumed) {
+				reason = await readCoderSettlementRecovery(directory, record, {
+					strict: true,
+				});
+			}
 		} catch {
 			return retryPending(
 				`the recovery record .swarm/coder-settlements/${record.planTaskId ?? '<task>'}.json could not be read. Keep that file, reconcile the work of the task, and only then move it aside`,

@@ -35,6 +35,8 @@ function launchSettlementWalPath(directory: string, taskId: string): string {
 export interface CommittedLaunchSettlement {
 	accepted: boolean;
 	settlementFailed: boolean;
+	/** Another launch wrote the WAL later: it owns the task and the lane now. */
+	superseded?: boolean;
 }
 
 /**
@@ -55,8 +57,11 @@ export async function readCommittedSettlementForLaunch(
 	directory: string,
 	taskId: string,
 	transitionId: string,
-	/** `strict`: throw when the WAL exists but cannot be read. */
-	options: { strict?: boolean } = {},
+	/**
+	 * `strict`: throw when the WAL exists but cannot be read. `launchedAt`: also
+	 * report a later launch of the task as `superseded` (#4331).
+	 */
+	options: { strict?: boolean; launchedAt?: number } = {},
 ): Promise<CommittedLaunchSettlement | null> {
 	if (!taskId || !transitionId) return null;
 	try {
@@ -65,9 +70,17 @@ export async function readCommittedSettlementForLaunch(
 			launchSettlementWalPath(directory, taskId),
 			taskId,
 		);
-		if (wal?.state !== 'COMMITTED' || wal.transitionId !== transitionId) {
-			return null;
+		if (wal && wal.transitionId !== transitionId) {
+			// A refused dispatch (`coder-preflight:`) starts no coder.
+			const superseded =
+				options.launchedAt !== undefined &&
+				wal.transitionId.startsWith('coder:') &&
+				!(Date.parse(wal.recordedAt) <= options.launchedAt);
+			return superseded
+				? { accepted: false, settlementFailed: false, superseded }
+				: null;
 		}
+		if (wal?.state !== 'COMMITTED') return null;
 		return {
 			accepted: wal.accepted === true,
 			settlementFailed: wal.settlementFailed === true,
@@ -78,29 +91,4 @@ export async function readCommittedSettlementForLaunch(
 		// stays; the WAL's own remediation surfaces elsewhere.
 		return null;
 	}
-}
-
-/**
- * True when the WAL of the task belongs to another launch that was recorded
- * after `launchedAt`: that launch now owns the task and its lane (#4331). A
- * refused dispatch (`coder-preflight:`) starts no coder and does not count.
- * Throws when the WAL exists but cannot be read.
- */
-export async function isLaunchSuperseded(
-	directory: string,
-	taskId: string,
-	transitionId: string,
-	launchedAt: number,
-): Promise<boolean> {
-	const wal = await readWorkflowWalFile(
-		'coder-settlement',
-		launchSettlementWalPath(directory, taskId),
-		taskId,
-	);
-	return (
-		wal !== null &&
-		wal.transitionId !== transitionId &&
-		wal.transitionId.startsWith('coder:') &&
-		!(Date.parse(wal.recordedAt) <= launchedAt)
-	);
 }
