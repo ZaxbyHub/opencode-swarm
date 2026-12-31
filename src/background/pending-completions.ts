@@ -68,7 +68,10 @@ import {
 } from '../evidence/lock.js';
 import { validateSwarmPath } from '../hooks/utils.js';
 import { atomicWriteSwarmFile } from '../utils/atomic-write.js';
-import { canonicalRootKeyFresh } from '../utils/canonical-root.js';
+import {
+	canonicalRootKey,
+	canonicalRootKeyFresh,
+} from '../utils/canonical-root.js';
 import * as logger from '../utils/logger.js';
 import { getNativeCompletionProviderError } from './native-completion-provenance.js';
 
@@ -239,6 +242,10 @@ const _internals = {
 	/** One bounded follow-up past the no-row TTL horizon (expiry visibility). */
 	parkReconcileFollowUpMs: PENDING_COMPLETION_NO_ROW_TTL_MS + 60_000,
 	maxScheduledReconciles: 32,
+	/** #4331: just above the 60 s floor between two charged closeout replays. */
+	settlementRetryDelayMs: 65_000,
+	/** Twice the closeout replay budget, for passes that the floor skips. */
+	maxSettlementRetryPasses: 10,
 };
 
 /**
@@ -269,10 +276,25 @@ const parkedReconcileFollowUpTimers = new Map<
 	string,
 	ReturnType<typeof setTimeout>
 >();
+/**
+ * #4331: one timer per root that replays a coder settlement whose git call
+ * failed. A quiet session has no other maintenance trigger. `passesLeft`
+ * bounds the passes since the last real attempt.
+ */
+const settlementRetries = new Map<string, SettlementRetry>();
+interface SettlementRetry {
+	timer?: ReturnType<typeof setTimeout>;
+	passesLeft: number;
+}
 let parkedReconcileCapRefusalLogged = false;
 
 function scheduledReconcileCount(): number {
-	return parkedReconcileShortTimers.size + parkedReconcileFollowUpTimers.size;
+	let count =
+		parkedReconcileShortTimers.size + parkedReconcileFollowUpTimers.size;
+	for (const retry of settlementRetries.values()) {
+		if (retry.timer !== undefined) count += 1;
+	}
+	return count;
 }
 
 function clearParkedReconcileTimersFor(directory: string): void {
@@ -284,6 +306,9 @@ function clearParkedReconcileTimersFor(directory: string): void {
 		if (timer !== undefined) clearTimeout(timer);
 		slots.delete(directory);
 	}
+	const retryKey = canonicalRootKey(directory);
+	clearTimeout(settlementRetries.get(retryKey)?.timer);
+	settlementRetries.delete(retryKey);
 }
 
 /** Register the production reconcile runner for a project root (wired by
@@ -307,15 +332,30 @@ export function clearParkedCompletionReconcileStateForTests(): void {
 	for (const timer of parkedReconcileShortTimers.values()) clearTimeout(timer);
 	for (const timer of parkedReconcileFollowUpTimers.values())
 		clearTimeout(timer);
+	for (const retry of settlementRetries.values()) clearTimeout(retry.timer);
 	parkedReconcileShortTimers.clear();
 	parkedReconcileFollowUpTimers.clear();
+	settlementRetries.clear();
 	parkedReconcileRunners.clear();
 	parkedReconcileCapRefusalLogged = false;
 }
 
-/** Test-only: number of armed (short + follow-up) reconcile timers. */
+/** Test-only: number of armed (short, follow-up and settlement) timers. */
 export function parkedCompletionReconcileTimerCountForTests(): number {
 	return scheduledReconcileCount();
+}
+
+function reconcileTimerCapReached(): boolean {
+	if (scheduledReconcileCount() < _internals.maxScheduledReconciles) {
+		return false;
+	}
+	if (!parkedReconcileCapRefusalLogged) {
+		parkedReconcileCapRefusalLogged = true;
+		logger.warn(
+			`[pending-completions] parked reconcile scheduling refused: ${_internals.maxScheduledReconciles} timers already armed (standing maintenance triggers remain backstops)`,
+		);
+	}
+	return true;
 }
 
 function armParkedCompletionReconcile(
@@ -327,15 +367,7 @@ function armParkedCompletionReconcile(
 		? parkedReconcileFollowUpTimers
 		: parkedReconcileShortTimers;
 	if (slots.has(directory)) return;
-	if (scheduledReconcileCount() >= _internals.maxScheduledReconciles) {
-		if (!parkedReconcileCapRefusalLogged) {
-			parkedReconcileCapRefusalLogged = true;
-			logger.warn(
-				`[pending-completions] parked reconcile scheduling refused: ${_internals.maxScheduledReconciles} timers already armed (standing maintenance triggers remain backstops)`,
-			);
-		}
-		return;
-	}
+	if (reconcileTimerCapReached()) return;
 	const timer = setTimeout(() => {
 		slots.delete(directory);
 		void (async () => {
@@ -378,6 +410,62 @@ export function scheduleParkedCompletionReconcile(directory: string): void {
 		_internals.parkReconcileDelayMs,
 		false,
 	);
+}
+
+/**
+ * Schedule the maintenance pass that replays an open coder settlement
+ * (#4331). Single-flight per directory. Called after each attempt that must be
+ * retried, so it gives back all passes: the closeout budget bounds the attempts, and
+ * the passes bound only a run of passes that attempt nothing. After a pass the
+ * next one is armed while `hasRetryable` reports an open settlement. When the
+ * passes are spent, the other maintenance triggers remain.
+ */
+export function scheduleSettlementRetry(
+	directory: string,
+	hasRetryable: () => boolean,
+): void {
+	if (!parkedReconcileRunners.has(directory)) return;
+	const key = canonicalRootKey(directory);
+	const retry: SettlementRetry = settlementRetries.get(key) ?? {
+		passesLeft: 0,
+	};
+	retry.passesLeft = _internals.maxSettlementRetryPasses;
+	settlementRetries.set(key, retry);
+	armSettlementRetry(directory, retry, hasRetryable);
+}
+
+function armSettlementRetry(
+	directory: string,
+	retry: SettlementRetry,
+	hasRetryable: () => boolean,
+): void {
+	if (retry.timer !== undefined) return;
+	const key = canonicalRootKey(directory);
+	if (retry.passesLeft <= 0 || reconcileTimerCapReached()) {
+		settlementRetries.delete(key);
+		return;
+	}
+	retry.passesLeft -= 1;
+	retry.timer = setTimeout(() => {
+		retry.timer = undefined;
+		void (async () => {
+			try {
+				await parkedReconcileRunners.get(directory)?.();
+				// A disposer or a test reset during the pass dropped this entry.
+				if (settlementRetries.get(key) !== retry) return;
+				if (hasRetryable()) armSettlementRetry(directory, retry, hasRetryable);
+				else if (retry.timer === undefined) settlementRetries.delete(key);
+			} catch (err) {
+				logger.warn(
+					`[pending-completions] settlement retry pass failed: ${err instanceof Error ? err.message : String(err)}`,
+				);
+				if (settlementRetries.get(key) === retry) {
+					armSettlementRetry(directory, retry, hasRetryable);
+				}
+			}
+		})();
+	}, _internals.settlementRetryDelayMs);
+	retry.timer.unref?.();
 }
 
 /** Relative to `.swarm/` (validateSwarmPath roots it there). */

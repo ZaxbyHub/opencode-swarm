@@ -87,7 +87,7 @@ import {
 	sameProjectRoot,
 } from '../utils/canonical-root.js';
 import * as logger from '../utils/logger.js';
-import { isCommittedAcceptedSettlementForLaunch } from '../workflow/coder-settlement-launch-proof.js';
+import { readCommittedSettlementForLaunch } from '../workflow/coder-settlement-launch-proof.js';
 import { childActivityState, childBlocksStaleSweep } from './child-activity';
 import {
 	appendDelegationMaintenanceObservation,
@@ -6980,6 +6980,8 @@ export const _internals = {
 		order: [...terminalCloseoutRecoveryCursorOrder],
 		maxCursors: MAX_TERMINAL_CLOSEOUT_RECOVERY_CURSORS,
 	}),
+	/** Test-only: what a restart does to the in-memory retry reasons (#4331). */
+	resetCoderSettlementRetryReasons: () => coderSettlementRetryReasons.clear(),
 	resetTerminalCloseoutRecoveryCursors: () => {
 		terminalCloseoutRecoveryCursors.clear();
 		terminalCloseoutRecoveryCursorOrder.length = 0;
@@ -8480,6 +8482,9 @@ function settlementAbandonmentMessage(
 	const taskId = record.evidenceTaskId ?? record.planTaskId ?? 'unknown';
 	const settlement = record.coderSettlement;
 	const outcome = settlement?.outcome;
+	if (outcome?.reason && RECOVERY_REASONS.includes(outcome.reason)) {
+		return `old coder settlement record removed [coder task ${taskId}, correlation ${record.correlationId}]: ${outcome.reason}`;
+	}
 	const preserved =
 		settlement?.state === 'preserved' && outcome
 			? ` The abandoned settlement was preserved with outcome ${outcome.kind}/${outcome.result}${
@@ -8820,6 +8825,290 @@ function giveUpExhaustedCloseoutSteps(
 }
 
 /**
+ * #4331: why the last attempt of an open coder settlement had no verdict. Kept
+ * in memory only: after a restart the release notice loses the git command name
+ * until the next attempt notes it again. Oldest entry first out at the bound.
+ */
+const coderSettlementRetryReasons = new Map<string, string>();
+const MAX_CODER_SETTLEMENT_RETRY_REASONS = 256;
+
+function coderSettlementRetryKey(
+	directory: string,
+	correlationId: string,
+): string {
+	return `${canonicalRootKeyFresh(directory)}\0${correlationId}`;
+}
+
+/** Note why an attempt must be retried. A named timeout outlives `git failed`. */
+export function noteCoderSettlementRetry(
+	directory: string,
+	correlationId: string,
+	reason: string,
+): void {
+	const key = coderSettlementRetryKey(directory, correlationId);
+	const prior = coderSettlementRetryReasons.get(key);
+	if (prior?.includes('timed out') && reason.startsWith('git failed')) return;
+	coderSettlementRetryReasons.delete(key);
+	coderSettlementRetryReasons.set(key, reason);
+	if (coderSettlementRetryReasons.size > MAX_CODER_SETTLEMENT_RETRY_REASONS) {
+		const oldest = coderSettlementRetryReasons.keys().next().value;
+		if (oldest !== undefined) coderSettlementRetryReasons.delete(oldest);
+	}
+}
+
+/** Completed, claimed, and without any receipt that Git already changed state. */
+function isUnresolvedCoderSettlement(
+	record: BackgroundDelegationRecord,
+): boolean {
+	const settlement = record.coderSettlement;
+	return (
+		record.normalizedAgent === 'coder' &&
+		record.status === 'completed' &&
+		settlement?.state === 'settling' &&
+		settlement.outcome === undefined &&
+		settlement.sourceHeadAfterCommit === undefined
+	);
+}
+
+const RECOVERY_NO_CHANGE_REASON =
+	'a recovery already finished this lane, but it recorded no change in the declared files. The lane can be gone. Look in the project for other changes of this coder, and dispatch the task again if it is not done';
+const RECOVERY_REWORK_REASON =
+	'a recovery already recorded the changes of this coder, but the task needs rework';
+const RECOVERY_RECORDED_REASON =
+	'the work of this coder was already recovered and recorded, so there is nothing left to settle';
+/** The lane, or the shared root, now holds the unfinished work of that launch. */
+export const RECOVERY_SUPERSEDED_REASON =
+	'a newer launch of the same task took over, so this settlement merged and recorded nothing. Check in the project if the work of this coder is there';
+const RECOVERY_REASONS: readonly string[] = [
+	RECOVERY_SUPERSEDED_REASON,
+	RECOVERY_NO_CHANGE_REASON,
+	RECOVERY_REWORK_REASON,
+	RECOVERY_RECORDED_REASON,
+];
+
+/**
+ * What a recovery or a newer launch did with an open settlement, as the reason
+ * to close it, or null when the launch is still open (#4331). A shared-root launch with
+ * no accepted change has no lane to lose, so its replay can still settle.
+ * `strict` throws when the recovery record exists but cannot be read.
+ */
+export async function readCoderSettlementRecovery(
+	directory: string,
+	record: BackgroundDelegationRecord,
+	options: { strict?: boolean } = {},
+): Promise<string | null> {
+	if (!isUnresolvedCoderSettlement(record) || record.planTaskId === null) {
+		return null;
+	}
+	const committed = await readCommittedSettlementForLaunch(
+		directory,
+		record.planTaskId,
+		`coder:${record.callID}`,
+		{ ...options, launchedAt: record.createdAt },
+	);
+	if (!committed) return null;
+	if (committed.superseded) return RECOVERY_SUPERSEDED_REASON;
+	if (!committed.accepted) {
+		return record.worktree ? RECOVERY_NO_CHANGE_REASON : null;
+	}
+	return committed.settlementFailed
+		? RECOVERY_REWORK_REASON
+		: RECOVERY_RECORDED_REASON;
+}
+
+/**
+ * True while a closeout replay can still settle a coder of this project. An
+ * unreadable store counts as true: the caller bounds its passes.
+ */
+export function hasRetryableCoderSettlement(directory: string): boolean {
+	const read = readDelegationsDetailed(directory);
+	if (read.status !== 'ok') return true;
+	return read.records.some(
+		(record) =>
+			isUnresolvedCoderSettlement(record) && hasPendingTerminalCloseout(record),
+	);
+}
+
+function settlementReleaseOutcome(
+	record: BackgroundDelegationRecord,
+	reason: string,
+): string {
+	const lane = record.worktree;
+	const task = record.planTaskId ?? record.evidenceTaskId;
+	const recover = task
+		? `ask the user to run /swarm recover ${task}. If it reports that this process still owns the settlement, the user decides about --force. If it finds nothing to recover, `
+		: '';
+	return lane
+		? `not settled: ${reason}. This settlement has not merged the work. The lane is ${lane.worktreePath} on branch ${lane.branchName}. If the lane is gone, first check if a recovery already put the work in the project. The coder slot is free for other tasks, but this session can still refuse a new dispatch of the same task while that lane exists. To recover the work, ${recover}review the lane, commit the work there, and merge the branch by hand`
+		: `not settled: ${reason}. The changes stay in ${record.coderSettlement?.provenance.baseline.directory ?? 'the project directory'}, but this settlement did not record them as finished work. The coder slot is free. Review the changes, then ${recover}commit the changes by hand or dispatch the task again`;
+}
+
+/**
+ * #4331: end a coder settlement whose retry budget is spent. The settlement
+ * becomes `preserved` and the record `stale`, which frees the coder slot
+ * (`isPostCompletionStaleCoderOwner`); `isUnsettledWorktreeOwner` still protects
+ * the lane. The caller writes this in the give-up append, so a crash cannot
+ * record the give-up without the release and its notice. Null when there is
+ * nothing to release, or while a live lease holds the advisory step.
+ */
+function releaseUnresolvedCoderSettlement(
+	directory: string,
+	record: BackgroundDelegationRecord,
+	steps: BackgroundDelegationCloseout['steps'],
+	terminalEventId: string,
+	now: number,
+	recovery: string | null,
+): Partial<BackgroundDelegationRecord> | null {
+	const settlement = record.coderSettlement;
+	if (!settlement || !isUnresolvedCoderSettlement(record)) return null;
+	const advisoryStep = steps.parent_advisory;
+	if (
+		advisoryStep?.state === 'pending' &&
+		advisoryStep.leaseToken !== undefined &&
+		(advisoryStep.leaseExpiresAt ?? 0) > now
+	) {
+		return null;
+	}
+	const cause = coderSettlementRetryReasons.get(
+		coderSettlementRetryKey(directory, record.correlationId),
+	);
+	const reason =
+		recovery ??
+		`${cause ? `${cause}; ` : ''}the settlement did not finish in ${MAX_CLOSEOUT_REDRIVE_ATTEMPTS} retries`;
+	const inbox = record.advisoryInbox;
+	const existing = record.closeoutAdvisories ?? [];
+	const eventId =
+		inbox === undefined
+			? terminalEventId
+			: `bgc1:settlement-released:${record.correlationId}`;
+	const lane =
+		recovery === RECOVERY_SUPERSEDED_REASON && record.worktree
+			? ` The lane is ${record.worktree.worktreePath} on branch ${record.worktree.branchName}, and it can hold the work of both launches.`
+			: '';
+	const messages = recovery
+		? [lane, ''].map(
+				(where) =>
+					`closed: ${reason}.${where} This launch holds no coder slot any more`,
+			)
+		: [
+				settlementReleaseOutcome(record, reason),
+				`not settled: ${reason}. This settlement has not merged the work. The coder slot is free`,
+			];
+	const entry = messages
+		.map((outcome) =>
+			AdvisoryInboxSchema.safeParse({
+				eventId,
+				parentSessionId: record.parentSessionId,
+				state: 'pending',
+				message: formatBackgroundCompletionAdvisory(record, eventId, outcome),
+				createdAt: now,
+			}),
+		)
+		.find((parsed) => parsed.success)?.data;
+	const announced =
+		entry !== undefined && (inbox === undefined || existing.length < 4);
+	if (announced) {
+		steps.parent_advisory = {
+			state: 'completed',
+			completedAt: now,
+			updatedAt: now,
+		};
+	} else {
+		logger.warn(
+			`[background] coder settlement ${record.correlationId} was released without a parent notice (no free advisory slot)`,
+		);
+	}
+	return {
+		status: 'stale',
+		coderSettlement: {
+			...settlement,
+			state: 'preserved',
+			observedFiles: null,
+			outcome: {
+				kind: settlement.provenance.worktree
+					? 'standard-worktree'
+					: 'shared-root',
+				result: 'failed',
+				reason,
+			},
+			updatedAt: now,
+		},
+		...(announced && inbox === undefined ? { advisoryInbox: entry } : {}),
+		...(announced && inbox !== undefined
+			? { closeoutAdvisories: [...existing, entry] }
+			: {}),
+	};
+}
+
+/**
+ * #4331: close an open settlement that a recovery finished. The settlement, the
+ * `stale` status and the parent notice go into one append, so a failed write
+ * leaves the record open for the next replay. Null when nothing was written.
+ */
+export async function closeRecoveredCoderSettlement(
+	directory: string,
+	correlationId: string,
+	operationId: string,
+	recovery: string,
+): Promise<BackgroundDelegationRecord | null> {
+	let result: BackgroundDelegationRecord | null = null;
+	try {
+		await withEvidenceLock(
+			directory,
+			BACKGROUND_DELEGATIONS_FILE,
+			STORE_LOCK_AGENT,
+			STORE_LOCK_TASK,
+			async () => {
+				const records = loadRecordsForWrite(directory);
+				if (records === null) return;
+				const current = findRecordForWrite(records, correlationId);
+				if (
+					!current?.terminalResult ||
+					current.coderSettlement?.operationId !== operationId
+				) {
+					return;
+				}
+				const now = Date.now();
+				const steps = { ...current.closeout?.steps };
+				const release = releaseUnresolvedCoderSettlement(
+					directory,
+					current,
+					steps,
+					current.terminalResult.eventId,
+					now,
+					recovery,
+				);
+				if (!release) return;
+				const next: BackgroundDelegationRecord = {
+					...current,
+					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
+					...release,
+					...(current.closeout
+						? { closeout: { ...current.closeout, steps, updatedAt: now } }
+						: {}),
+					updatedAt: now,
+				};
+				if (!RecordSchema.safeParse(next).success) return;
+				appendRecord(directory, next);
+				coderSettlementRetryReasons.delete(
+					coderSettlementRetryKey(directory, correlationId),
+				);
+				maybeCompactDelegationsLocked(directory);
+				result = next;
+			},
+		);
+	} catch (err) {
+		logger.warn(
+			`[background] closeRecoveredCoderSettlement failed for ${correlationId}: ${
+				err instanceof Error ? err.message : String(err)
+			}`,
+		);
+		return null;
+	}
+	return result;
+}
+
+/**
  * Z43: charge one terminal-closeout re-drive attempt against the journal's
  * bounded budget. Called by `reconcileTerminalCloseouts` — the single choke
  * point every maintenance caller shares — AFTER a replay actually ran (a
@@ -8912,12 +9201,22 @@ export async function noteTerminalCloseoutRedriveAttempt(
 							abandonLegacyTransfer: false,
 						};
 				outcome = exhausted ? 'exhausted' : 'continue';
-				if (attempts === prior && !giveUp.changed) return;
+				const release = exhausted
+					? releaseUnresolvedCoderSettlement(
+							directory,
+							current,
+							giveUp.steps,
+							current.terminalResult.eventId,
+							now,
+							await readCoderSettlementRecovery(directory, current),
+						)
+					: null;
+				if (attempts === prior && !giveUp.changed && !release) return;
 				// Critic N-1: the give-up's parent-visible outcome is established
 				// in the SAME append as the give-up, so a crash can never record
 				// the give-up without it.
 				const advisoryInbox =
-					giveUp.advisoryOutcome !== null
+					giveUp.advisoryOutcome !== null && !release?.advisoryInbox
 						? AdvisoryInboxSchema.safeParse({
 								eventId: current.terminalResult.eventId,
 								parentSessionId: current.parentSessionId,
@@ -8944,6 +9243,7 @@ export async function noteTerminalCloseoutRedriveAttempt(
 					...(giveUp.abandonLegacyTransfer ? withoutTransfer : current),
 					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
 					...(advisoryInbox ? { advisoryInbox: advisoryInbox.data } : {}),
+					...(release ?? {}),
 					closeout: {
 						...current.closeout,
 						steps: giveUp.steps,
@@ -8966,6 +9266,17 @@ export async function noteTerminalCloseoutRedriveAttempt(
 					return;
 				}
 				appendRecord(directory, next);
+				if (release) {
+					coderSettlementRetryReasons.delete(
+						coderSettlementRetryKey(directory, correlationId),
+					);
+					// No replay can reach this record again (same as the stale sweep).
+					flushRouteRetirementObligation(
+						directory,
+						current.parentSessionId,
+						current.callID,
+					);
+				}
 				maybeCompactDelegationsLocked(directory);
 				if (giveUp.changed) {
 					logger.warn(
@@ -8979,7 +9290,7 @@ export async function noteTerminalCloseoutRedriveAttempt(
 							giveUp.advisoryOutcome !== null
 								? '; parent advisory published'
 								: ''
-						}`,
+						}${release ? '; unresolved coder settlement released' : ''}`,
 					);
 				}
 			},
@@ -11090,11 +11401,12 @@ async function isReservationProvenReleasedByWorkflowSettlement(
 	reservation: BackgroundCoderReservation,
 ): Promise<boolean> {
 	if (reservation.planTaskId === null) return false;
-	return isCommittedAcceptedSettlementForLaunch(
+	const committed = await readCommittedSettlementForLaunch(
 		directory,
 		reservation.planTaskId,
 		`coder:${reservation.callID}`,
 	);
+	return committed?.accepted === true;
 }
 
 /**
@@ -11115,11 +11427,12 @@ async function isRecordLaunchProvenSettledByWorkflow(
 	if (record.normalizedAgent !== 'coder' || record.planTaskId === null) {
 		return false;
 	}
-	return isCommittedAcceptedSettlementForLaunch(
+	const committed = await readCommittedSettlementForLaunch(
 		directory,
 		record.planTaskId,
 		`coder:${record.callID}`,
 	);
+	return committed?.accepted === true;
 }
 
 function validateReservationIdentity(input: {

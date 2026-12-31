@@ -116,7 +116,7 @@ function spawnWithHelperOwnedTimeout(
 /**
  * Stand-in for `_internals.spawnSync` that reproduces the `ETIMEDOUT` contract
  * `runGitDetailed` maps to `reason: 'timeout'`
- * (`src/background/workspace-snapshot.ts:229-234`, Node sets `error.code` to
+ * (`src/background/workspace-snapshot.ts:231-236`, Node sets `error.code` to
  * `'ETIMEDOUT'` when the `timeout` option is exceeded), without racing a real
  * `spawnSync` deadline against a git process that usually enumerates a tiny
  * temp repo in well under 1ms on fast CI runners. That wall-clock race failed
@@ -142,7 +142,7 @@ function spawnWithHelperOwnedTimeout(
  * than to `gitTimeoutMs`.
  *
  * Untested branches: the `ENOBUFS` -> `buffer-truncated` arm
- * (`src/background/workspace-snapshot.ts:248`) and the real Node `spawnSync`
+ * (`src/background/workspace-snapshot.ts:250`) and the real Node `spawnSync`
  * `ETIMEDOUT` error-object contract itself, which this stub fabricates rather
  * than observes. Rationale: `buffer-truncated` is driven through a real
  * `spawnSync` against a real `ENOBUFS` error object in
@@ -239,7 +239,7 @@ describe('revision digest timeout and read-failed reasons (issue #1968)', () => 
 		// three merge-queue attempts and was evicted after exhausting its retry
 		// budget. Instead, the enumeration spawn is stubbed to return Node's
 		// ETIMEDOUT `spawnSync` result directly — the same shape `runGitDetailed`
-		// (src/background/workspace-snapshot.ts:229-234) documents mapping to
+		// (src/background/workspace-snapshot.ts:231-236) documents mapping to
 		// `reason: 'timeout'` — while `rev-parse --verify` still runs for real
 		// via the captured original `spawnSync`, so head resolution still
 		// genuinely succeeds and the failure stays pinned to enumeration.

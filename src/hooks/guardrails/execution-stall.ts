@@ -598,7 +598,7 @@ export function enforceExecutionStallDenial(params: {
  *
  * `changedFilesSinceSnapshotAsync` is the authoritative signal when it can
  * answer, but it returns `null` whenever the baseline was DIRTY
- * (`workspace-snapshot.ts:1259`) — which is the common case for a real stalled
+ * (`workspace-snapshot.ts:1261`) — which is the common case for a real stalled
  * session. It returns that `null` WITHOUT spawning git, so the fallback below
  * costs exactly one `git status` on the common path and two only when the
  * baseline was clean.

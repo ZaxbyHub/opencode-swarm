@@ -2038,9 +2038,9 @@ async function initializeOpenCodeSwarm(
 			// the post-resolution queue can observe completion. The scheduler
 			// already treats tasks as void | Promise<void>.
 			return withTimeout(
-				import('./background/pending-delegations.js')
+				import('./background/post-init-maintenance.js')
 					.then((m) =>
-						m.maintainBackgroundDelegations(bootstrapRoot, {
+						m.runPostInitMaintenance(bootstrapRoot, {
 							lockTimeoutMs: 5_000,
 							reason: 'post-init',
 							onLegacyCoderSettlementReconciled:

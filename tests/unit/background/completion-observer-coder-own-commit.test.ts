@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { createBackgroundCompletionObserver } from '../../../src/background/completion-observer';
 import {
 	findByCorrelationId,
+	maintainBackgroundDelegations,
 	recordPendingDelegation,
 } from '../../../src/background/pending-delegations';
 import { captureWorkspaceSnapshot } from '../../../src/background/workspace-snapshot';
@@ -329,7 +330,7 @@ describe('shared-root coder settlement — own in-scope commit (regression)', ()
 		expect(getTaskState(session, '5.1')).toBe('idle');
 	});
 
-	test('an unprovable committed range (unresolvable baseline head) still fails closed as stale', async () => {
+	test('an unprovable committed range (unresolvable baseline head) fails closed as stale after the last retry', async () => {
 		const session = await dispatchCoder({
 			correlationId: 'unprovable-diff-coder',
 			callID: 'unprovable-diff-call',
@@ -359,13 +360,27 @@ describe('shared-root coder settlement — own in-scope commit (regression)', ()
 		});
 		await observer.event(completedEvent('unprovable-diff-coder'));
 
+		// The failed diff is a git failure, so it is retried first (#4331).
+		const open = findByCorrelationId(directory, 'unprovable-diff-coder');
+		expect(open?.status).toBe('completed');
+		expect(open?.coderSettlement?.state).toBe('settling');
+		expect(getTaskState(session, '6.1')).toBe('idle');
+
+		// More passes than the 5 replays, each past the 60 s floor.
+		let now = open?.updatedAt ?? 0;
+		for (let pass = 0; pass < 8; pass++) {
+			now += 61_000;
+			await maintainBackgroundDelegations(directory, { now });
+		}
 		const record = findByCorrelationId(directory, 'unprovable-diff-coder');
 		expect(record?.status).toBe('stale');
-		expect(record?.coderSettlement?.outcome).toMatchObject({
-			kind: 'shared-root',
-			result: 'failed',
-			reason: 'shared-root HEAD changed before coder completion',
+		expect(record?.coderSettlement).toMatchObject({
+			state: 'preserved',
+			outcome: { kind: 'shared-root', result: 'failed' },
 		});
+		expect(record?.coderSettlement?.outcome?.reason).toContain(
+			'shared-root HEAD changed before coder completion',
+		);
 		expect(getTaskState(session, '6.1')).toBe('idle');
 	});
 

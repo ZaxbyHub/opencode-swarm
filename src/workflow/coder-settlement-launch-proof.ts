@@ -31,42 +31,64 @@ function launchSettlementWalPath(directory: string, taskId: string): string {
 	return validateSwarmPath(directory, `coder-settlements/${taskId}.json`);
 }
 
+/** Outcome flags of the COMMITTED settlement of exactly one launch. */
+export interface CommittedLaunchSettlement {
+	accepted: boolean;
+	settlementFailed: boolean;
+	/** Another launch wrote the WAL later: it owns the task and the lane now. */
+	superseded?: boolean;
+}
+
 /**
- * True iff the coder-settlement WAL for `taskId` durably proves the launch
- * identified by `transitionId` is finished and accepted:
+ * The COMMITTED settlement of one exact launch, or null when the WAL does not
+ * durably prove that the launch is finished:
  *
  * - the WAL exists and parses (a missing/corrupt WAL proves nothing);
- * - `state === 'COMMITTED'` (the architect settled the dispatch);
- * - `accepted === true` (the settlement attributed acceptance — the same bar
- *   as `latestCommittedAcceptedSettlementMs` and the #2828 recovery);
- * - `transitionId` matches EXACTLY, so a settlement for any other dispatch
- *   of the task (a newer launch's PREPARED/DISPATCHED WAL, an older call's
+ * - `state === 'COMMITTED'` (the dispatch was settled);
+ * - `transitionId` matches EXACTLY, so a settlement for any other dispatch of
+ *   the task (a newer launch's PREPARED/DISPATCHED WAL, an older call's
  *   COMMITTED) never proves THIS launch idle.
  *
- * Fail-closed by construction: every other shape returns false and the
- * caller keeps the reservation.
+ * A caller that needs an attributed mutation must also check `accepted` (the
+ * same bar as `latestCommittedAcceptedSettlementMs` and the #2828 recovery). A
+ * recovery can finish a lane without an accepted change (issue #4331).
  */
-export async function isCommittedAcceptedSettlementForLaunch(
+export async function readCommittedSettlementForLaunch(
 	directory: string,
 	taskId: string,
 	transitionId: string,
-): Promise<boolean> {
-	if (!taskId || !transitionId) return false;
+	/**
+	 * `strict`: throw when the WAL exists but cannot be read. `launchedAt`: also
+	 * report a later launch of the task as `superseded` (#4331).
+	 */
+	options: { strict?: boolean; launchedAt?: number } = {},
+): Promise<CommittedLaunchSettlement | null> {
+	if (!taskId || !transitionId) return null;
 	try {
 		const wal = await readWorkflowWalFile(
 			'coder-settlement',
 			launchSettlementWalPath(directory, taskId),
 			taskId,
 		);
-		if (wal === null) return false;
-		return (
-			wal.state === 'COMMITTED' &&
-			wal.accepted === true &&
-			wal.transitionId === transitionId
-		);
-	} catch {
+		if (wal && wal.transitionId !== transitionId) {
+			// A refused dispatch (`coder-preflight:`) starts no coder.
+			const superseded =
+				options.launchedAt !== undefined &&
+				wal.transitionId.startsWith('coder:') &&
+				!(Date.parse(wal.recordedAt) <= options.launchedAt);
+			return superseded
+				? { accepted: false, settlementFailed: false, superseded }
+				: null;
+		}
+		if (wal?.state !== 'COMMITTED') return null;
+		return {
+			accepted: wal.accepted === true,
+			settlementFailed: wal.settlementFailed === true,
+		};
+	} catch (error) {
+		if (options.strict) throw error;
 		// Unreadable/oversized/mismatched WAL: not a proof. The reservation
 		// stays; the WAL's own remediation surfaces elsewhere.
-		return false;
+		return null;
 	}
 }

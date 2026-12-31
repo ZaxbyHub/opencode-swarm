@@ -32,7 +32,7 @@ import {
 	scanBackgroundCoderReservationsForAdmission,
 } from '../../../src/background/pending-delegations';
 import { closeAllProjectDbs } from '../../../src/db/project-db';
-import { isCommittedAcceptedSettlementForLaunch } from '../../../src/workflow/coder-settlement-launch-proof';
+import { readCommittedSettlementForLaunch } from '../../../src/workflow/coder-settlement-launch-proof';
 import { safeRmRecursive } from '../../helpers/safe-test-dir.js';
 import { freezeClock } from '../../helpers/test-clock.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
@@ -307,7 +307,11 @@ describe('workflow-settlement release proof for background coder reservations', 
 	});
 });
 
-describe('isCommittedAcceptedSettlementForLaunch (WAL predicate)', () => {
+describe('readCommittedSettlementForLaunch (WAL predicate)', () => {
+	const isAccepted = async (
+		...args: Parameters<typeof readCommittedSettlementForLaunch>
+	) => (await readCommittedSettlementForLaunch(...args))?.accepted === true;
+
 	let dir: string;
 	let restoreClock: () => void;
 
@@ -324,15 +328,11 @@ describe('isCommittedAcceptedSettlementForLaunch (WAL predicate)', () => {
 
 	it('is true for a COMMITTED accepted WAL with the exact transition id', async () => {
 		seedSettlementWal(dir);
-		expect(
-			await isCommittedAcceptedSettlementForLaunch(dir, TASK, `coder:${CALL}`),
-		).toBe(true);
+		expect(await isAccepted(dir, TASK, `coder:${CALL}`)).toBe(true);
 	});
 
 	it('is false for a missing WAL', async () => {
-		expect(
-			await isCommittedAcceptedSettlementForLaunch(dir, TASK, `coder:${CALL}`),
-		).toBe(false);
+		expect(await isAccepted(dir, TASK, `coder:${CALL}`)).toBe(false);
 	});
 
 	it('is false for a corrupt WAL', async () => {
@@ -343,28 +343,18 @@ describe('isCommittedAcceptedSettlementForLaunch (WAL predicate)', () => {
 			path.join(dir, '.swarm', 'coder-settlements', `${TASK}.json`),
 			'{not json',
 		);
-		expect(
-			await isCommittedAcceptedSettlementForLaunch(dir, TASK, `coder:${CALL}`),
-		).toBe(false);
+		expect(await isAccepted(dir, TASK, `coder:${CALL}`)).toBe(false);
 	});
 
 	it('is false for a transition-id mismatch', async () => {
 		seedSettlementWal(dir);
-		expect(
-			await isCommittedAcceptedSettlementForLaunch(dir, TASK, 'coder:other'),
-		).toBe(false);
-		expect(
-			await isCommittedAcceptedSettlementForLaunch(dir, '9.9', `coder:${CALL}`),
-		).toBe(false);
+		expect(await isAccepted(dir, TASK, 'coder:other')).toBe(false);
+		expect(await isAccepted(dir, '9.9', `coder:${CALL}`)).toBe(false);
 	});
 
 	it('is false for empty identity inputs', async () => {
 		seedSettlementWal(dir);
-		expect(await isCommittedAcceptedSettlementForLaunch(dir, '', 'x')).toBe(
-			false,
-		);
-		expect(await isCommittedAcceptedSettlementForLaunch(dir, TASK, '')).toBe(
-			false,
-		);
+		expect(await isAccepted(dir, '', 'x')).toBe(false);
+		expect(await isAccepted(dir, TASK, '')).toBe(false);
 	});
 });

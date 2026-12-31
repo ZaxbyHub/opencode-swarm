@@ -609,12 +609,12 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/background/pending-delegations.ts'],
 		writerCitations: [
-			'src/background/pending-delegations.ts:10064 writeDelegationFallback / :10115 removeDelegationFallback',
-			'src/background/pending-delegations.ts:10742 writeBackgroundCoderReservations',
+			'src/background/pending-delegations.ts:10375 writeDelegationFallback / :10426 removeDelegationFallback',
+			'src/background/pending-delegations.ts:11053 writeBackgroundCoderReservations',
 		],
 		readerCitations: [
-			'src/background/pending-delegations.ts:9919 readDelegationFallback / :9931 listDelegationFallbacks / :9965 scanDelegationFallbacksForRecovery',
-			'src/background/pending-delegations.ts:10720 scanBackgroundCoderReservationsForAdmission',
+			'src/background/pending-delegations.ts:10230 readDelegationFallback / :10242 listDelegationFallbacks / :10276 scanDelegationFallbacksForRecovery',
+			'src/background/pending-delegations.ts:11031 scanBackgroundCoderReservationsForAdmission',
 		],
 		schemaVersion: 'fallback schemaVersion 1 (:1725)',
 		stateClass: 'authoritative',
@@ -624,11 +624,11 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			reviewedIssue: 2034,
 		},
 		writeLimits: {
-			bound: 'MAX_LIVE_BACKGROUND_FALLBACKS 256 (:131); per-file 1 MiB (:153); reservations ≤256 entries / 2 MiB store (:132, :10460), enforced on write/scan (:1522, :10554)',
+			bound: 'MAX_LIVE_BACKGROUND_FALLBACKS 256 (:131); per-file 1 MiB (:153); reservations ≤256 entries / 2 MiB store (:132, :10771), enforced on write/scan (:1522, :10865)',
 			scope: 'global',
-			citation: 'src/background/pending-delegations.ts:131-153,10460',
+			citation: 'src/background/pending-delegations.ts:131-153,10771',
 		},
-		readBound: { pattern: 'directory-scan', bound: '≤256 files × 1 MiB', sync: false, citation: 'src/background/pending-delegations.ts:9965-10040' },
+		readBound: { pattern: 'directory-scan', bound: '≤256 files × 1 MiB', sync: false, citation: 'src/background/pending-delegations.ts:10276-10351' },
 		lockModel: 'separate lock tasks FALLBACK_LOCK_TASK / RESERVATION_LOCK_TASK (:224-225)',
 		crashBehavior: 'bunWrite single-file artifacts; strict recovery scans fail closed',
 		closePolicy: 'untouched (cross-session recovery state)',
@@ -640,7 +640,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		issue2487Legacy: { path: '.swarm/background-delegation-fallback/*.json + background-coder-reservations.json', sourceFile: 'src/background/pending-delegations.ts', tokens: ['BACKGROUND_DELEGATION_FALLBACK_DIR', 'BACKGROUND_CODER_RESERVATIONS_FILE', 'scanBackgroundCoderReservationsForAdmission', 'readFallbackDirectory'], readers: ['src/background/pending-delegations.ts:readFallbackDirectory', 'src/background/pending-delegations.ts:scanBackgroundCoderReservationsForAdmission'], writers: ['src/background/pending-delegations.ts:BACKGROUND_DELEGATION_FALLBACK_DIR', 'src/background/pending-delegations.ts:BACKGROUND_CODER_RESERVATIONS_FILE'] },
 		healthSignal: 'recovery scans report fallback promotion',
 		owner: '#2034 (merged)',
-		disposition: { kind: 'not-a-defect', proof: 'Hard capacity bounds: 256 fallback artifacts / 1 MiB each, 256 reservations / 2 MiB store, enforced on write and scan (src/background/pending-delegations.ts:131-153,10460).' },
+		disposition: { kind: 'not-a-defect', proof: 'Hard capacity bounds: 256 fallback artifacts / 1 MiB each, 256 reservations / 2 MiB store, enforced on write and scan (src/background/pending-delegations.ts:131-153,10771).' },
 	},
 	{
 		id: 'background-pending-completions',
@@ -649,11 +649,11 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/background/pending-completions.ts'],
 		writerCitations: [
-			'src/background/pending-completions.ts:535 recordPendingCompletion (first-write-wins; reaps a corrupt prior entry; refusals audited as capture-refused) / :684 removePendingCompletion / :715 markPendingCompletionAttempt (attempts saturate at the bound) / :447 reapCorruptEntriesLocked / :487 reapStaleEntriesLocked (capture at capacity only: corrupt-discarded, or stale-reaped when parked >24 h away) — all under withEvidenceLock (PENDING_COMPLETIONS_LOCK_TASK); entries are published with atomicWriteSwarmFile (same-directory temp + rename)',
+			'src/background/pending-completions.ts:623 recordPendingCompletion (first-write-wins; reaps a corrupt prior entry; refusals audited as capture-refused) / :772 removePendingCompletion / :803 markPendingCompletionAttempt (attempts saturate at the bound) / :535 reapCorruptEntriesLocked / :575 reapStaleEntriesLocked (capture at capacity only: corrupt-discarded, or stale-reaped when parked >24 h away) — all under withEvidenceLock (PENDING_COMPLETIONS_LOCK_TASK); entries are published with atomicWriteSwarmFile (same-directory temp + rename)',
 		],
 		readerCitations: [
-			'src/background/pending-completions.ts:663 listPendingCompletions (reads ≤256 entry files, sorts by receivedAt, returns the oldest ≤64) / :819 reconcilePendingCompletions (single-flight per project root within one process, a presumed-hung pass is not joined after 5 min; apply/expire/retain loop; the apply callback runs with NO entry lock held)',
-			'src/background/pending-completions.ts:983 hasLiveParkedCompletionSync (one entry file, ≤1 MiB, read lock-free by the delegation stale sweep under the delegations STORE lock; a live non-exhausted entry parked within 24 h exempts its pending/running row from the automatic sweep)',
+			'src/background/pending-completions.ts:751 listPendingCompletions (reads ≤256 entry files, sorts by receivedAt, returns the oldest ≤64) / :907 reconcilePendingCompletions (single-flight per project root within one process, a presumed-hung pass is not joined after 5 min; apply/expire/retain loop; the apply callback runs with NO entry lock held)',
+			'src/background/pending-completions.ts:1071 hasLiveParkedCompletionSync (one entry file, ≤1 MiB, read lock-free by the delegation stale sweep under the delegations STORE lock; a live non-exhausted entry parked within 24 h exempts its pending/running row from the automatic sweep)',
 		],
 		schemaVersion: 'pending completion schemaVersion 1',
 		stateClass: 'operational',
@@ -661,9 +661,9 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		writeLimits: {
 			bound: 'MAX_PENDING_COMPLETIONS 64 entries (at capacity the capture first reaps corrupt files and entries parked more than 24 h away from the capture instant — PENDING_COMPLETION_MAX_ENTRY_AGE_MS, absolute distance — then refuses; attempt-exhausted entries are never reaped for being exhausted, but at capacity those parked more than 24 h away, in either direction, are reaped like any other); text ≤131 072 chars schema bound (v2 notices arrive pre-truncated to a ~20 000-char inner body by MAX_V2_WRAPPER_INNER_CHARS, src/host/v2/hooks.ts:201); reason ≤256 chars; attempts saturate at 5 (MAX_PENDING_COMPLETION_ATTEMPTS); no-row TTL 15 min; capture lock wait ≤2 s; a live entry exempts its row from the stale sweep for ≤24 h (sweep probe reads ≤1 MiB)',
 			scope: 'global',
-			citation: 'src/background/pending-completions.ts:77-136',
+			citation: 'src/background/pending-completions.ts:80-139',
 		},
-		readBound: { pattern: 'directory-scan', bound: '≤256 entry files read per scan (normally ≤64 by the capture cap) × ≤131 072-char text (~20 000-char body in practice)', sync: false, citation: 'src/background/pending-completions.ts:663-681' },
+		readBound: { pattern: 'directory-scan', bound: '≤256 entry files read per scan (normally ≤64 by the capture cap) × ≤131 072-char text (~20 000-char body in practice)', sync: false, citation: 'src/background/pending-completions.ts:751-769' },
 		lockModel: 'single lock task PENDING_COMPLETIONS_LOCK_TASK; the capture waits ≤2 s for it; the reconcile applies with no entry lock held, and the stale-sweep probe reads without taking it (lock-ordering invariant, src/background/pending-completions.ts:56-59)',
 		crashBehavior: 'atomic same-directory temp + rename (atomicWriteSwarmFile): a crash leaves the previous entry or the new one, never a torn file; an unparseable legacy entry is reaped (corrupt-discarded) by the next reconcile or capacity check; a capture that finds the store full also reaps entries parked more than 24 h away (stale-reaped)',
 		closePolicy: 'bounded, not self-emptying: an entry is removed when applied, applied-elsewhere (row carries a real terminal, even after a post-claim stale flip), superseded (row carries the synthetic stale liveness terminal, or terminalized without a terminal result), no-row-expired (15 min with no row), corrupt-discarded (unparseable/schema-invalid), or stale-reaped (only when a capture finds the store FULL: parked more than 24 h away from the capture instant, absolute distance, #4199 — a deliberate trade-off that may drop the replay copy of a still-live row rather than refuse every newer completion); an entry whose row store is unreadable, or whose application keeps failing against a still-live row, is RETAINED (exhausted is audited once at 5 attempts) until a later pass applies it or the row terminalizes (an exhausted or >24 h entry no longer shields its row from the stale sweep, so the row terminalizes and the entry retires as superseded). Every reconcile removal and every refused capture appends a pending_completion core event to .swarm/events.jsonl; a retained pass is not audited, nor is the completion observer deleting the parked copy when a live completion claims its row',
@@ -671,7 +671,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		legacyCompatibility: 'n/a',
 		healthSignal: 'pending_completion core events in .swarm/events.jsonl (applied / applied-elsewhere / superseded / no-row-expired / exhausted / corrupt-discarded / stale-reaped / capture-refused)',
 		owner: '#4094 (this change); capacity max-age reap #4199',
-		disposition: { kind: 'not-a-defect', proof: 'Hard bounds: 64 entries (capture cap; corrupt files and entries parked >24 h away reaped at capacity before refusing) / 131 072-char text / ≤256-file read scan / attempts saturating at 5 / 15-minute no-row TTL (src/background/pending-completions.ts:77-136).' },
+		disposition: { kind: 'not-a-defect', proof: 'Hard bounds: 64 entries (capture cap; corrupt files and entries parked >24 h away reaped at capacity before refusing) / 131 072-char text / ≤256-file read scan / attempts saturating at 5 / 15-minute no-row TTL (src/background/pending-completions.ts:80-139).' },
 	},
 	{
 		id: 'pr-monitor-subscriptions',
@@ -1027,11 +1027,11 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/background/workspace-snapshot.ts'],
 		writerCitations: [
-			'src/background/workspace-snapshot.ts:2407 captureWorkspaceSnapshotAsync — async twin persist path: after a successful capture the content digest is written to the .swarm-contained marker (:2467-2475)',
-			'src/background/workspace-snapshot.ts:2468 atomicWriteSwarmFile — validateSwarmPath(SNAPSHOT_DIGEST_MARKER_FILENAME)-contained atomic temp+rename; advisory by contract, a containment rejection or write failure never fails the capture (:2468-2469)',
+			'src/background/workspace-snapshot.ts:2477 captureWorkspaceSnapshotAsync — async twin persist path: after a successful capture the content digest is written to the .swarm-contained marker (:2489-2497)',
+			'src/background/workspace-snapshot.ts:2490 atomicWriteSwarmFile — validateSwarmPath(SNAPSHOT_DIGEST_MARKER_FILENAME)-contained atomic temp+rename; advisory by contract, a containment rejection or write failure never fails the capture (:2490-2491)',
 		],
 		readerCitations: [
-			'src/background/workspace-snapshot.ts:2490 shouldSkipSnapshot — single readFileSync of the marker, trim + exact compare; missing/malformed marker or candidate digest fails open to false (a skip can never suppress a capture)',
+			'src/background/workspace-snapshot.ts:2512 shouldSkipSnapshot — single readFileSync of the marker, trim + exact compare; missing/malformed marker or candidate digest fails open to false (a skip can never suppress a capture)',
 		],
 		schemaVersion: 'none — single sha256 hex line (64 lowercase hex chars + trailing newline)',
 		stateClass: 'derived-rebuildable',
@@ -1039,9 +1039,9 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		writeLimits: {
 			bound: 'ONE fixed-shape advisory marker per project root — 65 bytes (64-char sha256 hex + newline), atomically overwritten per capture; the write is skipped entirely whenever the digest is unchanged, so footprint is constant regardless of capture frequency',
 			scope: 'global',
-			citation: 'src/background/workspace-snapshot.ts:2467-2475',
+			citation: 'src/background/workspace-snapshot.ts:2489-2497',
 		},
-		readBound: { pattern: 'line-bounded', bound: 'single 65-byte marker read once per capture', sync: true, citation: 'src/background/workspace-snapshot.ts:2490-2504' },
+		readBound: { pattern: 'line-bounded', bound: 'single 65-byte marker read once per capture', sync: true, citation: 'src/background/workspace-snapshot.ts:2512-2526' },
 		lockModel: 'none — advisory marker; atomic temp+rename makes concurrent captures last-writer-wins and a raced stale value costs one redundant capture at worst',
 		crashBehavior: 'atomic temp+rename; a torn or lost marker fails open (shouldSkipSnapshot false) and the next capture rewrites it — the marker is advisory, never authoritative state',
 		closePolicy: 'archived then cleaned by /swarm close — the marker is a member of both ARCHIVE_ARTIFACTS and ACTIVE_STATE_TO_CLEAN (close.ts), so close preserves a copy in the archive and removes the live file',
@@ -1054,7 +1054,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		owner: '#2472',
 		disposition: {
 			kind: 'not-a-defect',
-			proof: 'Single fixed-shape 65-byte advisory marker, atomically overwritten per capture and skipped entirely when the content digest is unchanged; a missing, torn, or stale marker costs exactly one redundant capture because shouldSkipSnapshot fails open — constant footprint, no accumulation vector (src/background/workspace-snapshot.ts:2467-2475,2490-2504).',
+			proof: 'Single fixed-shape 65-byte advisory marker, atomically overwritten per capture and skipped entirely when the content digest is unchanged; a missing, torn, or stale marker costs exactly one redundant capture because shouldSkipSnapshot fails open — constant footprint, no accumulation vector (src/background/workspace-snapshot.ts:2489-2497,2490-2504).',
 		},
 	},
 	{

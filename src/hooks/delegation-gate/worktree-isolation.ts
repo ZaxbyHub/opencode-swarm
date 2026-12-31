@@ -242,6 +242,8 @@ export interface StandardWorktreeDispatch {
 	laneIndex: number;
 	/** Configured worktree-dir override, so cleanup trusts the same base. */
 	worktree_dir?: string;
+	/** When the lane was handed to this launch (#4331: tells old from new). */
+	provisionedAt?: number;
 }
 
 export interface StandardWorktreeSettlementOptions
@@ -648,15 +650,21 @@ export type SupersedingLaneOwner =
  *    lock, before `provisionWorktree`) and map registration. NO age test: the
  *    collision-ownership contract is path-liveness-wins, and a false skip only
  *    retains a lane (never destroys one).
+ *
+ * `launchedAfter` (#4331) skips owners that are known to be older. A settlement
+ * passes it, because there a leftover entry would stop the merge of good work.
  */
 export function findSupersedingLaneDispatch(
 	directory: string,
 	callID: string,
 	worktreePath: string,
 	branchName: string,
+	launchedAfter?: number,
 ): SupersedingLaneOwner | undefined {
+	const isOlder = (at: number | undefined) =>
+		launchedAfter !== undefined && at !== undefined && at <= launchedAfter;
 	for (const [otherCallID, dispatch] of standardWorktreeByCallID) {
-		if (otherCallID === callID) continue;
+		if (otherCallID === callID || isOlder(dispatch.provisionedAt)) continue;
 		if (
 			sameProjectRoot(dispatch.handle.worktreePath, worktreePath) ||
 			dispatch.handle.branchName === branchName
@@ -665,7 +673,7 @@ export function findSupersedingLaneDispatch(
 		}
 	}
 	for (const [otherCallID, record] of awaitingMergeByCallID) {
-		if (otherCallID === callID) continue;
+		if (otherCallID === callID || isOlder(record.queuedAt)) continue;
 		if (
 			sameProjectRoot(record.worktreePath, worktreePath) ||
 			record.branch === branchName
@@ -678,7 +686,7 @@ export function findSupersedingLaneDispatch(
 		return { kind: 'uncertain', reason: scan.reason };
 	}
 	for (const owner of scan.owners) {
-		if (owner.callID === callID) continue;
+		if (owner.callID === callID || isOlder(owner.createdAt)) continue;
 		// v3 markers carry the exact lane identity; older markers cannot name this
 		// lane's branch, and a same-session same-task marker for another callID is
 		// exactly the re-provision signal (ignore markers for other lanes).
@@ -2233,6 +2241,7 @@ export async function precreateStandardWorktreeSession(args: {
 	ensureAgentSession(childSessionId, 'coder', handle.worktreePath);
 	recordSessionWorkspaceRoot(childSessionId, handle.worktreePath);
 	rememberStandardWorktreeDispatch({
+		provisionedAt: Date.now(),
 		callID: args.callID,
 		parentSessionID: args.parentSessionID,
 		childSessionId,
