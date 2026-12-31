@@ -2768,8 +2768,8 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			'src/hooks/knowledge-receipt-ledger.ts:3779 validateAndCommitTerminalBatch',
 			'src/hooks/knowledge-receipt-ledger.ts:4947 commitPhaseClosed',
 			'src/hooks/knowledge-receipt-ledger.ts:5148 compactIfNeeded',
-			'src/hooks/knowledge-receipt-ledger.ts:5189 recoverOversizedJournal (repair of a journal over its read limit)',
-			'src/hooks/knowledge-receipt-ledger.ts:5227 ensureLegacyCutover',
+			'src/hooks/knowledge-receipt-ledger.ts:5191 recoverOversizedJournal (repair of a journal over its read limit)',
+			'src/hooks/knowledge-receipt-ledger.ts:5231 ensureLegacyCutover',
 		],
 		readerCitations: [
 			'src/hooks/knowledge-receipt-ledger.ts:4566 queryLiveMemberships',

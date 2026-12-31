@@ -5174,9 +5174,11 @@ async function compactIfNeeded(
 		!underPressure
 	)
 		return;
-	const rows: ArchiveSummary[] = [...retention.settled, ...retention.aged];
+	// `concat`, not `push(...rows)`: a large journal has more rows than a call
+	// accepts as arguments.
+	let rows: ArchiveSummary[] = [...retention.settled, ...retention.aged];
 	if (aboveHighMark) {
-		rows.push(...takeUntilLowMark(state, rows, retention.pressure));
+		rows = rows.concat(takeUntilLowMark(state, rows, retention.pressure));
 	}
 	await rewriteJournal(paths, state, withArchivableLifecycles(state, rows));
 }
@@ -5197,8 +5199,10 @@ async function recoverOversizedJournal(
 		nowMs: _internals.nowMs(),
 		includeRecent: true,
 	});
-	const rows: ArchiveSummary[] = [...retention.settled, ...retention.aged];
-	rows.push(...takeUntilLowMark(state, rows, retention.pressure));
+	const settled: ArchiveSummary[] = [...retention.settled, ...retention.aged];
+	const rows = settled.concat(
+		takeUntilLowMark(state, settled, retention.pressure),
+	);
 	const archives = await ensureArchives(paths, state);
 	const before = receiptIdentity(state, archives);
 	const liveBefore = state.memberships.size + state.emptyTraces.size;
