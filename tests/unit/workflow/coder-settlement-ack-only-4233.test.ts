@@ -13,7 +13,6 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { captureWorkspaceSnapshot } from '../../../src/background/workspace-snapshot.js';
-import { writeTaskEvidencePairSync } from '../../../src/evidence/authenticated-file.js';
 import {
 	_internals as gateEvidenceInternals,
 	readTaskEvidence,
@@ -25,13 +24,15 @@ import {
 	settleCoderDispatch,
 	_internals as settlementInternals,
 } from '../../../src/workflow/coder-settlement.js';
-import {
-	commitWorkflowWalHead,
-	removeWorkflowWalHead,
-} from '../../../src/workflow/workflow-wal-file.js';
+import { removeWorkflowWalHead } from '../../../src/workflow/workflow-wal-file.js';
 import { parseCoderSettlementWal } from '../../../src/workflow/workflow-wal-schema.js';
 import { writeApprovedPlan } from '../../helpers/approved-plan.js';
 import { createSafeTestDir } from '../../helpers/safe-test-dir.js';
+import {
+	sealDiskWalHead,
+	writeAndSealWal,
+	writeEvidencePairAutoChain,
+} from '../../helpers/stage-b-auth-evidence.js';
 
 const TASK_ID = '1.1';
 const TID = 'coder:call-ack-only-4233';
@@ -110,45 +111,12 @@ function stripSettlementIdentity(): void {
 	delete evidence.workflow.settledTransitionKeys;
 	delete evidence.workflow.settledCoderDispatchIds;
 	delete evidence.workflow.settledCoderDispatchIdsEvicted;
-	// #4240: re-seal the authenticated pair after patching the evidence bytes so
-	// the fail-closed reader does not quarantine the patched fixture.
-	const chainPath = path.join(
-		directory,
-		'.swarm',
-		'evidence',
-		'task-gate-requirements',
-		`${TASK_ID}.jsonl`,
-	);
-	writeTaskEvidencePairSync(
-		directory,
-		TASK_ID,
-		Buffer.from(JSON.stringify(evidence, null, 2)),
-		fs.existsSync(chainPath) ? fs.readFileSync(chainPath) : null,
-	);
+	writeEvidencePairAutoChain(directory, TASK_ID, JSON.stringify(evidence));
 }
-
 function forceWalState(state: 'PREPARED' | 'COMMITTED'): void {
-	const serialized = JSON.stringify({ ...readWalJson(), state });
-	fs.writeFileSync(walPath(), serialized);
-	// #4240: re-seal the head over the patched WAL bytes.
-	commitWorkflowWalHead(
-		'coder-settlement',
-		walPath(),
-		TASK_ID,
-		Buffer.from(serialized),
-	);
+	const wal = { ...readWalJson(), state };
+	writeAndSealWal('coder-settlement', walPath(), TASK_ID, JSON.stringify(wal));
 }
-
-/** #4240: re-seal the head over whatever WAL bytes are currently on disk. */
-function sealCurrentWal(): void {
-	commitWorkflowWalHead(
-		'coder-settlement',
-		walPath(),
-		TASK_ID,
-		fs.readFileSync(walPath()),
-	);
-}
-
 beforeEach(async () => {
 	resetSwarmState();
 	settlementInternals.liveDispatches.clear();
@@ -165,7 +133,6 @@ afterEach(() => {
 	resetSwarmState();
 	cleanup();
 });
-
 describe('ackOnly replay of a COMMITTED settlement (#4233 AC3)', () => {
 	test('R6-3 keyed: no-mutation replay after an id-less verifier dispatch is acked with no second charge and no write', async () => {
 		await begin();
@@ -186,9 +153,7 @@ describe('ackOnly replay of a COMMITTED settlement (#4233 AC3)', () => {
 		expect(readWalJson().state).toBe('COMMITTED');
 		const walBefore = walBytes();
 		const evidenceBefore = evidenceBytes();
-
 		const replay = await noMutation();
-
 		expect(replay.ackOnly).toBe(true);
 		expect(replay.alreadyApplied).toBe(true);
 		expect(replay.accepted).toBe(false);
@@ -197,7 +162,6 @@ describe('ackOnly replay of a COMMITTED settlement (#4233 AC3)', () => {
 		expect(evidenceBytes()).toBe(evidenceBefore);
 		expect(replay.evidence.workflow?.lastOutcome).toBe('dispatch_attempted');
 	});
-
 	test('R6-3 unkeyed (pre-fix evidence shape): the same replay re-applies and charges a second time, with no ackOnly', async () => {
 		await begin();
 		await noMutation();
@@ -206,9 +170,7 @@ describe('ackOnly replay of a COMMITTED settlement (#4233 AC3)', () => {
 		expect((await workflow()).settledTransitionKeys).toBeUndefined();
 		expect((await workflow()).settledCoderDispatchIds).toBeUndefined();
 		expect((await workflow()).retryCount).toBe(1);
-
 		const replay = await noMutation();
-
 		expect(replay.ackOnly).toBeUndefined();
 		expect(replay.alreadyApplied).toBe(false);
 		expect((await workflow()).retryCount).toBe(2);
@@ -220,7 +182,6 @@ describe('ackOnly replay of a COMMITTED settlement (#4233 AC3)', () => {
 		expect((await noMutation()).ackOnly).toBe(true);
 		expect((await workflow()).retryCount).toBe(2);
 	});
-
 	test('R5-1: a COMMITTED accepted WAL replayed after gate_recorded is acked, evidence and WAL untouched', async () => {
 		await begin();
 		const first = await accepted();
@@ -313,9 +274,6 @@ describe('ackOnly replay of a COMMITTED settlement (#4233 AC3)', () => {
 		expect((await workflow()).retryCount).toBe(1);
 
 		fs.rmSync(walPath());
-		// #4240 R3: removing the WAL file strands its authenticated head, which
-		// the fail-closed reader would read as a deletion-after-commit. Clear the
-		// head too so the fresh round below starts from a genuine absence.
 		removeWorkflowWalHead('coder-settlement', walPath(), TASK_ID);
 		settlementInternals.liveDispatches.clear();
 		// Fresh accepted round on the same task at its current generation.
@@ -375,7 +333,7 @@ describe('ackOnly replay of a COMMITTED settlement (#4233 AC3)', () => {
 				abortReason: 'test abort',
 			}),
 		);
-		sealCurrentWal();
+		sealDiskWalHead('coder-settlement', walPath(), TASK_ID);
 		await expect(noMutation()).rejects.toThrow(
 			'CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT',
 		);
@@ -467,7 +425,7 @@ describe('infraFailure on the settlement WAL (#4233 AC4, R3-8)', () => {
 				settlementFailed: false,
 			}),
 		);
-		sealCurrentWal();
+		sealDiskWalHead('coder-settlement', walPath(), TASK_ID);
 		await noMutation({ infraFailure: true });
 		expect('infraFailure' in readWalJson()).toBe(false);
 		expect((await workflow()).retryCount).toBe(1);

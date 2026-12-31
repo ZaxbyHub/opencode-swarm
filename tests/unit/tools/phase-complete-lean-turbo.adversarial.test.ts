@@ -25,10 +25,6 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { closeAllProjectDbs } from '../../../src/db/project-db';
 import {
-	evidenceRecordBinding,
-	writeAuthenticatedRecordSync,
-} from '../../../src/evidence/authenticated-file';
-import {
 	ensureAgentSession,
 	recordPhaseAgentDispatch,
 	resetSwarmState,
@@ -40,7 +36,11 @@ import type {
 	LeanTurboPersistedState,
 } from '../../../src/turbo/lean/state';
 import { writePersisted } from '../../../src/turbo/lean/state';
-import { writeLeanDiffEvidence } from '../../helpers/lean-phase-evidence';
+import {
+	sealLeanRecord,
+	writeLeanDiffEvidence,
+} from '../../helpers/lean-phase-evidence';
+import { writeReviewerAndCriticEvidence } from '../../helpers/stage-b-auth-evidence';
 
 const { phase_complete } = await import('../../../src/tools/phase-complete');
 
@@ -207,60 +207,25 @@ function writeValidTurboState(
 		JSON.stringify(persisted, null, 2),
 	);
 }
-
 function writeLaneEvidence(dir: string, phase: number, laneId: string): void {
-	// #4240 R4: seal the lane record (terminal status) through the authenticated
-	// boundary so the real lane reader counts it as completion evidence.
-	const rel = `.swarm/evidence/${phase}/lean-turbo/${laneId}.json`;
-	writeAuthenticatedRecordSync(
-		evidenceRecordBinding(dir, {
-			phase: String(phase),
-			recordFamily: 'lean-turbo-lane',
-			relativePath: rel,
-			taskId: laneId,
+	sealLeanRecord(
+		dir,
+		phase,
+		'lean-turbo-lane',
+		`.swarm/evidence/${phase}/lean-turbo/${laneId}.json`,
+		JSON.stringify({
+			laneId,
+			phase,
+			status: 'completed',
+			timestamp: new Date().toISOString(),
 		}),
-		rel,
-		Buffer.from(
-			JSON.stringify({
-				laneId,
-				phase,
-				status: 'completed',
-				timestamp: new Date().toISOString(),
-			}),
-		),
-	);
-}
-
-/**
- * #4240 R1: seal APPROVED reviewer + critic records. The phase-ready gate now
- * reads verdicts from authenticated evidence, so the success-path tests need
- * these or the reviewer/critic gates block first.
- */
-function writeReviewerAndCriticEvidence(dir: string, phase: number): void {
-	writeAuthenticatedRecordSync(
-		evidenceRecordBinding(dir, {
-			phase: String(phase),
-			recordFamily: 'lean-turbo-reviewer',
-			relativePath: `.swarm/evidence/${phase}/lean-turbo-reviewer.json`,
-		}),
-		`.swarm/evidence/${phase}/lean-turbo-reviewer.json`,
-		Buffer.from(JSON.stringify({ phase, verdict: 'APPROVED', reason: null })),
-	);
-	writeAuthenticatedRecordSync(
-		evidenceRecordBinding(dir, {
-			phase: String(phase),
-			recordFamily: 'lean-turbo-critic',
-			relativePath: `.swarm/evidence/${phase}/lean-turbo-critic.json`,
-		}),
-		`.swarm/evidence/${phase}/lean-turbo-critic.json`,
-		Buffer.from(JSON.stringify({ phase, verdict: 'APPROVED', reason: null })),
+		laneId,
 	);
 }
 
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
-
 describe('phase_complete — Lean Turbo adversarial', () => {
 	let tempDir: string;
 	let originalCwd: string;
@@ -389,7 +354,6 @@ describe('phase_complete — Lean Turbo adversarial', () => {
 		]);
 		writeLaneEvidence(tempDir, 1, 'lane-1');
 		writeReviewerAndCriticEvidence(tempDir, 1);
-
 		const result = JSON.parse(
 			await phase_complete.execute({ phase: 1, sessionID: 'sess1' }),
 		);
@@ -774,7 +738,6 @@ describe('phase_complete — Lean Turbo adversarial', () => {
 		]);
 		writeLaneEvidence(tempDir, 1, 'lane-1');
 		writeReviewerAndCriticEvidence(tempDir, 1);
-
 		// Degraded task is in lane-1, which is completed
 		const turboPath = path.join(tempDir, '.swarm', 'turbo-state.json');
 		const state = JSON.parse(fs.readFileSync(turboPath, 'utf-8'));

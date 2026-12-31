@@ -29,8 +29,8 @@ import {
 	recoverCoderSettlement,
 	settleCoderDispatch,
 } from '../../../src/workflow/coder-settlement';
-import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file';
 import type { MergeOperationProvenance } from '../../../src/worktree/merge';
+import { writeAndSealWal } from '../../helpers/stage-b-auth-evidence';
 import { canonicalTmpDir } from '../../helpers/tmpdir.js';
 import { registerDoomedBaselineWorktreeRecoveryTest } from './coder-settlement-doomed-baseline-recovery-case';
 
@@ -193,14 +193,7 @@ function writePreparedWal(
 		null,
 		2,
 	)}\n`;
-	fs.writeFileSync(walPath(fixture), serialized);
-	// #4240: re-seal the head over the patched WAL bytes.
-	commitWorkflowWalHead(
-		'coder-settlement',
-		walPath(fixture),
-		TASK_ID,
-		Buffer.from(serialized),
-	);
+	writeAndSealWal('coder-settlement', walPath(fixture), TASK_ID, serialized);
 }
 
 function branchExists(fixture: Fixture): boolean {

@@ -23,6 +23,7 @@ import {
 	sealLeanRecord,
 	writeLeanDiffEvidence,
 } from '../../../helpers/lean-phase-evidence';
+import { mockLeanVerdictsApproved } from '../../../helpers/stage-b-auth-evidence';
 
 // --- Source module imports (for behavioral testing with _internals seams) ---
 
@@ -459,27 +460,12 @@ describe('Lean Turbo runtime conformance', () => {
 					}),
 				);
 
-				// Mock the _internals.readCriticEvidence to return APPROVED
-				// (the real function reads from .swarm/evidence/{phase}/lean-turbo-critic.json
-				// which we haven't created — so mock it to avoid ENOENT)
-				const originalReadCriticEvidence =
-					phaseReadyInternals.readCriticEvidence;
-				phaseReadyInternals.readCriticEvidence = mock(() => ({
-					phase: 1,
-					verdict: 'APPROVED',
-					reason: null,
-					timestamp: new Date().toISOString(),
-				}));
-				// #4240 R1: the reviewer gate also reads authenticated evidence;
-				// mock it APPROVED for the same reason.
-				const originalReadReviewerEvidence =
-					phaseReadyInternals.readReviewerEvidence;
-				phaseReadyInternals.readReviewerEvidence = mock(() => ({
-					phase: 1,
-					verdict: 'APPROVED',
-					reason: null,
-					timestamp: new Date().toISOString(),
-				}));
+				// #4240 R1: the reviewer + critic gates read authenticated evidence;
+				// mock both APPROVED so the lean gate is the only one under test.
+				const restoreVerdicts = mockLeanVerdictsApproved(
+					phaseReadyInternals,
+					1,
+				);
 
 				try {
 					// Execute phase_complete with Lean Turbo active — should succeed
@@ -495,9 +481,7 @@ describe('Lean Turbo runtime conformance', () => {
 					// (may still succeed, be incomplete, etc. depending on other gates)
 					expect(parsed.status).not.toBe('blocked');
 				} finally {
-					phaseReadyInternals.readCriticEvidence = originalReadCriticEvidence;
-					phaseReadyInternals.readReviewerEvidence =
-						originalReadReviewerEvidence;
+					restoreVerdicts();
 				}
 			} finally {
 				fs.rmSync(dir, { recursive: true, force: true });

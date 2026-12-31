@@ -396,7 +396,6 @@ describe('replay dedup through the durable evidence file (#4233 AC3)', () => {
 		delete raw.workflow.settledTransitionKeys;
 		delete raw.workflow.settledCoderDispatchIds;
 		fs.writeFileSync(fx.file(), JSON.stringify(raw, null, 2));
-		// #4240: re-seal the patched evidence pair so the reader accepts it.
 		resealEvidence(fx.dir(), '1.1');
 		await t(event);
 		expect(wf().retryCount).toBe(2);
@@ -471,7 +470,6 @@ describe('replay dedup through the durable evidence file (#4233 AC3)', () => {
 		);
 		raw.workflow.supersededCoderDispatchIds = seed(32, (i) => `coder:old-${i}`);
 		fs.writeFileSync(fx.file(), JSON.stringify(raw, null, 2));
-		// #4240: re-seal the patched evidence pair so the reader accepts it.
 		resealEvidence(fx.dir(), '1.1');
 
 		await t(dispatch('coder:open-1'));

@@ -8,7 +8,6 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Plan, Task } from '../../../src/config/plan-schema';
-import { writeTaskEvidencePair } from '../../../src/evidence/authenticated-file';
 import {
 	computeExternalDeclarationDigest,
 	type ExternalEvidenceBundle,
@@ -39,6 +38,7 @@ import {
 } from '../../../src/workflow/workflow-wal-file';
 import type { TaskTerminalWal } from '../../../src/workflow/workflow-wal-schema';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
+import { writeEvidencePairAutoChain } from '../../helpers/stage-b-auth-evidence';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const TITLE = 'Issue 3422 external evidence fixture';
@@ -360,23 +360,7 @@ describe('issue #3422 — external evidence terminal path', () => {
 				workflow: Record<string, unknown>;
 			};
 			forged.workflow.externalEvidence = forgedBundle;
-			// #4240: re-seal the forged bundle through the authenticated pair writer
-			// so the attack shape stays byte-authenticated; the gate must still refuse
-			// it on content (missing pre_check), not on a head mismatch.
-			const chainPath = path.join(
-				directory,
-				'.swarm',
-				'evidence',
-				'task-gate-requirements',
-				`${TASK_ID}.jsonl`,
-			);
-			await writeTaskEvidencePair(
-				directory,
-				TASK_ID,
-				Buffer.from(JSON.stringify(forged)),
-				fs.existsSync(chainPath) ? fs.readFileSync(chainPath) : null,
-			);
-
+			writeEvidencePairAutoChain(directory, TASK_ID, JSON.stringify(forged));
 			const result = await completeTask();
 			expect(result.success, candidate.label).toBe(false);
 			expect(result.errors?.[0], candidate.label).toContain(

@@ -37,10 +37,10 @@ import {
 	_internals as settlementInternals,
 } from '../../../src/workflow/coder-settlement';
 import { classifySettlementWalState } from '../../../src/workflow/task-recovery-status';
-import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { openEpicForTest } from '../../helpers/epic-lifecycle';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
+import { sealDiskWalHead } from '../../helpers/stage-b-auth-evidence';
 import { freezeClock, type Restore } from '../../helpers/test-clock';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 import { createStartProject } from '../epic/start-fixture';
@@ -195,14 +195,8 @@ describe('stale in-process claim: guards, listing contract, failed recovery, rec
 		path.join(directory, '.swarm', 'coder-settlements', `${id}.json`);
 	const readWal = (id: string) =>
 		JSON.parse(fs.readFileSync(walFile(id), 'utf8')) as Record<string, unknown>;
-	// #4240: re-seal the head over the WAL bytes currently on disk for `id`.
 	const sealWal = (id: string) =>
-		commitWorkflowWalHead(
-			'coder-settlement',
-			walFile(id),
-			id,
-			fs.readFileSync(walFile(id)),
-		);
+		sealDiskWalHead('coder-settlement', walFile(id), id);
 	const t0 = () => Date.parse(String(readWal('1.1').recordedAt));
 	const releaseEvents = () =>
 		eventsOf(directory, 'coder_settlement').filter(

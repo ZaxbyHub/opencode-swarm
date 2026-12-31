@@ -14,10 +14,8 @@ import {
 	swarmState,
 } from '../state';
 
-// #4240: publish a flat evidence record through the authenticated boundary so
-// checkReviewerGate sees it as authoritative.
+// #4240: publish a flat evidence record through the authenticated boundary.
 function writeEvidenceRaw(taskId: string, evidence: unknown): void {
-	mkdirSync(path.join(tmpDir, '.swarm', 'evidence'), { recursive: true });
 	writeTaskEvidencePairSync(
 		tmpDir,
 		taskId,

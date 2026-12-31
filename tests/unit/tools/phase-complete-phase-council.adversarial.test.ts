@@ -6,16 +6,13 @@ import { PlanSchema } from '../../../src/config/plan-schema';
 import { computeCouncilReviewIdentity } from '../../../src/council/council-review-identity';
 import { setGatesForIdentity } from '../../../src/db/qa-gate-profile';
 import {
-	evidenceRecordBinding,
-	writeAuthenticatedRecordSync,
-} from '../../../src/evidence/authenticated-file';
-import {
 	ensureAgentSession,
 	recordPhaseAgentDispatch,
 	resetSwarmState,
 } from '../../../src/state';
 import { executePhaseComplete } from '../../../src/tools/phase-complete';
 import { createIsolatedTestEnv } from '../../helpers/isolated-test-env';
+import { writePhaseCouncilRecord } from '../../helpers/stage-b-auth-evidence';
 
 let tempDir: string;
 let cleanupEnv: () => void;
@@ -132,9 +129,6 @@ function writePhaseCouncil(options: {
 	timestamp?: string;
 	phaseNumber?: number;
 }) {
-	const evidencePath = join(tempDir, '.swarm', 'evidence', '1');
-	mkdirSync(evidencePath, { recursive: true });
-	const ts = options.timestamp ?? new Date().toISOString();
 	// Identity bound to the ACTUAL phase being completed (1), mirroring what
 	// the gate recomputes; wrong-phase-number entries must surface the
 	// precise PHASE_COUNCIL_PHASE_MISMATCH, not an identity failure.
@@ -147,43 +141,16 @@ function writePhaseCouncil(options: {
 		plan,
 		config: loadPluginConfig(tempDir).council,
 	});
-	const rel = '.swarm/evidence/1/phase-council.json';
-	const bytes = Buffer.from(
-		JSON.stringify({
-			schema_version: '1.0.0',
-			task_id: 'phase-1',
-			created_at: ts,
-			updated_at: ts,
-			entries: [
-				{
-					type: 'phase-council',
-					phase_number: options.phaseNumber ?? 1,
-					scope: 'phase',
-					timestamp: ts,
-					verdict: options.verdict,
-					quorumSize: options.quorumSize ?? 3,
-					requiredFixes: [],
-					advisoryNotes: [],
-					advisoryFindings: [],
-					roundNumber: 1,
-					allCriteriaMet: true,
-					identity_version: identity.version,
-					review_hash: identity.reviewHash,
-					policy_digest: identity.policyDigest,
-					identity_digest: identity.identityDigest,
-				},
-			],
-		}),
-	);
 	// #4240: the phase-council gate authenticates this record; seal it.
-	writeAuthenticatedRecordSync(
-		evidenceRecordBinding(tempDir, {
-			phase: '1',
-			recordFamily: 'phase-council',
-			relativePath: rel,
-		}),
-		rel,
-		bytes,
+	writePhaseCouncilRecord(
+		tempDir,
+		{
+			phaseNumber: options.phaseNumber ?? 1,
+			verdict: options.verdict,
+			quorumSize: options.quorumSize ?? 3,
+		},
+		identity,
+		options.timestamp ?? new Date().toISOString(),
 	);
 }
 
@@ -209,11 +176,8 @@ async function phaseComplete() {
 
 beforeEach(() => {
 	resetSwarmState();
-	// The isolated env redirects XDG/HOME roots into one temp dir so the config
-	// loader never reads the developer's ~/.config/opencode and the hive path
-	// never lands in the real ~/.local/share (cleanup closes the DB). #4240: the
-	// authenticated-file key must live OUTSIDE the project root, so the project
-	// root is a SUBDIR of the isolated config dir — not the config dir itself.
+	// Isolated env keeps config/hive out of the real home; #4240: the project
+	// root is a SUBDIR of the config dir so the auth key lives outside it.
 	const env = createIsolatedTestEnv();
 	cleanupEnv = env.cleanup;
 	tempDir = join(env.configDir, 'project');

@@ -22,9 +22,7 @@ import {
 	swarmState,
 } from './state';
 
-// #4240: publish a flat evidence record through the authenticated boundary so
-// rehydration sees it as authoritative. A headless flat write is legacy and is
-// not rehydrated.
+// #4240: publish a flat evidence record through the authenticated boundary.
 function writeEvidenceRaw(taskId: string, text: string): void {
 	writeTaskEvidencePairSync(tmpDir, taskId, Buffer.from(text), null);
 }
@@ -161,12 +159,7 @@ function writeEvidence(
 			updatedAt: '2026-08-14T00:00:00.000Z',
 		},
 	};
-	writeTaskEvidencePairSync(
-		tmpDir,
-		taskId,
-		Buffer.from(JSON.stringify(evidence)),
-		null,
-	);
+	writeEvidenceRaw(taskId, JSON.stringify(evidence));
 }
 
 // State order for comparison

@@ -33,10 +33,10 @@ import {
 	recoverStaleCoderSettlements,
 	_internals as settlementInternals,
 } from '../../../src/workflow/coder-settlement';
-import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file';
 import type { CoderSettlementWal } from '../../../src/workflow/workflow-wal-schema';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
+import { sealWalObject } from '../../helpers/stage-b-auth-evidence';
 import {
 	createStaleWorktreeFixture,
 	git as fixtureGit,
@@ -118,16 +118,7 @@ function writeWalProcessId(
 ): void {
 	const wal = readWalJson(directory, taskId);
 	wal.processId = processId;
-	const serialized = JSON.stringify(wal);
-	const target = walPath(directory, taskId);
-	fs.writeFileSync(target, serialized);
-	// #4240: re-seal the head over the patched WAL bytes.
-	commitWorkflowWalHead(
-		'coder-settlement',
-		target,
-		taskId,
-		Buffer.from(serialized),
-	);
+	sealWalObject('coder-settlement', walPath(directory, taskId), taskId, wal);
 }
 
 type SettlementEvent = Record<string, unknown>;
