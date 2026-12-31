@@ -1,3 +1,0 @@
-## Fixed
-
-- The destructive-command guard now blocks residual unread-verb spellings that previously slipped through: a verb produced by command substitution (`$(printf rm) -rf ...`), a quoted cmd.exe `if` body, brace/parameter-expansion verb spellings (`m{k,}link`, `mk${x}link`), `trap` and process-substitution `source` payloads, `tcsh`/`csh`/`script -c` launcher payloads, and quoted multi-word `mklink` link names. (#4072, #4077, #4082)
