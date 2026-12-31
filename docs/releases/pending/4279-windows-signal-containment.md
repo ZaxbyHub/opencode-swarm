@@ -10,8 +10,9 @@ group stayed alive after the runner had ended. A `set -m` job and a nested `time
   environment of the check. The processes that the check starts inherit it.
 - After a signal on Windows, the runner stops the process group as before. It then stops each
   process that Git Bash can see and whose environment holds the marker of that run.
-- The runner does not select a process by its name, its folder or its command line. A process
-  that the check did not start stays alive.
+- The runner does not select a process by its name, its folder or its command line. This new
+  step sends KILL only, and to one process at a time, so a process that the check did not start
+  stays alive.
 - If the runner can still see a marked process at the end, it prints a message.
 
 ## Why
@@ -33,6 +34,10 @@ None.
   the running processes several times.
 - Some processes are not found, and no message tells you: a process that clears its environment
   (`env -i`), a suspended process, and a native Windows process that another native program
-  started when that program has already ended (for example with `Start-Process`).
+  started when that program has already ended (for example with `Start-Process`) or ends in this
+  step.
+- The stop of the process group did not change. It sends TERM first, and Git Bash passes TERM on
+  to every process that Windows lists as a child of a native process in the group. Windows
+  reuses process numbers, so in rare cases that can be an unrelated process.
 - A process outside the check's group can still stay alive after a deadline or a normal end, and
   after a signal on Linux and macOS. #4349 tracks the deadline.
