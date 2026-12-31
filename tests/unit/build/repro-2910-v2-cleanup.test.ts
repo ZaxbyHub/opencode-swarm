@@ -1,7 +1,7 @@
 /**
  * Runs scripts/repro-2910-v2.mjs against a stub `dist/`. CI reads only the exit
- * code, so a cleanup() that never settles, a setup() that is always slow and a
- * setup() that hangs must each end with 1.
+ * code, so a cleanup() that never settles and a setup() that is always slow,
+ * hangs or returns no cleanup function must each end with 1.
  */
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -36,8 +36,10 @@ export default {
 		await ctx.command.transform(() => {});
 		await ctx.tool.transform(() => {});
 		await ctx.session.hook('context');
-		return () =>
-			++calls === ${hangOn} ? new Promise(() => {}) : Promise.resolve();
+		return () => {
+			writeFileSync('cleanup-calls', String(++calls));
+			return calls === ${hangOn} ? new Promise(() => {}) : Promise.resolve();
+		};
 	},
 };
 `;
@@ -105,24 +107,51 @@ describe('repro-2910-v2: a setup() that must fail the check', () => {
 		expect(run.status).toBe(1);
 	}, 90_000);
 
-	test.each([
-		['first', 1],
-		['second (after a good first)', 2],
-	])(
-		'that never settles on the %s call ends with exit 1 and no further try',
-		(_name, hangOnSetup) => {
-			const run = runRepro(
-				0,
-				{},
-				`if (setups === ${hangOnSetup}) await new Promise(() => {});`,
-			);
+	test('that never settles after a good first call ends with exit 1 and no further try', () => {
+		const run = runRepro(
+			0,
+			{},
+			'if (setups === 2) await new Promise(() => {});',
+		);
 
-			expect(run.stderr).toContain(
-				`rep ${hangOnSetup} hung past the 10000ms race`,
-			);
-			expect(run.stdout).not.toContain(`rep=${hangOnSetup + 1}`);
-			expect(run.status).toBe(1);
-		},
-		90_000,
-	);
+		expect(run.stderr).toContain('rep 2 hung past the 10000ms race');
+		expect(run.stdout).not.toContain('rep=3');
+		expect(run.status).toBe(1);
+	}, 90_000);
+
+	// The race timer starts after this block ends, so only the measured time
+	// shows the hang.
+	test('that blocks the event loop past the hang guard ends with exit 1 and no further try', () => {
+		const run = runRepro(
+			0,
+			{},
+			'if (setups === 1) { const end = Date.now() + 10_500; while (Date.now() < end); }',
+		);
+
+		expect(run.stderr).toContain(
+			'rep 1 took longer than the SETUP_RACE_MS=10000ms hang guard',
+		);
+		expect(run.stdout).not.toContain('rep=2');
+		expect(run.status).toBe(1);
+	}, 90_000);
+
+	test('that returns no cleanup function on an earlier try ends with exit 1', () => {
+		const run = runRepro(0, {}, 'if (setups === 1) return;');
+
+		expect(run.stderr).toContain(
+			'setup() rep 1 did not return a cleanup function',
+		);
+		expect(run.status).toBe(1);
+	}, 90_000);
 });
+
+test('repro-2910-v2 passes on the third try and cleans up all three', () => {
+	const run = runRepro(0, {}, 'if (setups < 3) await delay(600);');
+
+	expect(run.stdout).toContain('tries=3/5');
+	for (const rep of [1, 2, 3]) {
+		expect(run.stdout).toContain(`rep${rep}=`);
+	}
+	expect(readFileSync(join(run.root, 'cleanup-calls'), 'utf8')).toBe('3');
+	expect(run.status).toBe(0);
+}, 90_000);

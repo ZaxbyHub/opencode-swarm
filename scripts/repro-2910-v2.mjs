@@ -16,12 +16,14 @@
  *     400 — the SAME deadline as scripts/repro-704.mjs
  *     (repro-2910-v2-timing.mjs, issue #4374). A short slow period of the
  *     machine passes on a later try; a real slowdown is slow on every try and
- *     fails. A try that outlasts SETUP_RACE_MS fails at once, without more
- *     tries.
+ *     fails. A try that outlasts SETUP_RACE_MS fails the run without more
+ *     tries, also after a good try: at once when setup() does not settle, and
+ *     when it returns if it blocked the event loop. Every try must return a
+ *     cleanup function.
  *   Test 3 — Registration engagement: the recording ctx must observe the
  *     agent, command, and tool registration surfaces touched.
  *     Each rep prints when setup() touched each surface.
- *   Test 4 — Clean cleanup: the returned cleanup must resolve within
+ *   Test 4 — Clean cleanup: every returned cleanup must resolve within
  *     BUDGET_MS (a hung dispose would wedge the host's plugin unload).
  *
  * AUTO-BUILD: if dist/index.js is missing at the repo root, `bun run build`
@@ -57,6 +59,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import {
 	decideTiming,
+	describeFailure,
 	describeTiming,
 	TIMING_MAX_TRIES,
 } from './repro-2910-v2-timing.mjs';
@@ -70,9 +73,10 @@ const DIST = resolve(ROOT, 'dist', 'index.js');
 // the v2 adapter is the dual-shape twin of that path and gets no extra slack.
 const TIMING_DEADLINE_MS = 400;
 
-// Per-rep unbounded-hang guard for the setup() await. NOT the assert (the
-// assert is the fastest rep vs TIMING_DEADLINE_MS): a rep that cannot resolve
-// within this race is the true #704 class and fails the run outright.
+// Per-rep unbounded-hang guard. NOT the assert (the assert is the fastest rep
+// vs TIMING_DEADLINE_MS): a rep that cannot resolve within this race, or whose
+// measured time is over it (a synchronous block runs before the race timer
+// starts), is the true #704 class and fails the run outright.
 const SETUP_RACE_MS = 10_000;
 
 // Test 4 overall budget for the cleanup() resolution.
@@ -413,22 +417,20 @@ async function main() {
 		const elapsedMs = performance.now() - start;
 		console.log(`v2-setup: rep=${rep} resolved in ${elapsedMs.toFixed(1)} ms`);
 		logPhases(rep, phases, start);
+		if (typeof cleanup !== 'function') {
+			fail(`setup() rep ${rep} did not return a cleanup function`);
+		}
 		return { rep, elapsedMs, touched, cleanup };
 	};
-	const timing = await decideTiming({
-		runTry: runRep,
+	const limits = {
 		limitMs: TIMING_DEADLINE_MS,
 		maxTries: TIMING_MAX_TRIES,
-	});
+		hangMs: SETUP_RACE_MS,
+	};
+	const timing = await decideTiming({ runTry: runRep, ...limits });
 	const reps = timing.tries;
-	const summary = describeTiming(timing, TIMING_DEADLINE_MS, TIMING_MAX_TRIES);
-	console.log(summary);
-	if (!timing.passed) {
-		fail(
-			`every setup() try exceeds TIMING_DEADLINE_MS=${TIMING_DEADLINE_MS}ms ` +
-				`(the repro-704 deadline); ${summary}`,
-		);
-	}
+	console.log(describeTiming(timing, TIMING_DEADLINE_MS, TIMING_MAX_TRIES));
+	if (!timing.passed) fail(describeFailure(timing, limits));
 
 	// Tests 3 + 4 use the LAST rep (the one still live); earlier reps are
 	// disposed now so only one registration set remains live.
@@ -475,9 +477,6 @@ async function main() {
 
 	// Test 4 — clean cleanup.
 	const cleanup = last.cleanup;
-	if (typeof cleanup !== 'function') {
-		fail('setup() did not return a cleanup function');
-	}
 	const cleanupStart = performance.now();
 	try {
 		await within(Promise.resolve(cleanup()), BUDGET_MS, 'cleanup()');
