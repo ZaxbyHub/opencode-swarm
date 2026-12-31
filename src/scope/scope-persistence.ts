@@ -1221,7 +1221,7 @@ function archiveImportedScopeAuthorityFiles(paths: readonly string[]): void {
 			const archivedPath = collisionSafeScopeBindingArchivePath(filePath);
 			fs.renameSync(filePath, archivedPath);
 		} catch {
-			/* authoritative import already committed */
+			/* best-effort archive: authority already committed or untrusted shadow rejected */
 		}
 	}
 }
@@ -1430,6 +1430,20 @@ function ensureScopeBindingAuthorityImported(
 			return { ok: true, value: undefined };
 		}
 		const denyLedgerForImport = readDenyLedger(directory);
+		// Issue #4293: an unreadable deny ledger cannot prove a surviving shadow
+		// generation is not denied. Fail closed without importing or archiving.
+		if (denyLedgerForImport.status === 'unreadable') {
+			return persistenceFailure(denyLedgerForImport.reason);
+		}
+		// Issue #4293: a fresh DB with neither scope-binding rows nor a deny
+		// ledger cannot distinguish a first upgrade from a lost database, so
+		// surviving binding-*.json shadows are untrusted. Archive them without
+		// creating any live authority row. Worktree scope-*.json projection is
+		// separate and unaffected.
+		if (!authorityExists && denyLedgerForImport.status === 'absent') {
+			archiveImportedScopeAuthorityFiles(legacy.authorityFiles);
+			return { ok: true, value: undefined };
+		}
 		const deniedForImport =
 			denyLedgerForImport.status === 'valid'
 				? denyLedgerForImport.ledger.entries
