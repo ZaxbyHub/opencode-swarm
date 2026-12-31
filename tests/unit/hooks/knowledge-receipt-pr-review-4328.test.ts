@@ -194,6 +194,10 @@ describe('unusual archive files (#4328)', () => {
 			'other spacing',
 			(text: string) => text.replaceAll('"trace_id":', '"trace_id": '),
 		],
+		[
+			'other escapes',
+			(text: string) => text.replaceAll('"trace-', '"\\u0074race-'),
+		],
 		['a byte order mark', (text: string) => `\uFEFF${text}`],
 	])('rows are found after a rewrite with %s', async (_name, change) => {
 		const directory = receiptProject('receipt-4328-rewrite-');
@@ -205,6 +209,28 @@ describe('unusual archive files (#4328)', () => {
 			expect(again.accepted).toEqual([]);
 			expect(again.idempotent_events).toHaveLength(1);
 		}
+	});
+
+	test('every row of a trace is found in a file with mixed spacing', async () => {
+		const directory = receiptProject('receipt-4328-mixed-');
+		await show(directory, {
+			trace_id: 'late',
+			phase: PHASE,
+			entries: ['a', 'b'].map((entry_id) => ({ entry_id, critical: false })),
+		});
+		await archiveOpenRows(directory);
+		const file = receiptFile(directory, FILE_1);
+		const text = fs.readFileSync(file, 'utf8');
+		fs.writeFileSync(file, text.replaceAll('"trace_id":', '"trace_id": '));
+		// The answered row returns to the same file with the usual spacing.
+		expect(unwrap(await answer(directory, 'late', 'a')).accepted).toHaveLength(
+			1,
+		);
+		await archiveOpenRows(directory);
+		expect(unwrap(await answer(directory, 'late', 'b')).accepted).toHaveLength(
+			1,
+		);
+		expect(await history(directory)).toHaveLength(2);
 	});
 
 	test('a crash between two new files leaves a readable store', async () => {

@@ -642,6 +642,7 @@ export async function atomicWriteFsynced(
 	const tempPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`;
 	const handle = await open(tempPath, 'wx');
 	let tempIdentity: FileIdentity | undefined;
+	let complete = false;
 	try {
 		await writeAll(handle, content);
 		await handle.sync();
@@ -649,10 +650,14 @@ export async function atomicWriteFsynced(
 		if (!info.isFile()) throw new Error('receipt temp is not a regular file');
 		tempIdentity = { dev: info.dev, ino: info.ino };
 	} finally {
-		await handle.close();
-		// A full disk must not also keep the partial file.
-		if (!tempIdentity) {
-			await rm(tempPath, { force: true }).catch(() => undefined);
+		try {
+			await handle.close();
+			complete = tempIdentity !== undefined;
+		} finally {
+			// A full disk must not also keep the partial file.
+			if (!complete) {
+				await rm(tempPath, { force: true }).catch(() => undefined);
+			}
 		}
 	}
 	try {

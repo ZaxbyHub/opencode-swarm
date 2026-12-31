@@ -368,9 +368,9 @@ export async function readArchivedTraces<Row, Derived>(
 		if (wanted.length === 0) continue;
 		const raw = await readArchiveFile(view.filePath, limits.maxBytes);
 		for (const traceId of wanted) {
-			// Rows are written by JSON.stringify, so this text is exact. Only
-			// matching lines are parsed.
-			const needle = Buffer.from(`"trace_id":${JSON.stringify(traceId)}`);
+			// Only lines that hold the id text are parsed. The key is not part of the
+			// search, so rows with other JSON spacing are found too.
+			const needle = Buffer.from(JSON.stringify(traceId));
 			let matched = false;
 			for (let at = raw.indexOf(needle); at >= 0; ) {
 				const start = raw.lastIndexOf(0x0a, at) + 1;
@@ -385,7 +385,7 @@ export async function readArchivedTraces<Row, Derived>(
 				at = raw.indexOf(needle, end);
 			}
 			if (matched) continue;
-			// Another tool wrote the same rows with other JSON spacing.
+			// Another tool wrote the id with other JSON escapes.
 			for (const line of decodeLines(raw)) {
 				const row = parseLine(line, codec);
 				if (codec.traceId(row) === traceId) keepNewest(row);
