@@ -40,6 +40,8 @@ REPRO_RELAY_DIRS=()
 REPRO_RELAY_PID=""
 REPRO_RELAY_ARTIFACTS=()
 REPRO_CHECK_PID=""
+REPRO_RUN_MARK=""
+REPRO_INTERRUPTED=""
 # Teardown-test seam: record the shell PID when REPRO_RUN_PIDFILE is set, so a
 # test can signal it (a harness kill misses the trap on Windows).
 if [ -n "${REPRO_RUN_PIDFILE:-}" ]; then
@@ -47,6 +49,33 @@ if [ -n "${REPRO_RUN_PIDFILE:-}" ]; then
 fi
 
 usage() { echo "usage: repro-check.sh {run|checkpoint|verify-checkpoint|verify-semantics|verify-generated|anchor|verify-anchor} --slug <slug> ..." >&2; exit 2; }
+
+# Windows: after a signal, stop the check's processes that left its process group
+# (`set -m`, nested `timeout`). Only a process whose own environment holds this
+# run's marker is a target, so nothing is selected by name or folder. The marker
+# is read again right before each signal, because a pid can be reused. Two empty
+# passes in a row end it, because a process in `exec` may be unreadable.
+stop_marked_processes() {
+  local signal=TERM empty=0 pass files file
+  [ -n "$REPRO_RUN_MARK" ] && [ -r /proc/self/winpid ] || return 0
+  for pass in 1 2 3 4 5 6 7 8; do
+    files="$(grep -lzxF -- "$REPRO_RUN_MARK=1" /proc/[0-9]*/environ 2>/dev/null || true)"
+    if [ -z "$files" ]; then
+      empty=$((empty + 1))
+      [ "$empty" -lt 2 ] || return 0
+      continue
+    fi
+    empty=0
+    for file in $files; do
+      grep -qzxF -- "$REPRO_RUN_MARK=1" "$file" 2>/dev/null || continue
+      file="${file#/proc/}"
+      kill "-$signal" "${file%/environ}" 2>/dev/null || true
+    done
+    signal=KILL
+    sleep 0.2
+  done
+  echo "repro-check: could not confirm that every process of the check has stopped" >&2
+}
 
 # Stop the relay and its reader and remove their artifacts on every exit path.
 cleanup_relay_artifacts() {
@@ -59,8 +88,7 @@ cleanup_relay_artifacts() {
     fi
   done
   # The check is stopped FIRST: while it lives it holds the FIFO's write end,
-  # so the relay's files cannot be removed and it would keep writing into a
-  # stream nobody reads.
+  # so the relay's files cannot be removed.
   if [ -n "${REPRO_CHECK_PID:-}" ]; then
     kill -TERM -- "-$REPRO_CHECK_PID" 2>/dev/null || kill -TERM "$REPRO_CHECK_PID" 2>/dev/null || true
     sleep 0.2
@@ -82,12 +110,11 @@ cleanup_relay_artifacts() {
     wait "$REPRO_RELAY_PID" 2>/dev/null || true
     REPRO_RELAY_PID=""
   fi
-  # The log descriptor is closed before anything is removed, so a reader that
-  # still holds it cannot keep the file alive.
+  [ -z "$REPRO_INTERRUPTED" ] || stop_marked_processes
+  # Close the log descriptor before anything is removed.
   close_exclusive_target 2>/dev/null || true
-  # The temporary log is ONE path and is removed as one literal operand: an
-  # unquoted expansion would split it on spaces and expand any glob character
-  # in it, which could remove paths the run does not own.
+  # Quoted, so that a space or a glob character in the path cannot remove a file
+  # the run does not own.
   if [ -n "${REPRO_RELAY_ARTIFACTS:-}" ]; then
     rm -f -- ${REPRO_RELAY_ARTIFACTS[@]+"${REPRO_RELAY_ARTIFACTS[@]}"} 2>/dev/null || true
     REPRO_RELAY_ARTIFACTS=()
@@ -493,6 +520,11 @@ null_reserved_fds() {
   done
 }
 
+# Runs in the check's subshell only: the runner and the relay never carry the mark.
+enter_check() {
+  cd "$1" && close_reserved_fds && close_exclusive_target && null_reserved_fds && export "$REPRO_RUN_MARK=1"
+}
+
 # Bounded relay: bounds the log WHILE the check runs. The first LOG_HEAD_CAP
 # bytes go to the log, the last LOG_TAIL_CAP are spooled. It reads to EOF, so
 # the check never sees SIGPIPE; an output holder left behind makes the run
@@ -565,12 +597,9 @@ publish_bounded_log() {
     return 0
   fi
   truncated="$log.truncate.tmp"
-  # The truncation file is created through the same exclusive-descriptor
-  # contract as every other artifact, so a pre-existing target there is
-  # refused rather than clobbered and a symlink is never followed.
+  # Exclusive, like every artifact: an existing target or a symlink is refused.
   open_exclusive_target "$truncated" || { echo "repro-check: could not create log temp file safely" >&2; exit 2; }
-  # The truncation temp is owned from the moment it exists: a failure after
-  # this point must not leave it behind.
+  # Owned from the moment it exists, so a later failure does not leave it behind.
   REPRO_RELAY_ARTIFACTS+=("$truncated")
   {
     head -c "$LOG_KEEP" "$temp"
@@ -607,17 +636,14 @@ run_one() {
   # the temp for removal only after this run created it.
   open_exclusive_target "$temp" || { echo "repro-check: could not create log temp file safely" >&2; exit 2; }
   REPRO_RELAY_ARTIFACTS=("$temp")
-  # The child's output is carried by a FIFO so the relay can bound it while
-  # the child runs. Without one the log would be written unbounded, so fail
-  # closed instead of producing an unbounded artifact.
+  # The relay bounds the child's output through a FIFO. Without one, fail closed.
   mkfifo_cmd="${REPRO_CHECK_MKFIFO:-mkfifo}"
   if [ -z "$mkfifo_cmd" ] || ! command -v "$mkfifo_cmd" >/dev/null 2>&1 || ! "$mkfifo_cmd" "$fifo" 2>/dev/null; then
     echo "repro-check: could not create the bounded relay FIFO; refusing to write an unbounded log" >&2
     exit 2
   fi
-  # The relay opens the FIFO for reading and the child's redirection opens it
-  # for writing; the two rendezvous. The relay is checked for liveness before
-  # the parent blocks on that open, so a relay that died cannot hang the run.
+  # The relay and the child's redirection rendezvous on the FIFO. Check that the
+  # relay lives before the parent blocks on that open.
   ( bounded_relay "$spool" "$count_file" "$chunk" "$helper_pid_file" < "$fifo" ) &
   relay_pid=$!
   REPRO_RELAY_PID="$relay_pid"
@@ -651,12 +677,12 @@ run_one() {
     # Background job plus wait, so a trapped signal is handled at once; own
     # process group, so teardown stops the whole tree.
     if command -v setsid >/dev/null 2>&1; then
-      ( cd "$cwd" && close_reserved_fds && close_exclusive_target && null_reserved_fds && exec setsid timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 3>/dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null 20>/dev/null 21>/dev/null 22>/dev/null 23>/dev/null 24>/dev/null 25>/dev/null 26>/dev/null 27>/dev/null 28>/dev/null 29>/dev/null &
+      ( enter_check "$cwd" && exec setsid timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 3>/dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null 20>/dev/null 21>/dev/null 22>/dev/null 23>/dev/null 24>/dev/null 25>/dev/null 26>/dev/null 27>/dev/null 28>/dev/null 29>/dev/null &
     else
       # Without setsid, job control gives the check its own process group,
       # so the teardown can still stop the whole tree.
       set -m
-      ( cd "$cwd" && close_reserved_fds && close_exclusive_target && null_reserved_fds && timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 3>/dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null 20>/dev/null 21>/dev/null 22>/dev/null 23>/dev/null 24>/dev/null 25>/dev/null 26>/dev/null 27>/dev/null 28>/dev/null 29>/dev/null &
+      ( enter_check "$cwd" && timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 3>/dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null 20>/dev/null 21>/dev/null 22>/dev/null 23>/dev/null 24>/dev/null 25>/dev/null 26>/dev/null 27>/dev/null 28>/dev/null 29>/dev/null &
       set +m
     fi
     child_pid=$!
@@ -665,17 +691,16 @@ run_one() {
     # Since coreutils 9.1, timeout returns 137 when it had to send KILL. Past the
     # deadline that is a timeout, not the check's own failure.
     if [ "$status" -eq 137 ] && [ "$((SECONDS - started))" -ge "$seconds" ]; then status=124; fi
-    # The check's group stays on record until the capture is over: a
-    # descendant that inherited the output is still part of the tree the
-    # runner owns, and the teardown stops it.
+    # The group stays on record until the common teardown below: a descendant
+    # that inherited the output still belongs to the runner.
   else
     # POSIX watchdog fallback: run the child in its own process group so the
     # whole group (not just the immediate child) can be killed on timeout.
     if command -v setsid >/dev/null 2>&1; then
-      ( cd "$cwd" && close_reserved_fds && close_exclusive_target && null_reserved_fds && exec setsid "$@" ) > "$fifo" 2>&1 3>/dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null 20>/dev/null 21>/dev/null 22>/dev/null 23>/dev/null 24>/dev/null 25>/dev/null 26>/dev/null 27>/dev/null 28>/dev/null 29>/dev/null &
+      ( enter_check "$cwd" && exec setsid "$@" ) > "$fifo" 2>&1 3>/dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null 20>/dev/null 21>/dev/null 22>/dev/null 23>/dev/null 24>/dev/null 25>/dev/null 26>/dev/null 27>/dev/null 28>/dev/null 29>/dev/null &
     else
       set -m
-      ( cd "$cwd" && close_reserved_fds && close_exclusive_target && null_reserved_fds && "$@" ) > "$fifo" 2>&1 3>/dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null 20>/dev/null 21>/dev/null 22>/dev/null 23>/dev/null 24>/dev/null 25>/dev/null 26>/dev/null 27>/dev/null 28>/dev/null 29>/dev/null &
+      ( enter_check "$cwd" && "$@" ) > "$fifo" 2>&1 3>/dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null 20>/dev/null 21>/dev/null 22>/dev/null 23>/dev/null 24>/dev/null 25>/dev/null 26>/dev/null 27>/dev/null 28>/dev/null 29>/dev/null &
       set +m
     fi
     pid=$!
@@ -692,9 +717,7 @@ run_one() {
       sleep 1
     done
     wait "$pid" 2>/dev/null || status=$?
-    # The check's group stays on record until the common teardown below: a
-    # descendant that inherited the output is still part of the tree the
-    # runner owns, on this branch as much as on the timeout branch.
+    # The group stays on record here too.
     [ "$timed" -eq 0 ] || status=124
   fi
   # A surviving descendant can hold the FIFO open, so the relay gets a bounded
@@ -723,9 +746,7 @@ run_one() {
   wait "$relay_pid" 2>/dev/null || relay_done=$?
   REPRO_RELAY_PID=""
   close_exclusive_target
-  # The check's process group is stopped here: the check itself has finished,
-  # but a descendant that inherited the output may still be running and still
-  # holds the FIFO's write end. The runner owns that tree.
+  # The check has finished, but a descendant may still run. The runner owns it.
   if [ -n "${REPRO_CHECK_PID:-}" ]; then
     kill -TERM -- "-$REPRO_CHECK_PID" 2>/dev/null || kill -TERM "$REPRO_CHECK_PID" 2>/dev/null || true
     sleep 0.2
@@ -748,9 +769,8 @@ run_one() {
     # the next leg starts.
     rm -f -- "$spool" "$count_file" 2>/dev/null || true
     rm -rf -- "$relay_dir" 2>/dev/null || true
-    # The directory stays OWNED until its removal is confirmed: an
-    # unresolved removal must still be known to the exit trap, which
-    # retries it. The ownership list is not cleared here.
+    # The directory stays owned until its removal is confirmed, so that the exit
+    # trap can try again.
     if [ -d "$relay_dir" ]; then
       echo "repro-check: the relay scratch directory could not be removed: $relay_dir" >&2
     fi
@@ -765,11 +785,8 @@ run_one() {
   trace_path_safe "$parent" dir || { echo "repro-check: log parent became unsafe" >&2; exit 2; }
   refuse_nonregular_target "$log"
   publish_bounded_log "$log" "$temp" "$spool" "$count_file"
-  # The relay's whole directory goes with it - the FIFO inside it included -
-  # so a successful run leaves nothing behind either.
   rm -rf "$relay_dir" 2>/dev/null || true
-  # The directory stays owned until its removal is confirmed: an unresolved
-  # removal must still be known to the exit trap, which retries it.
+  # Still owned if this failed: the exit trap tries again.
   if [ -d "$relay_dir" ]; then
     echo "repro-check: the relay scratch directory could not be removed: $relay_dir" >&2
   fi
@@ -908,6 +925,8 @@ do_run() {
   set_trace_root
   trace_path_safe "$trace_dir/repro" dir || { echo "repro-check: repro directory is missing or unsafe" >&2; exit 2; }
   worktree="$(mktemp -d "${TMPDIR:-/tmp}/issue-tracer-repro.XXXXXX")"
+  # A name of its own, so that a run inside a check does not hide the outer mark.
+  REPRO_RUN_MARK="REPRO_RUN_$$_${worktree##*.}"
   cleanup() { cleanup_relay_artifacts; git worktree remove --force "$worktree" >/dev/null 2>&1 || true; rm -rf "$worktree" || { sleep 0.2; rm -rf "$worktree"; }; }
   trap cleanup EXIT
   # A caught signal ENDS the run: a handler that returns would let the run
@@ -917,6 +936,7 @@ do_run() {
     trap - EXIT
     trap '' HUP INT TERM
     local signal="$1"
+    REPRO_INTERRUPTED=1
     cleanup || true
     printf 'repro-check.sh: INTERRUPTED (%s); output is incomplete\n' "$signal" >&2
     exit 143
