@@ -8886,10 +8886,12 @@ const RECOVERY_REASONS: readonly string[] = [
  * What a recovery did with an open settlement, as the reason to close it, or
  * null when no recovery finished this launch (#4331). A shared-root launch with
  * no accepted change has no lane to lose, so its replay can still settle.
+ * `strict` throws when the recovery record exists but cannot be read.
  */
 export async function readCoderSettlementRecovery(
 	directory: string,
 	record: BackgroundDelegationRecord,
+	options: { strict?: boolean } = {},
 ): Promise<string | null> {
 	if (!isUnresolvedCoderSettlement(record) || record.planTaskId === null) {
 		return null;
@@ -8898,6 +8900,7 @@ export async function readCoderSettlementRecovery(
 		directory,
 		record.planTaskId,
 		`coder:${record.callID}`,
+		options,
 	);
 	if (!committed) return null;
 	if (!committed.accepted) {

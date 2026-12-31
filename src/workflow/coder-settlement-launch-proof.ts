@@ -55,6 +55,8 @@ export async function readCommittedSettlementForLaunch(
 	directory: string,
 	taskId: string,
 	transitionId: string,
+	/** `strict`: throw when the WAL exists but cannot be read. */
+	options: { strict?: boolean } = {},
 ): Promise<CommittedLaunchSettlement | null> {
 	if (!taskId || !transitionId) return null;
 	try {
@@ -70,7 +72,8 @@ export async function readCommittedSettlementForLaunch(
 			accepted: wal.accepted === true,
 			settlementFailed: wal.settlementFailed === true,
 		};
-	} catch {
+	} catch (error) {
+		if (options.strict) throw error;
 		// Unreadable/oversized/mismatched WAL: not a proof. The reservation
 		// stays; the WAL's own remediation surfaces elsewhere.
 		return null;

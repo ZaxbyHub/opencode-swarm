@@ -3136,9 +3136,17 @@ async function settleCoder(
 		// terminal publication and cleanup; never invoke the merge adapter again.
 		return finishPublishedCoderWorktree(directory, record, operationId);
 	}
-	const recovery = resumed
-		? await readCoderSettlementRecovery(directory, record)
-		: null;
+	let recovery: string | null = null;
+	if (resumed) {
+		try {
+			recovery = await readCoderSettlementRecovery(directory, record, {
+				strict: true,
+			});
+		} catch {
+			// The work can be recovered already: do not settle it a second time.
+			return retryPending('the recovery record of the task could not be read');
+		}
+	}
 	if (recovery) {
 		// #4331: `/swarm recover` finished the work between two attempts. Another
 		// attempt would read a removed lane or ingest the same mutation again.
@@ -3263,8 +3271,13 @@ async function settleCoder(
 					},
 				},
 			);
+			if (!preserved) {
+				return retryPending(
+					`the settlement result could not be saved (${staleReason ?? 'coder attribution failed'})`,
+				);
+			}
 			// An overlapping attempt already settled this launch: keep its result.
-			if (preserved?.coderSettlement?.state === 'settled') {
+			if (preserved.coderSettlement?.state === 'settled') {
 				return {
 					ok: true,
 					record: preserved,
@@ -3280,7 +3293,7 @@ async function settleCoder(
 			});
 			return {
 				ok: false,
-				record: preserved ?? record,
+				record: preserved,
 				outcome: `stale: ${staleReason ?? 'coder attribution failed'}`,
 			};
 		}

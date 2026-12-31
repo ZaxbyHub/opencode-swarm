@@ -215,6 +215,34 @@ describe('#4331 shared root: the settlement WAL is already committed', () => {
 		});
 		try {
 			expect(readRecord(fx).coderSettlement?.state).toBe('settled');
+			expect(readRecord(fx).status).toBe('consumed');
+		} finally {
+			cleanUp(fx);
+		}
+	});
+
+	test('an unreadable recovery record is retried, not settled again', async () => {
+		const fx = createFixture({ worktree: false });
+		try {
+			await dispatchCoder(fx, { wal: true });
+			fx.setGit('timeout');
+			await deliverCompletion(fx);
+			fx.setGit('healthy');
+			const wal = path.join(
+				fx.directory,
+				'.swarm',
+				'coder-settlements',
+				`${TASK_ID}.json`,
+			);
+			fs.writeFileSync(wal, '{ not valid json');
+			const maintain = createMaintenance(fx);
+			await maintain();
+			expect(readRecord(fx).coderSettlement?.state).toBe('settling');
+
+			await maintain(EXHAUSTING_PASSES);
+			const record = readRecord(fx);
+			expect(record.status).toBe('stale');
+			expect(record.coderSettlement?.state).toBe('preserved');
 		} finally {
 			cleanUp(fx);
 		}
@@ -230,7 +258,7 @@ describe('#4331 shared root: the settlement WAL is already committed', () => {
 
 			await createMaintenance(fx)(EXHAUSTING_PASSES);
 			await abandonUnclaimableCoderSettlements(fx.directory, {
-				now: Date.now() + 60 * 86_400_000,
+				now: readRecord(fx).updatedAt + 60 * 86_400_000,
 			});
 			const messages = (readRecord(fx).closeoutAdvisories ?? []).map(
 				(entry) => entry.message,

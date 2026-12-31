@@ -64,16 +64,17 @@ describe('#4331 partial failures', () => {
 		};
 	}
 
-	test('every settlement git call runs without optional locks', async () => {
+	test('a settlement git call that can refresh the index takes no lock', async () => {
 		const fx = start(true);
 		await dispatchCoder(fx, { wal: true });
 		const watch = watchGit(fx, () => false);
 		await deliverCompletion(fx);
 
 		expect(watch.calls.some((args) => args.includes('status'))).toBe(true);
+		// `rev-parse` only reads a ref.
 		expect(
 			watch.calls.filter(
-				(args) => args.includes('status') && args[0] !== '--no-optional-locks',
+				(args) => args[0] !== '--no-optional-locks' && args[0] !== 'rev-parse',
 			),
 		).toEqual([]);
 	});
@@ -128,6 +129,24 @@ describe('#4331 partial failures', () => {
 		const record = readRecord(fx);
 		expect(record.coderSettlement?.state).toBe('settled');
 		expect(record.status).not.toBe('stale');
+	});
+
+	test('a failure that cannot be saved is retried, not marked stale', async () => {
+		const fx = start(false);
+		await dispatchCoder(fx);
+		fs.writeFileSync(path.join(fx.directory, 'foreign.txt'), 'foreign\n');
+		git(fx.directory, ['add', 'foreign.txt']);
+		git(fx.directory, ['commit', '-m', 'test: foreign commit']);
+		observerInternals.updateCoderSettlement = async () => null;
+		await deliverCompletion(fx);
+		expect(readRecord(fx).status).toBe('completed');
+		expect(readRecord(fx).coderSettlement?.state).toBe('settling');
+
+		observerInternals.updateCoderSettlement = realUpdate;
+		await createMaintenance(fx)();
+		const record = readRecord(fx);
+		expect(record.status).toBe('stale');
+		expect(record.coderSettlement?.outcome?.reason).toMatch(/HEAD changed/);
 	});
 
 	test('the retry delay is longer than the floor between two replays', () => {

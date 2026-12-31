@@ -76,8 +76,8 @@ its one bounded follow-up at the no-row TTL horizon) and `reconcilePending` repl
 unconsumed record through the same `event()` entry — every transition is
 resumable, and the terminal claim deduplicates replays.
 
-A coder settlement whose git call ran out of time stays open (`settling`). An
-in-memory timer (`scheduleSettlementRetry`, 65 s, armed again after a restart)
+A coder settlement whose attribution git call ran out of time stays open
+(`settling`). An in-memory timer (`scheduleSettlementRetry`, 65 s, armed again after a restart)
 starts a maintenance pass, and the closeout journal bounds the replays to 5.
 When they are spent, the settlement becomes `preserved` and the record `stale`:
 the coder slot is free, the lane stays, and the parent gets one notice (#4331).
