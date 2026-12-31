@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { PluginConfig } from '../../config/schema';
 import { observeCloseArchive } from '../../health/learning-health';
 import { isLinked } from '../../hooks/knowledge-link';
+import { isReceiptArchiveFileName } from '../../hooks/knowledge-receipt-ledger-storage';
 import { neutralizeResidueName } from '../../services/swarm-residue';
 import { telemetry as telemetryEmit } from '../../telemetry';
 import { REPO_MEMORY_FILENAME } from '../../tools/repo-graph/indexed-storage';
@@ -358,10 +359,15 @@ export async function runArchiveStage(ctx: CloseStageContext): Promise<void> {
 			}
 		}
 
+		// Receipt history continues in numbered files (#4328). They are copied with
+		// the journal but, like it, never marked as state that may be cleaned.
+		const isNumberedReceiptArchive = (name: string): boolean =>
+			isReceiptArchiveFileName(name) && !ARCHIVE_ARTIFACTS.includes(name);
 		const dynamicArchiveArtifacts = (
 			await fs.readdir(ctx.swarmDir).catch(() => [] as string[])
 		).filter(
 			(name) =>
+				isNumberedReceiptArchive(name) ||
 				/^post-mortem-[^/\\]+\.md$/.test(name) ||
 				/^drift-report-phase-\d+\.json$/.test(name),
 		);
@@ -371,7 +377,9 @@ export async function runArchiveStage(ctx: CloseStageContext): Promise<void> {
 			try {
 				await fs.copyFile(srcPath, destPath);
 				ctx.archivedFileCount++;
-				ctx.archivedActiveStateFiles.add(artifact);
+				if (!isNumberedReceiptArchive(artifact)) {
+					ctx.archivedActiveStateFiles.add(artifact);
+				}
 				// Record in the structured result so the close_archive_result
 				// event's artifacts[] array is complete (issue #2030: prose and
 				// event must derive from the same result object).

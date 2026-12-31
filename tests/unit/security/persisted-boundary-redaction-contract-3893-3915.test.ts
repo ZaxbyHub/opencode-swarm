@@ -173,6 +173,7 @@ const TRIAGED_OUT: readonly string[] = [
 	'src/hooks/knowledge-link.ts',
 	'src/hooks/knowledge-migrator.ts',
 	'src/hooks/knowledge-reader.ts',
+	'src/hooks/knowledge-receipt-archive.ts',
 	'src/hooks/knowledge-receipt-ledger-storage.ts',
 	'src/hooks/knowledge-receipt-ledger.ts',
 	'src/hooks/knowledge-validator.ts',

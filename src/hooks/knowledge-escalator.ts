@@ -116,7 +116,12 @@ export async function maybeEscalateOnViolation(
 	now: Date = new Date(),
 ): Promise<EscalationResult> {
 	try {
-		const history = await _internals.queryHistoricalOutcomes(directory);
+		const history = await _internals.queryHistoricalOutcomes(
+			directory,
+			undefined,
+			undefined,
+			{ answeredOnly: true },
+		);
 		if (!history.ok) return { escalated: false, entryId };
 		let count = countTerminalOutcomesInWindow(
 			history.memberships,
@@ -356,9 +361,12 @@ export async function maybeQuarantineOnContradiction(
 	now: Date = new Date(),
 ): Promise<ContradictionQuarantineResult> {
 	try {
-		const history = await _internals.queryHistoricalOutcomes(directory, [
-			entryId,
-		]);
+		const history = await _internals.queryHistoricalOutcomes(
+			directory,
+			[entryId],
+			undefined,
+			{ answeredOnly: true },
+		);
 		if (!history.ok) return { quarantined: false, entryId };
 		const count = countTerminalOutcomesInWindow(
 			history.memberships,

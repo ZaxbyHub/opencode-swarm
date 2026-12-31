@@ -7,7 +7,13 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
+import { _internals as ledgerInternals } from '../../../src/hooks/knowledge-receipt-ledger.js';
 import { derivePlanId } from '../../../src/plan/utils.js';
+import {
+	archiveFiles,
+	archiveRounds,
+	resetReceiptFixture,
+} from '../../helpers/receipt-ledger-4328.js';
 import { createCloseFinalizerHarness } from './close-finalizer.fixture.js';
 
 const harness = await createCloseFinalizerHarness();
@@ -62,6 +68,40 @@ describe('handleCloseCommand — archive and clean stages', () => {
 				'utf-8',
 			);
 			expect(archivedEvents).toContain('{"event":"started"}');
+		});
+
+		it('copies every receipt archive file and cleans none (#4328)', async () => {
+			await writePlan();
+			ledgerInternals.maxArchiveRecords = 1;
+			await archiveRounds(harness.testDir, 0, 3);
+			const receiptFiles = archiveFiles(harness.testDir);
+			resetReceiptFixture();
+			expect(receiptFiles).toHaveLength(3);
+
+			const before = new Map(
+				receiptFiles.map((name) => [
+					name,
+					readFileSync(path.join(swarmDir(), name), 'utf-8'),
+				]),
+			);
+
+			const preview = await handleCloseCommand(harness.testDir, ['--dry-run']);
+			await handleCloseCommand(harness.testDir, []);
+
+			const archiveBase = path.join(swarmDir(), 'archive');
+			const bundle = readdirSync(archiveBase).find((e) =>
+				e.startsWith('swarm-'),
+			) as string;
+			for (const name of receiptFiles) {
+				const content = before.get(name) as string;
+				expect(preview).toContain(name);
+				expect(
+					readFileSync(path.join(archiveBase, bundle, name), 'utf-8'),
+				).toBe(content);
+				expect(readFileSync(path.join(swarmDir(), name), 'utf-8')).toBe(
+					content,
+				);
+			}
 		});
 
 		it('return message includes archive result', async () => {

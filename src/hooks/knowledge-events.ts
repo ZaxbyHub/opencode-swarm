@@ -1163,12 +1163,19 @@ export async function readKnowledgeCounterRollups(
 export async function readAuthoritativeKnowledgeCounterRollups(
 	directory: string,
 ): Promise<Map<string, CounterRollup>> {
-	const history = await queryHistoricalOutcomes(directory);
+	const history = await queryHistoricalOutcomes(
+		directory,
+		undefined,
+		undefined,
+		{ answeredOnly: true },
+	);
 	if (!history.ok) return new Map();
 	const rollups = new Map<string, CounterRollup>();
+	for (const [entryId, count] of history.shown_counts) {
+		get(rollups, entryId).shown_count += count;
+	}
 	for (const membership of history.memberships) {
 		const rollup = get(rollups, membership.entry_id);
-		rollup.shown_count += 1;
 		if (membership.application_marker) {
 			rollup.acknowledged_count += 1;
 			rollup.last_acknowledged_at = maxIso(
@@ -1294,7 +1301,12 @@ export async function applyKnowledgeVerdictFeedback(
 	lastProcessedEventId?: string;
 }> {
 	try {
-		const history = await _internals.queryHistoricalOutcomes(directory);
+		const history = await _internals.queryHistoricalOutcomes(
+			directory,
+			undefined,
+			undefined,
+			{ answeredOnly: true },
+		);
 		if (!history.ok) return { processed: 0, bumps: 0 };
 		const seenEventIds = new Set<string>();
 		const events = history.memberships

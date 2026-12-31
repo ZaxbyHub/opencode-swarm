@@ -251,7 +251,7 @@ describe('knowledge receipt ledger durability regressions', () => {
 		).toHaveLength(1);
 	});
 
-	test('retains overflow authority live instead of dropping old archive summaries', async () => {
+	test('continues in a second archive file instead of dropping old summaries (#4328)', async () => {
 		const directory = project('receipt-archive-cap-');
 		_internals.maxArchiveRecords = 1;
 		unwrap(
@@ -279,18 +279,20 @@ describe('knowledge receipt ledger durability regressions', () => {
 		unwrap(await commitPhaseClosed(directory, 'phase-cap'));
 		expect(
 			unwrap(await queryLiveMemberships(directory)).memberships,
-		).toHaveLength(1);
+		).toHaveLength(0);
 		expect(
 			unwrap(await queryHistoricalOutcomes(directory)).memberships,
 		).toHaveLength(2);
-		const archiveLines = fs
-			.readFileSync(
-				path.join(directory, '.swarm', 'knowledge-receipts-v2-archive.jsonl'),
-				'utf8',
-			)
-			.trim()
-			.split('\n');
-		expect(archiveLines).toHaveLength(1);
+		for (const name of [
+			'knowledge-receipts-v2-archive.jsonl',
+			'knowledge-receipts-v2-archive.2.jsonl',
+		]) {
+			const lines = fs
+				.readFileSync(path.join(directory, '.swarm', name), 'utf8')
+				.trim()
+				.split('\n');
+			expect(lines).toHaveLength(1);
+		}
 	});
 
 	test('recovers an archive-first checkpoint crash without duplicate history', async () => {

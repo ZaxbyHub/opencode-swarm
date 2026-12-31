@@ -301,7 +301,12 @@ Each entry below points at a release note in `docs/releases/` and the invariant(
   `process.cwd()`.
 - **Lifecycle and cutover:** live membership has no event-count cap. Resolved
   pairs remain protected until durable phase closure plus the bounded
-  `knowledge.receipt_close_grace_days` interval (default seven days). Migration
+  `knowledge.receipt_close_grace_days` interval (default seven days). Every
+  receipt is kept (#4328): archived rows go to `-archive.jsonl` and then to
+  numbered `-archive.N.jsonl` files, and a full file is never changed or
+  deleted. Rows that can still block a gate stay live at any age. Other rows
+  leave the journal by age, or oldest first when the journal grows too large,
+  so the journal stays under its read limit. Migration
   is lazy first-use work, never plugin initialization work, and imports only
   complete live records from the canonical project's local legacy log.
   Missing, evicted, linked, or malformed legacy membership is the typed

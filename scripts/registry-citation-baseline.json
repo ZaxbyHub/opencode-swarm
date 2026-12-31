@@ -114,62 +114,6 @@
 			"note": "Pre-existing debt, not approved drift: \"knowledgeApplicationTransformScan\" exists in src/hooks/knowledge-application-gate.ts but not inside src/hooks/knowledge-application-gate.ts:418 (knowledge-application-legacy.writerCitations[1])."
 		},
 		{
-			"rowId": "knowledge-receipts-v2",
-			"file": "src/hooks/knowledge-receipt-ledger-storage.ts",
-			"identifier": "appendFsynced",
-			"kind": "out-of-range",
-			"note": "Pre-existing debt, not approved drift: \"appendFsynced\" exists in src/hooks/knowledge-receipt-ledger-storage.ts but not inside src/hooks/knowledge-receipt-ledger-storage.ts:483 (knowledge-receipts-v2.writerCitations[0])."
-		},
-		{
-			"rowId": "knowledge-receipts-v2",
-			"file": "src/hooks/knowledge-receipt-ledger-storage.ts",
-			"identifier": "atomicWriteFsynced",
-			"kind": "out-of-range",
-			"note": "Pre-existing debt, not approved drift: \"atomicWriteFsynced\" exists in src/hooks/knowledge-receipt-ledger-storage.ts but not inside :540 (knowledge-receipts-v2.writerCitations[0])."
-		},
-		{
-			"rowId": "knowledge-receipts-v2",
-			"file": "src/hooks/knowledge-receipt-ledger.ts",
-			"identifier": "commitDisplayedMembership",
-			"kind": "out-of-range",
-			"note": "Pre-existing debt, not approved drift: \"commitDisplayedMembership\" exists in src/hooks/knowledge-receipt-ledger.ts but not inside src/hooks/knowledge-receipt-ledger.ts:1886 (knowledge-receipts-v2.writerCitations[1])."
-		},
-		{
-			"rowId": "knowledge-receipts-v2",
-			"file": "src/hooks/knowledge-receipt-ledger.ts",
-			"identifier": "commitPhaseClosed",
-			"kind": "out-of-range",
-			"note": "Pre-existing debt, not approved drift: \"commitPhaseClosed\" exists in src/hooks/knowledge-receipt-ledger.ts but not inside :2845 (knowledge-receipts-v2.writerCitations[1])."
-		},
-		{
-			"rowId": "knowledge-receipts-v2",
-			"file": "src/hooks/knowledge-receipt-ledger.ts",
-			"identifier": "ensureLegacyCutover",
-			"kind": "out-of-range",
-			"note": "Pre-existing debt, not approved drift: \"ensureLegacyCutover\" exists in src/hooks/knowledge-receipt-ledger.ts but not inside :2993 (knowledge-receipts-v2.writerCitations[1])."
-		},
-		{
-			"rowId": "knowledge-receipts-v2",
-			"file": "src/hooks/knowledge-receipt-ledger.ts",
-			"identifier": "queryHistoricalOutcomes",
-			"kind": "out-of-range",
-			"note": "Pre-existing debt, not approved drift: \"queryHistoricalOutcomes\" exists in src/hooks/knowledge-receipt-ledger.ts but not inside :2709 (knowledge-receipts-v2.readerCitations[0])."
-		},
-		{
-			"rowId": "knowledge-receipts-v2",
-			"file": "src/hooks/knowledge-receipt-ledger.ts",
-			"identifier": "queryLiveMemberships",
-			"kind": "out-of-range",
-			"note": "Pre-existing debt, not approved drift: \"queryLiveMemberships\" exists in src/hooks/knowledge-receipt-ledger.ts but not inside src/hooks/knowledge-receipt-ledger.ts:2673 (knowledge-receipts-v2.readerCitations[0])."
-		},
-		{
-			"rowId": "knowledge-receipts-v2",
-			"file": "src/hooks/knowledge-receipt-ledger.ts",
-			"identifier": "validateAndCommitTerminalBatch",
-			"kind": "out-of-range",
-			"note": "Pre-existing debt, not approved drift: \"validateAndCommitTerminalBatch\" exists in src/hooks/knowledge-receipt-ledger.ts but not inside :2098 (knowledge-receipts-v2.writerCitations[1])."
-		},
-		{
 			"rowId": "memory-sqlite",
 			"file": "src/memory/sqlite-provider.ts",
 			"identifier": "appendOutcome",
