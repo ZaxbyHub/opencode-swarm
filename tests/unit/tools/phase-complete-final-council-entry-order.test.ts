@@ -29,6 +29,10 @@ import { PlanSchema } from '../../../src/config/plan-schema';
 import { computeCouncilReviewIdentity } from '../../../src/council/council-review-identity';
 import { closeProjectDb } from '../../../src/db/project-db';
 import { setGatesForIdentity } from '../../../src/db/qa-gate-profile';
+import {
+	evidenceRecordBinding,
+	writeAuthenticatedRecordSync,
+} from '../../../src/evidence/authenticated-file';
 import { computePlanLedgerHash } from '../../../src/plan/ledger';
 import { derivePlanIdentityHash } from '../../../src/plan/utils';
 import { executePhaseComplete } from '../../../src/tools/phase-complete';
@@ -144,8 +148,8 @@ function writeFinalCouncilEvidence(options: {
 		verdict: options.verdict,
 		summary: options.summary ?? 'Final council verdict',
 	};
-	writeFileSync(
-		join(evidencePath, 'final-council.json'),
+	const rel = '.swarm/evidence/final-council.json';
+	const bytes = Buffer.from(
 		JSON.stringify({
 			schema_version: '1.0.0',
 			task_id: 'final-council',
@@ -153,6 +157,16 @@ function writeFinalCouncilEvidence(options: {
 			updated_at: ts,
 			entries: options.entries ?? [defaultEntry],
 		}),
+	);
+	// #4240: the final-council gate authenticates this record; seal it.
+	writeAuthenticatedRecordSync(
+		evidenceRecordBinding(tempDir, {
+			phase: 'final',
+			recordFamily: 'final-council',
+			relativePath: rel,
+		}),
+		rel,
+		bytes,
 	);
 }
 
@@ -211,54 +225,62 @@ describe('final_council gate — entry ordering', () => {
 		mkdirSync(evidencePath, { recursive: true });
 		const ts = '2026-08-23T12:00:00.000Z';
 		const plan = readCurrentPlan();
-		writeFileSync(
-			join(evidencePath, 'final-council.json'),
-			JSON.stringify({
-				schema_version: '1.0.0',
-				task_id: 'final-council',
-				created_at: ts,
-				updated_at: ts,
-				entries: [
-					{
-						type: 'final-council',
-						timestamp: ts,
-						plan_id: PLAN_ID,
-						plan_hash: computePlanLedgerHash(plan),
-						plan_identity_hash: derivePlanIdentityHash(plan),
-						...identityFieldsForCurrentPlan(),
-						verdict: 'rejected',
-						summary: 'First verdict - rejected',
-						quorumSize: 5,
-						membersVoted: [
-							'critic',
-							'reviewer',
-							'sme',
-							'test_engineer',
-							'explorer',
-						],
-						membersAbsent: [],
-					},
-					{
-						type: 'final-council',
-						timestamp: ts,
-						plan_id: PLAN_ID,
-						plan_hash: computePlanLedgerHash(plan),
-						plan_identity_hash: derivePlanIdentityHash(plan),
-						...identityFieldsForCurrentPlan(),
-						verdict: 'approved',
-						summary: 'Second verdict - approved',
-						quorumSize: 5,
-						membersVoted: [
-							'critic',
-							'reviewer',
-							'sme',
-							'test_engineer',
-							'explorer',
-						],
-						membersAbsent: [],
-					},
-				],
+		const rel = '.swarm/evidence/final-council.json';
+		writeAuthenticatedRecordSync(
+			evidenceRecordBinding(tempDir, {
+				phase: 'final',
+				recordFamily: 'final-council',
+				relativePath: rel,
 			}),
+			rel,
+			Buffer.from(
+				JSON.stringify({
+					schema_version: '1.0.0',
+					task_id: 'final-council',
+					created_at: ts,
+					updated_at: ts,
+					entries: [
+						{
+							type: 'final-council',
+							timestamp: ts,
+							plan_id: PLAN_ID,
+							plan_hash: computePlanLedgerHash(plan),
+							plan_identity_hash: derivePlanIdentityHash(plan),
+							...identityFieldsForCurrentPlan(),
+							verdict: 'rejected',
+							summary: 'First verdict - rejected',
+							quorumSize: 5,
+							membersVoted: [
+								'critic',
+								'reviewer',
+								'sme',
+								'test_engineer',
+								'explorer',
+							],
+							membersAbsent: [],
+						},
+						{
+							type: 'final-council',
+							timestamp: ts,
+							plan_id: PLAN_ID,
+							plan_hash: computePlanLedgerHash(plan),
+							plan_identity_hash: derivePlanIdentityHash(plan),
+							...identityFieldsForCurrentPlan(),
+							verdict: 'approved',
+							summary: 'Second verdict - approved',
+							quorumSize: 5,
+							membersVoted: [
+								'critic',
+								'reviewer',
+								'sme',
+								'test_engineer',
+								'explorer',
+							],
+							membersAbsent: [],
+						},
+					],
+				}),
+			),
 		);
 
 		const result = await executePhaseComplete(

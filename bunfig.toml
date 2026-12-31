@@ -22,4 +22,5 @@ preload = [
 	"./tests/preload/prod-store-tripwire.ts",
 	"./tests/preload/executable-resolver-pin.ts",
 	"./tests/preload/sdd-selection-env-pin.ts",
+	"./tests/preload/hive-env-redirect.ts",
 ]

@@ -30,6 +30,7 @@ import {
 	_internals as settlementInternals,
 } from '../../../src/workflow/coder-settlement';
 import { classifySettlementWalState } from '../../../src/workflow/task-recovery-status';
+import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
@@ -427,8 +428,14 @@ describe('diagnose Coder Settlements row names the recovery path (#4200 round 4)
 			fs.mkdirSync(path.join(dir, '.swarm', 'coder-settlements'), {
 				recursive: true,
 			});
+			const walTarget = path.join(
+				dir,
+				'.swarm',
+				'coder-settlements',
+				'1.1.json',
+			);
 			fs.writeFileSync(
-				path.join(dir, '.swarm', 'coder-settlements', '1.1.json'),
+				walTarget,
 				JSON.stringify({
 					version: 1,
 					state: 'DISPATCHED',
@@ -451,6 +458,13 @@ describe('diagnose Coder Settlements row names the recovery path (#4200 round 4)
 					},
 					recordedAt: '2026-09-09T00:00:00.000Z',
 				}),
+			);
+			// #4240: seal the head over the hand-written WAL bytes.
+			commitWorkflowWalHead(
+				'coder-settlement',
+				walTarget,
+				'1.1',
+				fs.readFileSync(walTarget),
 			);
 			const data = await getDiagnoseData(dir);
 			const check = data.checks.find((c) => c.name === 'Coder Settlements');

@@ -5,7 +5,14 @@
  */
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
-import { ev, snap, step, thrown, useEvidenceDir } from './_audit-fixtures-4233';
+import {
+	ev,
+	resealEvidence,
+	snap,
+	step,
+	thrown,
+	useEvidenceDir,
+} from './_audit-fixtures-4233';
 
 const dispatch = (id: string) =>
 	ev({ type: 'dispatch_attempted', agentType: 'coder' }, id);
@@ -68,6 +75,8 @@ describe('replay of a superseded coder dispatch (evidence file)', () => {
 		const evidence = raw();
 		evidence.workflow.state = 'complete';
 		fs.writeFileSync(file(), JSON.stringify(evidence));
+		// #4240: re-seal the patched evidence pair so the reader accepts it.
+		resealEvidence(fx.dir(), '1.1');
 		const error = await t(
 			ev({ type: 'dispatch_attempted', agentType: 'coder' }, 'coder:A', 0),
 		).catch((e: unknown) => e as Error);

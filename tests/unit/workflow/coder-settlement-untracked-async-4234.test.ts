@@ -30,6 +30,7 @@ import {
 	_internals as settlementInternals,
 	untrackedAsyncCoderHint,
 } from '../../../src/workflow/coder-settlement.js';
+import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file.js';
 import { createSafeTestDir } from '../../helpers/safe-test-dir.js';
 import { git } from '../../helpers/stale-worktree-2236.js';
 
@@ -44,8 +45,17 @@ const walPath = (): string =>
 	path.join(directory, '.swarm', 'coder-settlements', `${TASK_ID}.json`);
 const walBytes = (): string => fs.readFileSync(walPath(), 'utf8');
 const readWalJson = (): Record<string, unknown> => JSON.parse(walBytes());
-const patchWal = (patch: Record<string, unknown>): void =>
-	fs.writeFileSync(walPath(), JSON.stringify({ ...readWalJson(), ...patch }));
+const patchWal = (patch: Record<string, unknown>): void => {
+	const serialized = JSON.stringify({ ...readWalJson(), ...patch });
+	fs.writeFileSync(walPath(), serialized);
+	// #4240: re-seal the head over the patched WAL bytes.
+	commitWorkflowWalHead(
+		'coder-settlement',
+		walPath(),
+		TASK_ID,
+		Buffer.from(serialized),
+	);
+};
 
 async function begin(transitionId = TID): Promise<void> {
 	await beginCoderSettlement({

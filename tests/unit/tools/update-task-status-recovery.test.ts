@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { writeTaskEvidencePairSync } from '../../../src/evidence/authenticated-file';
 import {
 	advanceTaskState,
 	getTaskState,
@@ -61,8 +62,13 @@ function evidencePath(tmpDir: string, taskId: string): string {
 }
 
 function writeEvidence(tmpDir: string, taskId: string, evidence: object): void {
-	fs.mkdirSync(path.join(tmpDir, '.swarm', 'evidence'), { recursive: true });
-	fs.writeFileSync(evidencePath(tmpDir, taskId), JSON.stringify(evidence));
+	// #4240: authenticated boundary; creates the evidence dir itself.
+	writeTaskEvidencePairSync(
+		tmpDir,
+		taskId,
+		Buffer.from(JSON.stringify(evidence)),
+		null,
+	);
 }
 
 // ---------------------------------------------------------------------------
@@ -556,42 +562,34 @@ describe('recoverTaskStateFromDelegations adversarial edge cases (Task 1.1+)', (
 	// 10. Path traversal: directory with ../ sequences in recoverTaskStateFromDelegations
 	// -------------------------------------------------------------------------
 	it('recoverTaskStateFromDelegations path traversal — documents current behavior', () => {
-		// Create adversarial sibling directory with evidence file
 		const parentDir = path.dirname(tmpDir);
 		const adversarialDir = path.join(parentDir, '.swarm-parent-adversary');
-		fs.mkdirSync(path.join(adversarialDir, '.swarm', 'evidence'), {
-			recursive: true,
-		});
-		fs.writeFileSync(
-			path.join(adversarialDir, '.swarm', 'evidence', '1.1.json'),
-			JSON.stringify({
-				taskId: '1.1',
-				required_gates: ['reviewer', 'test_engineer'],
-				gates: {
-					reviewer: {
-						agent: 'evil',
-						sessionId: 'evil',
-						timestamp: '2025-01-01T00:00:00.000Z',
+		// Clear a prior run's headless member, recreate the project root, then seal.
+		fs.rmSync(adversarialDir, { recursive: true, force: true });
+		fs.mkdirSync(adversarialDir, { recursive: true });
+		writeTaskEvidencePairSync(
+			adversarialDir,
+			'1.1',
+			Buffer.from(
+				JSON.stringify({
+					taskId: '1.1',
+					required_gates: ['reviewer', 'test_engineer'],
+					gates: {
+						reviewer: {
+							agent: 'evil',
+							sessionId: 'evil',
+							timestamp: '2025-01-01T00:00:00.000Z',
+						},
 					},
-				},
-			}),
+				}),
+			),
+			null,
 		);
-
-		// Attempt path traversal: tmpDir + '/../.swarm-parent-adversary'
+		// Path traversal: tmpDir + '/../.swarm-parent-adversary'. KNOWN ISSUE: the
+		// directory parameter is not validated; current behavior seeds a session.
 		const traversalPath = path.join(tmpDir, '..', '.swarm-parent-adversary');
-
-		// KNOWN ISSUE: path traversal in directory parameter allows reading evidence from
-		// unexpected paths. Caller must validate directory before passing to this function.
-		// This test documents the current behavior — a future fix should reject traversal.
 		recoverTaskStateFromDelegations('1.1', traversalPath);
-
-		// Document current behavior: the function does NOT reject traversal paths.
-		// It reads evidence from the traversed directory and seeds a session.
-		// A future fix should reject traversal and make this assertion:
-		//   expect(swarmState.agentSessions.size).toBe(0);
 		expect(swarmState.agentSessions.size).toBeGreaterThan(0);
-
-		// Cleanup
 		fs.rmSync(adversarialDir, { recursive: true, force: true });
 	});
 

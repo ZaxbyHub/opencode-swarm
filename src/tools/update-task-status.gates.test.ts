@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { seedAuthoritativeTaskWorkflow } from '../../tests/unit/hooks/_delegation-gate-helpers';
+import { writeTaskEvidencePairSync } from '../evidence/authenticated-file';
 import { recordGateEvidence } from '../gate-evidence';
 import {
 	advanceTaskState,
@@ -12,6 +13,19 @@ import {
 	startAgentSession,
 	swarmState,
 } from '../state';
+
+// #4240: publish a flat evidence record through the authenticated boundary so
+// checkReviewerGate sees it as authoritative.
+function writeEvidenceRaw(taskId: string, evidence: unknown): void {
+	mkdirSync(path.join(tmpDir, '.swarm', 'evidence'), { recursive: true });
+	writeTaskEvidencePairSync(
+		tmpDir,
+		taskId,
+		Buffer.from(JSON.stringify(evidence)),
+		null,
+	);
+}
+
 import {
 	checkReviewerGate,
 	executeUpdateTaskStatus,
@@ -409,15 +423,11 @@ describe('checkReviewerGate', () => {
 		advanceTaskState(session, '5.1', 'tests_run');
 
 		// Create the evidence file with empty gates (simulates what coder dispatch creates)
-		mkdirSync(path.join(tmpDir, '.swarm', 'evidence'), { recursive: true });
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '5.1.json'),
-			JSON.stringify({
-				taskId: '5.1',
-				required_gates: ['reviewer', 'test_engineer'],
-				gates: {},
-			}),
-		);
+		writeEvidenceRaw('5.1', {
+			taskId: '5.1',
+			required_gates: ['reviewer', 'test_engineer'],
+			gates: {},
+		});
 
 		// Session state says tests_run — this should allow completion
 		const result = checkReviewerGate('5.1', tmpDir);
@@ -431,15 +441,11 @@ describe('checkReviewerGate', () => {
 		startAgentSession('session-1', 'architect');
 		// session state is idle (no task state advancement)
 
-		mkdirSync(path.join(tmpDir, '.swarm', 'evidence'), { recursive: true });
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '5.2.json'),
-			JSON.stringify({
-				taskId: '5.2',
-				required_gates: ['reviewer', 'test_engineer'],
-				gates: {},
-			}),
-		);
+		writeEvidenceRaw('5.2', {
+			taskId: '5.2',
+			required_gates: ['reviewer', 'test_engineer'],
+			gates: {},
+		});
 
 		const result = checkReviewerGate('5.2', tmpDir);
 		expect(result.blocked).toBe(true);
@@ -460,21 +466,17 @@ describe('checkReviewerGate', () => {
 		advanceTaskState(session, '5.3', 'tests_run');
 
 		// Evidence only has reviewer, not test_engineer
-		mkdirSync(path.join(tmpDir, '.swarm', 'evidence'), { recursive: true });
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '5.3.json'),
-			JSON.stringify({
-				taskId: '5.3',
-				required_gates: ['reviewer', 'test_engineer'],
-				gates: {
-					reviewer: {
-						sessionId: 'sess-r',
-						timestamp: new Date().toISOString(),
-						agent: 'reviewer',
-					},
+		writeEvidenceRaw('5.3', {
+			taskId: '5.3',
+			required_gates: ['reviewer', 'test_engineer'],
+			gates: {
+				reviewer: {
+					sessionId: 'sess-r',
+					timestamp: new Date().toISOString(),
+					agent: 'reviewer',
 				},
-			}),
-		);
+			},
+		});
 
 		// Session state says tests_run — should still allow completion
 		const result = checkReviewerGate('5.3', tmpDir);

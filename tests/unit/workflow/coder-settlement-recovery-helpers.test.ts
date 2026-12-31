@@ -11,6 +11,7 @@ import {
 	recoverStaleCoderSettlements,
 	_internals as settlementInternals,
 } from '../../../src/workflow/coder-settlement';
+import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 
@@ -63,7 +64,16 @@ function rewriteWalProcessId(
 ): void {
 	const wal = readWalJson(directory, taskId);
 	wal.processId = processId;
-	fs.writeFileSync(walPath(directory, taskId), JSON.stringify(wal));
+	const serialized = JSON.stringify(wal);
+	const target = walPath(directory, taskId);
+	fs.writeFileSync(target, serialized);
+	// #4240: re-seal the head over the patched WAL bytes.
+	commitWorkflowWalHead(
+		'coder-settlement',
+		target,
+		taskId,
+		Buffer.from(serialized),
+	);
 }
 
 /** A pid that exited, so isProcessAlive() reports it dead (host-crash wedge). */
@@ -279,9 +289,15 @@ describe('issue #2268 — stale settlement recovery helpers', () => {
 		};
 		for (let i = 0; i < 201; i++) {
 			const taskId = `9${i}`;
-			fs.writeFileSync(
-				path.join(settlementsDir, `${taskId}.json`),
-				JSON.stringify({ ...template, taskId }),
+			const serialized = JSON.stringify({ ...template, taskId });
+			const target = path.join(settlementsDir, `${taskId}.json`);
+			fs.writeFileSync(target, serialized);
+			// #4240: seal each headless fixture WAL.
+			commitWorkflowWalHead(
+				'coder-settlement',
+				target,
+				taskId,
+				Buffer.from(serialized),
 			);
 		}
 		const { states, truncated } = await listCoderSettlementWalStates(directory);
@@ -302,14 +318,20 @@ describe('issue #2268 — stale settlement recovery helpers', () => {
 			// Simulate the concurrent completion settling the WAL between the
 			// listing and the recovery attempt, then returning null (terminal).
 			const wal = readWalJson(directory, '1.1');
-			fs.writeFileSync(
-				walPath(directory, '1.1'),
-				JSON.stringify({
-					...wal,
-					state: 'COMMITTED',
-					accepted: false,
-					testEngineerExempt: false,
-				}),
+			const serialized = JSON.stringify({
+				...wal,
+				state: 'COMMITTED',
+				accepted: false,
+				testEngineerExempt: false,
+			});
+			const target = walPath(directory, '1.1');
+			fs.writeFileSync(target, serialized);
+			// #4240: re-seal the head over the patched WAL bytes.
+			commitWorkflowWalHead(
+				'coder-settlement',
+				target,
+				'1.1',
+				Buffer.from(serialized),
 			);
 			return null;
 		};

@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { closeGroupCommitWriter } from '../../db/group-commit-writer';
 import { closeProjectDb, projectDbExists } from '../../db/project-db';
+import { removeStrandedAuthenticatedHeads } from '../../evidence/authenticated-file';
 import { isLinked } from '../../hooks/knowledge-link';
 import { clearAllScopes } from '../../scope/scope-persistence';
 import {
@@ -413,6 +414,20 @@ export async function runCleanStage(
 		} catch {
 			// Per-directory failure is non-blocking
 		}
+	}
+
+	// #4240: the authenticated heads for the evidence / WAL members live in the
+	// user-scoped hive app-data dir outside `.swarm/`, so the directory sweep
+	// above does not remove them. A stranded head makes the fail-closed reader
+	// quarantine the next read. Drop heads whose member is gone; members that
+	// survived (archive failure preserved them) keep their head.
+	try {
+		removeStrandedAuthenticatedHeads(ctx.directory);
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : String(error);
+		ctx.warnings.push(
+			`Failed to clean stranded authenticated evidence heads: ${neutralizeResidueName(reason)}`,
+		);
 	}
 
 	// Remove stale config-backup-*.json files AND ledger sibling files

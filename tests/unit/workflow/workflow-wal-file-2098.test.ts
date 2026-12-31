@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
 	_internals,
+	commitWorkflowWalHead,
 	readWorkflowWalFile,
 	readWorkflowWalFileSync,
 	writeWorkflowWalFile,
@@ -125,6 +126,8 @@ describe('issue #2098 shared workflow WAL trust boundary', () => {
 			JSON.stringify({ ...repairWal(), padding: 'x'.repeat(96 * 1024) }),
 		);
 		fs.writeFileSync(filePath, original);
+		// #4240: seal the head so the fail-closed reader accepts these bytes.
+		commitWorkflowWalHead('task-repair', filePath, '1.1', original);
 		let cursor = 0;
 		let openCalls = 0;
 		// This is a call-count invariant, not a filesystem race test. openFile is fully
@@ -197,6 +200,8 @@ describe('issue #2098 shared workflow WAL trust boundary', () => {
 		});
 		expect(Buffer.byteLength(exact)).toBe(1024 * 1024);
 		fs.writeFileSync(filePath, exact);
+		// #4240: seal the head so the fail-closed reader accepts the exact-cap record.
+		commitWorkflowWalHead('task-repair', filePath, '1.1', Buffer.from(exact));
 		expect(
 			(await readWorkflowWalFile('task-repair', filePath, '1.1'))?.taskId,
 		).toBe('1.1');
@@ -235,4 +240,24 @@ describe('issue #2098 shared workflow WAL trust boundary', () => {
 		).rejects.toThrow('reconcile the lane');
 		expect(fs.statSync(filePath).size).toBe(64 * 1024 * 1024 + 1);
 	}, 20_000);
+
+	test('#4240 R3: a committed WAL deleted after commit fails closed, not as absence', async () => {
+		const filePath = path.join(directory, 'repair.json');
+		await writeWorkflowWalFile('task-repair', filePath, { ...repairWal() });
+		// The head is now committed over these bytes. Remove the file only.
+		fs.rmSync(filePath);
+
+		await expect(
+			readWorkflowWalFile('task-repair', filePath, '1.1'),
+		).rejects.toThrow(
+			`TASK_REPAIR_WAL_UNREADABLE: ${filePath} is absent but its authenticated head exists`,
+		);
+		expect(() =>
+			readWorkflowWalFileSync('task-repair', filePath, '1.1'),
+		).toThrow('absent but its authenticated head exists');
+
+		// A genuine absence (no head ever committed) still reads as null.
+		const absent = path.join(directory, 'never.json');
+		expect(await readWorkflowWalFile('task-repair', absent, '1.1')).toBeNull();
+	});
 });

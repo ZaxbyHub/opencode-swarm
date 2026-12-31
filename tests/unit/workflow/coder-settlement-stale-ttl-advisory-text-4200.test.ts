@@ -15,6 +15,7 @@ import {
 } from '../../../src/hooks/guardrails/stored-input-args';
 import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import { _internals as settlementInternals } from '../../../src/workflow/coder-settlement';
+import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 
@@ -97,15 +98,20 @@ describe('ALREADY_SETTLED advisory wording (#4200 round 6)', () => {
 		);
 		const wal = JSON.parse(fs.readFileSync(walFile, 'utf8'));
 		// Settled without accepting any change, as a stale-ttl reclaim does.
-		fs.writeFileSync(
+		const serialized = JSON.stringify({
+			...wal,
+			state: 'COMMITTED',
+			accepted: false,
+			testEngineerExempt: false,
+			settlementFailed: false,
+		});
+		fs.writeFileSync(walFile, serialized);
+		// #4240: re-seal the head over the patched WAL bytes.
+		commitWorkflowWalHead(
+			'coder-settlement',
 			walFile,
-			JSON.stringify({
-				...wal,
-				state: 'COMMITTED',
-				accepted: false,
-				testEngineerExempt: false,
-				settlementFailed: false,
-			}),
+			'1.1',
+			Buffer.from(serialized),
 		);
 		fs.writeFileSync(
 			path.join(directory, 'src', 'feature.ts'),

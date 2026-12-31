@@ -4,6 +4,14 @@
  * Split from evidence.test.ts (FR-006 500-line cap). Real temp directories;
  * the only seam is `atomic-write.ts:_internals.renameSync`, restored in
  * `finally`. No mock.module usage.
+ *
+ * #4240: writeLaneEvidence now publishes through the canonical any-root atomic
+ * writer (src/utils/atomic-write.ts) via writeAuthenticatedRecord, so the temp
+ * grammar is the canonical `<target>.<32 hex>.tmp` shape and each write performs
+ * TWO renames — one for the lane record, one for its authenticated head (which
+ * lives in the user-scoped hive, outside the workspace). The assertions below
+ * filter renames to the lane-evidence directory so they keep observing the
+ * record's own temp+rename contract.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -23,28 +31,40 @@ import { canonicalMkdtemp } from '../../../helpers/tmpdir';
 
 const PHASE = 1;
 
-/** The exact temp basename the lean writer produces:
- *  `.tmp.<pid>.<epoch-ms>.<24 hex chars>.tmp` (randomBytes(12) as hex). */
-const LEAN_TEMP_NAME = /^\.tmp\.\d+\.\d+\.[0-9a-f]{24}\.tmp$/;
+/** The canonical atomic-write temp basename: `<target>.<32 hex chars>.tmp`. */
+const CANONICAL_TEMP_NAME = /.+\.[0-9a-f]{32}\.tmp$/;
 
 function evidenceDir(root: string): string {
 	return path.join(root, '.swarm', 'evidence', String(PHASE), 'lean-turbo');
 }
 
-/** Records the source basename of every rename the writer performs. */
-function captureRenames(): { names: string[]; restore: () => void } {
-	const names: string[] = [];
+/** Records the source and destination of every rename the writer performs. */
+function captureRenames(): {
+	renames: { src: string; dest: string }[];
+	restore: () => void;
+} {
+	const renames: { src: string; dest: string }[] = [];
 	const realRename = atomicWriteInternals.renameSync;
 	atomicWriteInternals.renameSync = ((src: string, dest: string) => {
-		names.push(path.basename(src));
+		renames.push({ src, dest });
 		return realRename(src, dest);
 	}) as typeof atomicWriteInternals.renameSync;
 	return {
-		names,
+		renames,
 		restore: () => {
 			atomicWriteInternals.renameSync = realRename;
 		},
 	};
+}
+
+/** Renames whose destination lives in the lean evidence directory (the record,
+ *  not the hive-resident head). */
+function evidenceRenames(
+	renames: { src: string; dest: string }[],
+	root: string,
+): { src: string; dest: string }[] {
+	const dir = evidenceDir(root);
+	return renames.filter((r) => path.dirname(r.dest) === dir);
 }
 
 describe('Lean evidence atomic write', () => {
@@ -69,21 +89,21 @@ describe('Lean evidence atomic write', () => {
 			agent: 'coder',
 			sessionId: 'sess-grammar',
 		};
-		const renames = captureRenames();
+		const { renames, restore } = captureRenames();
 		try {
 			await writeLaneEvidence(tmpDir, PHASE, evidence);
 		} finally {
-			renames.restore();
+			restore();
 		}
-		expect(renames.names).toHaveLength(1);
-		expect(renames.names[0]).toMatch(LEAN_TEMP_NAME);
-		expect(matchTempGrammar(renames.names[0]!)?.id).toBe(
-			'dot-numeric-instance-tmp',
-		);
-		expect(parseTargetBasename(renames.names[0]!)).toBeNull();
+		const record = evidenceRenames(renames, tmpDir);
+		expect(record).toHaveLength(1);
+		const name = path.basename(record[0]!.src);
+		expect(name).toMatch(CANONICAL_TEMP_NAME);
+		expect(matchTempGrammar(name)?.id).toBe('canonical-v1');
+		expect(parseTargetBasename(name)).toBe('lane-grammar.json');
 	});
 
-	test('concurrent writers use distinct temps that do not lengthen a deep destination and leave no residue', async () => {
+	test('concurrent writers use distinct temps in the destination directory and leave no residue', async () => {
 		const evidence: LaneEvidence = {
 			laneId: 'a'.repeat(128),
 			taskIds: ['task-1'],
@@ -91,7 +111,7 @@ describe('Lean evidence atomic write', () => {
 			status: 'completed',
 		};
 		const destinationBasename = `${evidence.laneId}.json`;
-		const renames = captureRenames();
+		const { renames, restore } = captureRenames();
 		try {
 			const first = writeLaneEvidence(tmpDir, PHASE, evidence);
 			// The first atomic rename has not necessarily happened yet; the
@@ -101,7 +121,7 @@ describe('Lean evidence atomic write', () => {
 			).resolves.toBeUndefined();
 			await expect(first).resolves.toBeUndefined();
 		} finally {
-			renames.restore();
+			restore();
 		}
 		await expect(
 			readLaneEvidence(tmpDir, PHASE, evidence.laneId),
@@ -109,20 +129,26 @@ describe('Lean evidence atomic write', () => {
 
 		// Both writers renamed a temp of the producer's exact shape, and the
 		// two temps are distinct (per-attempt random suffix + 'wx' create).
-		expect(renames.names).toHaveLength(2);
-		for (const name of renames.names) {
-			expect(name).toMatch(LEAN_TEMP_NAME);
-			// The temp name is fixed-length and never embeds the destination,
-			// so it is shorter than this deep destination basename.
-			expect(name).not.toContain(evidence.laneId);
-			expect(name.length).toBeLessThan(destinationBasename.length);
+		const record = evidenceRenames(renames, tmpDir);
+		expect(record).toHaveLength(2);
+		const names = record.map((r) => path.basename(r.src));
+		for (const name of names) {
+			expect(name).toMatch(CANONICAL_TEMP_NAME);
+			// The canonical temp shares the destination's directory by
+			// construction, so it never deepens the path.
+			expect(name).not.toContain(path.sep);
 		}
-		expect(new Set(renames.names).size).toBe(2);
+		for (const r of record) {
+			expect(path.dirname(r.dest)).toBe(evidenceDir(tmpDir));
+		}
+		expect(new Set(names).size).toBe(2);
 
 		// Non-vacuous residue check: the filter is the producer's real shape,
 		// and the directory listing holds exactly the destination.
 		const entries = fs.readdirSync(evidenceDir(tmpDir));
-		expect(entries.filter((name) => LEAN_TEMP_NAME.test(name))).toEqual([]);
+		expect(entries.filter((name) => CANONICAL_TEMP_NAME.test(name))).toEqual(
+			[],
+		);
 		expect(entries).toEqual([destinationBasename]);
 	});
 
@@ -138,11 +164,15 @@ describe('Lean evidence atomic write', () => {
 		const realRename = atomicWriteInternals.renameSync;
 		let attempts = 0;
 		atomicWriteInternals.renameSync = (from, to) => {
-			attempts++;
-			if (attempts === 1) {
-				throw Object.assign(new Error('simulated Windows target lock'), {
-					code: 'EPERM',
-				});
+			// Only the record rename (destined for the evidence dir) is under
+			// test; the hive-resident head rename is passed through.
+			if (path.dirname(to) === evidenceDir(tmpDir)) {
+				attempts++;
+				if (attempts === 1) {
+					throw Object.assign(new Error('simulated Windows target lock'), {
+						code: 'EPERM',
+					});
+				}
 			}
 			return realRename(from, to);
 		};
@@ -158,7 +188,9 @@ describe('Lean evidence atomic write', () => {
 			readLaneEvidence(tmpDir, PHASE, original.laneId),
 		).resolves.toEqual(replacement);
 		expect(
-			fs.readdirSync(evidenceDir(tmpDir)).filter((n) => LEAN_TEMP_NAME.test(n)),
+			fs
+				.readdirSync(evidenceDir(tmpDir))
+				.filter((n) => CANONICAL_TEMP_NAME.test(n)),
 		).toEqual([]);
 	});
 });

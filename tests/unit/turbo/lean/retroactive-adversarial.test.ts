@@ -26,6 +26,7 @@ import {
 	repairStateUnreadable,
 	saveLeanTurboRunState,
 } from '../../../../src/turbo/lean/state';
+import { sealLeanRecord } from '../../../helpers/lean-phase-evidence';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -502,31 +503,26 @@ describe('ATTACK VECTOR 3 — integrated_diff_required=false skips diff summary'
 			fs.mkdtempSync(path.join(os.tmpdir(), 'lean-review-adv-')),
 		);
 		try {
-			fs.mkdirSync(path.join(dir, '.swarm', 'evidence', '1', 'lean-turbo'), {
-				recursive: true,
-			});
-
-			// Write lane evidence
-			fs.writeFileSync(
-				path.join(dir, '.swarm', 'evidence', '1', 'lean-turbo', 'lane-1.json'),
+			// Write lane + phase evidence (#4240: sealed through the authenticated
+			// boundary; sealLeanRecord creates the parent directory itself).
+			sealLeanRecord(
+				dir,
+				1,
+				'lean-turbo-lane',
+				'.swarm/evidence/1/lean-turbo/lane-1.json',
 				JSON.stringify({
 					laneId: 'lane-1',
 					taskIds: ['1.1'],
 					files: ['src/a.ts'],
 					status: 'completed',
 				}),
+				'lane-1',
 			);
-
-			// Write phase evidence WITH integratedDiffSummary
-			fs.writeFileSync(
-				path.join(
-					dir,
-					'.swarm',
-					'evidence',
-					'1',
-					'lean-turbo',
-					'lean-turbo-phase.json',
-				),
+			sealLeanRecord(
+				dir,
+				1,
+				'lean-turbo-phase',
+				'.swarm/evidence/1/lean-turbo/lean-turbo-phase.json',
 				JSON.stringify({
 					phase: 1,
 					planId: 'plan-1',

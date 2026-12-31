@@ -25,6 +25,10 @@ import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import * as fs from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_LEAN_TURBO_CONFIG } from '../../../../src/config/constants';
+import {
+	evidenceRecordBinding,
+	writeAuthenticatedRecordSync,
+} from '../../../../src/evidence/authenticated-file';
 import { writePhaseEvidence } from '../../../../src/turbo/lean/evidence';
 import { _internals as criticIntegrationInternals } from '../../../../src/turbo/lean/integration';
 import {
@@ -64,6 +68,31 @@ function writeTurboState(state: LeanTurboPersistedState): void {
 		path.join(dir, '.swarm', 'turbo-state.json'),
 		JSON.stringify(state),
 		'utf-8',
+	);
+}
+
+/**
+ * #4240 R1: the reviewer gate reads authenticated reviewer evidence, not the
+ * run-state shortcut. Seal an APPROVED reviewer record so the critic-focused
+ * assertions below are not pre-empted by the reviewer gate.
+ */
+function writeReviewerEvidence(): void {
+	const rel = '.swarm/evidence/1/lean-turbo-reviewer.json';
+	writeAuthenticatedRecordSync(
+		evidenceRecordBinding(dir, {
+			phase: '1',
+			recordFamily: 'lean-turbo-reviewer',
+			relativePath: rel,
+		}),
+		rel,
+		Buffer.from(
+			JSON.stringify({
+				phase: 1,
+				verdict: 'APPROVED',
+				reason: null,
+				timestamp: '2026-01-01T00:00:00Z',
+			}),
+		),
 	);
 }
 
@@ -132,6 +161,8 @@ beforeEach(() => {
 	phaseReadyInternals.listLaneEvidenceSync = mock(() =>
 		LANES.filter((l) => l.status === 'completed').map((l) => l.laneId),
 	);
+	// #4240 R1: satisfy the reviewer gate with authenticated evidence.
+	writeReviewerEvidence();
 });
 
 afterEach(() => {

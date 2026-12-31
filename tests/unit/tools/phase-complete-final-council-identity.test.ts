@@ -26,6 +26,10 @@ import { PlanSchema } from '../../../src/config/plan-schema';
 import { computeCouncilReviewIdentity } from '../../../src/council/council-review-identity';
 import { closeProjectDb } from '../../../src/db/project-db';
 import { setGatesForIdentity } from '../../../src/db/qa-gate-profile';
+import {
+	evidenceRecordBinding,
+	writeAuthenticatedRecordSync,
+} from '../../../src/evidence/authenticated-file';
 import { computePlanLedgerHash } from '../../../src/plan/ledger';
 import { derivePlanIdentityHash } from '../../../src/plan/utils';
 import { ensureAgentSession, resetSwarmState } from '../../../src/state';
@@ -159,8 +163,8 @@ function writeFinalCouncilEvidence(options: {
 		plan,
 		config: undefined,
 	});
-	writeFileSync(
-		join(evidencePath, 'final-council.json'),
+	const rel = '.swarm/evidence/final-council.json';
+	const bytes = Buffer.from(
 		JSON.stringify({
 			schema_version: '1.0.0',
 			task_id: 'final-council',
@@ -209,6 +213,16 @@ function writeFinalCouncilEvidence(options: {
 				},
 			],
 		}),
+	);
+	// #4240: the final-council gate authenticates this record; seal it.
+	writeAuthenticatedRecordSync(
+		evidenceRecordBinding(tempDir, {
+			phase: 'final',
+			recordFamily: 'final-council',
+			relativePath: rel,
+		}),
+		rel,
+		bytes,
 	);
 }
 

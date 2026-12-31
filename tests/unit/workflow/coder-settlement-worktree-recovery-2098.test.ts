@@ -29,6 +29,7 @@ import {
 	recoverCoderSettlement,
 	settleCoderDispatch,
 } from '../../../src/workflow/coder-settlement';
+import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file';
 import type { MergeOperationProvenance } from '../../../src/worktree/merge';
 import { canonicalTmpDir } from '../../helpers/tmpdir.js';
 import { registerDoomedBaselineWorktreeRecoveryTest } from './coder-settlement-doomed-baseline-recovery-case';
@@ -179,21 +180,26 @@ function writePreparedWal(
 	provenance: MergeOperationProvenance,
 ): void {
 	const wal = readWal(fixture);
-	fs.writeFileSync(
+	const serialized = `${JSON.stringify(
+		{
+			...wal,
+			state: 'PREPARED',
+			observedFiles: ['src/nested/feature.ts'],
+			mergeProvenance: provenance,
+			accepted: true,
+			testEngineerExempt: false,
+			settlementFailed: false,
+		},
+		null,
+		2,
+	)}\n`;
+	fs.writeFileSync(walPath(fixture), serialized);
+	// #4240: re-seal the head over the patched WAL bytes.
+	commitWorkflowWalHead(
+		'coder-settlement',
 		walPath(fixture),
-		`${JSON.stringify(
-			{
-				...wal,
-				state: 'PREPARED',
-				observedFiles: ['src/nested/feature.ts'],
-				mergeProvenance: provenance,
-				accepted: true,
-				testEngineerExempt: false,
-				settlementFailed: false,
-			},
-			null,
-			2,
-		)}\n`,
+		TASK_ID,
+		Buffer.from(serialized),
 	);
 }
 

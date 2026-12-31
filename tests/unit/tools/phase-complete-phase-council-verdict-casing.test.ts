@@ -15,6 +15,10 @@ import { computeCouncilReviewIdentity } from '../../../src/council/council-revie
 import { closeProjectDb } from '../../../src/db/project-db';
 import { setGatesForIdentity } from '../../../src/db/qa-gate-profile';
 import {
+	evidenceRecordBinding,
+	writeAuthenticatedRecordSync,
+} from '../../../src/evidence/authenticated-file';
+import {
 	ensureAgentSession,
 	recordPhaseAgentDispatch,
 	resetSwarmState,
@@ -151,8 +155,8 @@ function writePhaseCouncil(options: {
 		plan,
 		config: loadPluginConfig(tempDir).council,
 	});
-	writeFileSync(
-		join(evidencePath, 'phase-council.json'),
+	const rel = '.swarm/evidence/1/phase-council.json';
+	const bytes = Buffer.from(
 		JSON.stringify({
 			schema_version: '1.0.0',
 			task_id: 'phase-1',
@@ -178,6 +182,16 @@ function writePhaseCouncil(options: {
 				},
 			],
 		}),
+	);
+	// #4240: the phase-council gate authenticates this record; seal it.
+	writeAuthenticatedRecordSync(
+		evidenceRecordBinding(tempDir, {
+			phase: '1',
+			recordFamily: 'phase-council',
+			relativePath: rel,
+		}),
+		rel,
+		bytes,
 	);
 }
 

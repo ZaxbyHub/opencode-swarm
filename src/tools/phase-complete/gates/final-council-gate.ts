@@ -22,6 +22,10 @@ import {
 } from '../../../council/council-review-identity';
 import { COUNCIL_MEMBER_ROLES } from '../../../council/types';
 import { hasAnyProfileWithEnabledGate } from '../../../db/qa-gate-profile';
+import {
+	evidenceRecordBinding,
+	readAuthenticatedRecord,
+} from '../../../evidence/authenticated-file';
 import { derivePlanIdentityHash } from '../../../plan/utils';
 import { formatLegacyQaBindingRecovery } from '../../../qa-gate/recovery.js';
 import { swarmState } from '../../../state';
@@ -116,12 +120,6 @@ export async function runFinalCouncilGate(
 						};
 					}
 					finalCouncilEnabled = true;
-					const fcPath = path.join(
-						dir,
-						'.swarm',
-						'evidence',
-						'final-council.json',
-					);
 					let fcVerdictFound = false;
 					let _fcVerdict: string | undefined;
 
@@ -142,8 +140,21 @@ export async function runFinalCouncilGate(
 					);
 
 					try {
-						const fcContent = fs.readFileSync(fcPath, 'utf-8');
-						const fcBundle = JSON.parse(fcContent);
+						// #4240: authenticate the final-council record before trusting
+						// it. A missing head or byte mismatch throws and is caught below,
+						// which fails closed to FINAL_COUNCIL_REQUIRED.
+						const fcBytes = readAuthenticatedRecord(
+							evidenceRecordBinding(dir, {
+								phase: 'final',
+								recordFamily: 'final-council',
+								relativePath: '.swarm/evidence/final-council.json',
+							}),
+							'.swarm/evidence/final-council.json',
+						);
+						const fcContent =
+							fcBytes === null ? null : fcBytes.toString('utf-8');
+						const fcBundle =
+							fcContent === null ? { entries: [] } : JSON.parse(fcContent);
 						for (const entry of fcBundle.entries ?? []) {
 							if (
 								typeof entry.type === 'string' &&

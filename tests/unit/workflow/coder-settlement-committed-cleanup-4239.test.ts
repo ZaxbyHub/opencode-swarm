@@ -15,6 +15,7 @@ import {
 	releaseCoderDispatchOwnership,
 	_internals as settlementInternals,
 } from '../../../src/workflow/coder-settlement';
+import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file';
 import {
 	cleanupLaneFixtures4217,
 	createLaneFixture4217,
@@ -79,17 +80,23 @@ async function openWal(
 		`${taskId}.json`,
 	);
 	return {
-		commit: (patch: Record<string, unknown> = {}): void =>
-			fs.writeFileSync(
+		commit: (patch: Record<string, unknown> = {}): void => {
+			const serialized = JSON.stringify({
+				...JSON.parse(fs.readFileSync(file, 'utf8')),
+				state: 'COMMITTED',
+				accepted: false,
+				cleanupComplete: false,
+				...patch,
+			});
+			fs.writeFileSync(file, serialized);
+			// #4240: re-seal the head over the patched WAL bytes.
+			commitWorkflowWalHead(
+				'coder-settlement',
 				file,
-				JSON.stringify({
-					...JSON.parse(fs.readFileSync(file, 'utf8')),
-					state: 'COMMITTED',
-					accepted: false,
-					cleanupComplete: false,
-					...patch,
-				}),
-			),
+				taskId,
+				Buffer.from(serialized),
+			);
+		},
 		cleanupComplete: (): unknown =>
 			JSON.parse(fs.readFileSync(file, 'utf8')).cleanupComplete,
 		run: () => completeCoderSettlementCleanup(lane.root, taskId, transitionId),

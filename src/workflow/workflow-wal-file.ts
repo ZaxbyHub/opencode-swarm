@@ -1,6 +1,15 @@
 import * as fs from 'node:fs';
 import { type FileHandle, mkdir, open } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import * as path from 'node:path';
+import {
+	authenticatedHeadExists,
+	authenticateRecordBytes,
+	commitRecordHead,
+	commitRecordHeadUnlocked,
+	evidenceRecordBinding,
+	removeAuthenticatedHead,
+	withAuthenticatedRecordLock,
+} from '../evidence/authenticated-file.js';
 import { atomicWriteFile } from '../evidence/task-file.js';
 import {
 	type CoderSettlementWal,
@@ -31,17 +40,80 @@ export const _internals: {
 	openFileSync: typeof fs.openSync;
 	readFileSync: typeof fs.readSync;
 	closeFileSync: typeof fs.closeSync;
+	/**
+	 * #4240 R52: test seam. Fires inside writeWorkflowWalFile's per-record lock,
+	 * AFTER the workspace bytes are published and BEFORE the head is committed, so
+	 * a deterministic interleaving regression can pause one writer mid-publication.
+	 * Null in production; tests must restore it (AGENTS.md invariant 7).
+	 */
+	afterWorkspaceWrite:
+		| null
+		| ((info: {
+				kind: WorkflowWalKind;
+				filePath: string;
+				taskId: string;
+		  }) => Promise<void> | void);
 } = {
 	openFile: open as OpenFile,
 	openFileSync: fs.openSync,
 	readFileSync: fs.readSync,
 	closeFileSync: fs.closeSync,
+	afterWorkspaceWrite: null,
 };
 
 function maxBytesFor(kind: WorkflowWalKind): number {
 	return kind === 'coder-settlement'
 		? CODER_SETTLEMENT_MAX_BYTES
 		: SMALL_WORKFLOW_WAL_MAX_BYTES;
+}
+
+/**
+ * #4240: authenticated binding for a workflow WAL record. The head is keyed by
+ * the WAL file's canonical directory (project anchor), its basename (relative
+ * path), the WAL kind (record family), and the task, so a cross-project or
+ * cross-record copy is rejected. Keying by the resolved directory + basename
+ * works for both production paths (`<root>/.swarm/<kind>/<task>.json`) and the
+ * absolute temp paths used by tests. WALs can exceed the 256 KiB member cap, so
+ * verification uses the bounded-byte head MAC rather than readAuthenticatedFiles.
+ */
+function walBindingFor(
+	kind: WorkflowWalKind,
+	filePath: string,
+	taskId: string,
+): { binding: ReturnType<typeof evidenceRecordBinding>; relativePath: string } {
+	const resolved = path.resolve(filePath);
+	const normalized = resolved.replaceAll('\\', '/');
+	// #4240 R9/R11/R16/R20: bind to the ACTUAL project root. A production WAL is
+	// always `<root>/.swarm/<subdir>/<task>.json`, where `<subdir>` is the WAL's
+	// immediate parent directory and a fixed direct child of the project-root
+	// `.swarm` (validateSwarmPath guarantees this). Locate the LAST
+	// `/.swarm/<subdir>/` occurrence — that is the project-root `.swarm` — and
+	// bind to its ancestor. Keying on the WAL's OWN subdir (not a bare `/.swarm/`)
+	// stays correct when the project root itself sits beneath an ancestor `.swarm`
+	// directory (e.g. `/parent/.swarm/worktrees/project`), which a first-marker or
+	// last-`/.swarm/` rule mis-binds to `/parent`. The parent-dir fallback only
+	// applies to WAL paths with no `/.swarm/<subdir>/` segment (hand-built test
+	// fixtures under a temp dir).
+	const subdir = path.basename(path.dirname(resolved));
+	const marker = `/.swarm/${subdir}/`;
+	const markerIdx = normalized.lastIndexOf(marker);
+	let projectRoot: string;
+	let relativePath: string;
+	if (markerIdx !== -1) {
+		projectRoot = normalized.slice(0, markerIdx);
+		relativePath = normalized.slice(markerIdx + 1);
+	} else {
+		const idx = normalized.lastIndexOf('/');
+		projectRoot = idx === -1 ? resolved : normalized.slice(0, idx);
+		relativePath = idx === -1 ? normalized : normalized.slice(idx + 1);
+	}
+	const binding = evidenceRecordBinding(projectRoot, {
+		phase: taskId.split('.')[0] ?? 'unknown',
+		recordFamily: kind,
+		relativePath,
+		taskId,
+	});
+	return { binding, relativePath };
 }
 
 function remediationFor(kind: WorkflowWalKind): string {
@@ -65,6 +137,26 @@ function unreadableCode(kind: WorkflowWalKind): string {
 			return 'TASK_REPAIR_WAL_UNREADABLE';
 		case 'task-terminal':
 			return 'TASK_TERMINAL_WAL_UNREADABLE';
+	}
+}
+
+/**
+ * #4240 R3: when a WAL file is absent, tell a genuinely absent record apart
+ * from one deleted after commit. An extant authenticated head over an absent
+ * file means the committed record was removed — fail closed instead of
+ * reporting "no record". The head is keyed by the expected task id because the
+ * record cannot be parsed to recover its task id.
+ */
+function assertWalNotDeleted(
+	kind: WorkflowWalKind,
+	filePath: string,
+	expectedTaskId: string,
+): void {
+	const { binding } = walBindingFor(kind, filePath, expectedTaskId);
+	if (authenticatedHeadExists(binding)) {
+		throw new Error(
+			`${unreadableCode(kind)}: ${filePath} is absent but its authenticated head exists — the record was deleted after commit. ${remediationFor(kind)}`,
+		);
 	}
 }
 
@@ -246,19 +338,33 @@ export async function readWorkflowWalFile<K extends WorkflowWalKind>(
 ): Promise<WorkflowWalByKind[K] | null> {
 	const maxBytes = maxBytesFor(kind);
 	const bytes = await readBoundedBytes(kind, filePath, maxBytes);
-	if (bytes === null) return null;
+	if (bytes === null) {
+		assertWalNotDeleted(kind, filePath, expectedTaskId);
+		return null;
+	}
 	if (bytes.length === 0) {
 		throw new Error(
 			`${unreadableCode(kind)}: ${filePath} is empty. ${remediationFor(kind)}`,
 		);
 	}
 	if (bytes.length > maxBytes) oversizeMessage(kind, filePath, maxBytes);
-	return validateWal(
+	const parsed = validateWal(
 		kind,
 		decodeUtf8(kind, filePath, bytes),
 		filePath,
 		expectedTaskId,
 	);
+	// #4240: authenticate the WAL bytes against the external head before trusting
+	// them. Validate first so a task mismatch keeps its precise error; then a
+	// missing head (legacy) or a byte mismatch throws and fails closed. The head
+	// is keyed by the parsed task id, matching the writer.
+	const { binding, relativePath } = walBindingFor(
+		kind,
+		filePath,
+		parsed.taskId,
+	);
+	authenticateRecordBytes(binding, relativePath, Buffer.from(bytes));
+	return parsed;
 }
 
 export function readWorkflowWalFileSync<K extends WorkflowWalKind>(
@@ -268,19 +374,31 @@ export function readWorkflowWalFileSync<K extends WorkflowWalKind>(
 ): WorkflowWalByKind[K] | null {
 	const maxBytes = maxBytesFor(kind);
 	const bytes = readBoundedBytesSync(kind, filePath, maxBytes);
-	if (bytes === null) return null;
+	if (bytes === null) {
+		assertWalNotDeleted(kind, filePath, expectedTaskId);
+		return null;
+	}
 	if (bytes.length === 0) {
 		throw new Error(
 			`${unreadableCode(kind)}: ${filePath} is empty. ${remediationFor(kind)}`,
 		);
 	}
 	if (bytes.length > maxBytes) oversizeMessage(kind, filePath, maxBytes);
-	return validateWal(
+	const parsed = validateWal(
 		kind,
 		decodeUtf8(kind, filePath, bytes),
 		filePath,
 		expectedTaskId,
 	);
+	// #4240: authenticate the WAL bytes against the external head before trusting
+	// them (see the async reader for the ordering rationale).
+	const { binding, relativePath } = walBindingFor(
+		kind,
+		filePath,
+		parsed.taskId,
+	);
+	authenticateRecordBytes(binding, relativePath, Buffer.from(bytes));
+	return parsed;
 }
 
 export async function writeWorkflowWalFile(
@@ -294,6 +412,51 @@ export async function writeWorkflowWalFile(
 		oversizeMessage(kind, filePath, maxBytes);
 	}
 	validateWal(kind, serialized, filePath, wal.taskId);
-	await mkdir(dirname(filePath), { recursive: true });
-	await atomicWriteFile(filePath, serialized);
+	await mkdir(path.dirname(filePath), { recursive: true });
+	const bytes = Buffer.from(serialized, 'utf8');
+	// #4240 R52: publish the workspace bytes AND commit the head as ONE serialized
+	// per-record operation. Two writers to the same binding must not interleave
+	// their publications and head commits, or the final workspace bytes and the
+	// authenticated head can describe different records and the reader quarantines.
+	const { binding, relativePath } = walBindingFor(kind, filePath, wal.taskId);
+	await withAuthenticatedRecordLock(binding, async () => {
+		await atomicWriteFile(filePath, serialized);
+		await _internals.afterWorkspaceWrite?.({
+			kind,
+			filePath,
+			taskId: wal.taskId,
+		});
+		commitRecordHeadUnlocked(binding, relativePath, bytes);
+	});
+}
+
+/**
+ * #4240: commit the authenticated head for WAL bytes already published at
+ * `filePath`. The production writer calls this after its atomic write; hand-built
+ * read fixtures call it to seal a record they wrote directly, so the reader's
+ * fail-closed head check sees a valid head.
+ */
+export function commitWorkflowWalHead(
+	kind: WorkflowWalKind,
+	filePath: string,
+	taskId: string,
+	bytes: Buffer,
+): void {
+	const { binding, relativePath } = walBindingFor(kind, filePath, taskId);
+	commitRecordHead(binding, relativePath, bytes);
+}
+
+/**
+ * #4240: drop the authenticated head for a WAL record. A caller that removes a
+ * WAL file out from under the fail-closed reader (a fresh round superseding a
+ * deleted record, or a fixture reset) must clear the head too, or the next read
+ * sees an absent member under an extant head and fails closed as a deletion.
+ */
+export function removeWorkflowWalHead(
+	kind: WorkflowWalKind,
+	filePath: string,
+	taskId: string,
+): void {
+	const { binding } = walBindingFor(kind, filePath, taskId);
+	removeAuthenticatedHead(binding);
 }

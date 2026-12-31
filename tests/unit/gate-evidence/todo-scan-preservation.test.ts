@@ -18,6 +18,7 @@ import {
 	recordTodoScanEvidence,
 } from '../../../src/gate-evidence';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
+import { resealEvidence } from './_audit-fixtures-4233';
 
 const NOW = '2026-09-19T00:00:00.000Z';
 
@@ -49,6 +50,9 @@ function writeSeed(dir: string, extra: Record<string, unknown>): void {
 			...extra,
 		}),
 	);
+	// #4240: seal the hand-written seed through the authenticated boundary so the
+	// fail-closed reader accepts it.
+	resealEvidence(dir, '1.1');
 }
 
 describe('todo_scan preservation through evidence transitions', () => {

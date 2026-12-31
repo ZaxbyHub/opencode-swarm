@@ -16,6 +16,7 @@ import {
 	transitionTaskWorkflowEvidence,
 } from '../../../src/gate-evidence';
 import { repairWedgedStageA } from '../../../src/workflow/stage-a-repair';
+import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 import { freezeClock } from '../../helpers/test-clock';
 
@@ -48,31 +49,36 @@ function writeCommittedWal(
 	options?: { accepted?: boolean; recordedAt?: string },
 ): void {
 	fs.mkdirSync(path.dirname(walPath(taskId)), { recursive: true });
-	fs.writeFileSync(
-		walPath(taskId),
-		JSON.stringify({
-			version: 1,
-			state: 'COMMITTED',
-			taskId,
-			transitionId: `coder:test-${taskId}`,
-			actor: 'test',
-			processId: process.pid,
-			runtimeId: '00000000-0000-4000-8000-000000000000',
-			expectedGeneration: 1,
-			context: {
-				baseline: {
-					directory,
-					gitHead: null,
-					dirtyHash: null,
-					prHeadSha: null,
-					scope: null,
-					changedFiles: [],
-				},
-				declaredFiles: [],
+	const serialized = JSON.stringify({
+		version: 1,
+		state: 'COMMITTED',
+		taskId,
+		transitionId: `coder:test-${taskId}`,
+		actor: 'test',
+		processId: process.pid,
+		runtimeId: '00000000-0000-4000-8000-000000000000',
+		expectedGeneration: 1,
+		context: {
+			baseline: {
+				directory,
+				gitHead: null,
+				dirtyHash: null,
+				prHeadSha: null,
+				scope: null,
+				changedFiles: [],
 			},
-			accepted: options?.accepted ?? true,
-			recordedAt: options?.recordedAt ?? new Date(FIXED_NOW_MS).toISOString(),
-		}),
+			declaredFiles: [],
+		},
+		accepted: options?.accepted ?? true,
+		recordedAt: options?.recordedAt ?? new Date(FIXED_NOW_MS).toISOString(),
+	});
+	fs.writeFileSync(walPath(taskId), serialized);
+	// #4240: seal the authenticated head over the exact bytes written.
+	commitWorkflowWalHead(
+		'coder-settlement',
+		walPath(taskId),
+		taskId,
+		Buffer.from(serialized),
 	);
 }
 
@@ -432,31 +438,36 @@ describe('repairWedgedStageA', () => {
 		}
 		// DISPATCHED WAL owns the evidence lane; the reducer fence must refuse.
 		fs.mkdirSync(path.dirname(walPath('4.1')), { recursive: true });
-		fs.writeFileSync(
-			walPath('4.1'),
-			JSON.stringify({
-				version: 1,
-				state: 'DISPATCHED',
-				taskId: '4.1',
-				transitionId: 'coder:live-4-1',
-				actor: 'test',
-				processId: 999_999_999,
-				runtimeId: '00000000-0000-4000-8000-000000000001',
-				expectedGeneration: 1,
-				context: {
-					baseline: {
-						directory,
-						gitHead: null,
-						dirtyHash: null,
-						prHeadSha: null,
-						scope: null,
-						changedFiles: [],
-					},
-					declaredFiles: [],
+		const dispatched = JSON.stringify({
+			version: 1,
+			state: 'DISPATCHED',
+			taskId: '4.1',
+			transitionId: 'coder:live-4-1',
+			actor: 'test',
+			processId: 999_999_999,
+			runtimeId: '00000000-0000-4000-8000-000000000001',
+			expectedGeneration: 1,
+			context: {
+				baseline: {
+					directory,
+					gitHead: null,
+					dirtyHash: null,
+					prHeadSha: null,
+					scope: null,
+					changedFiles: [],
 				},
-				accepted: true,
-				recordedAt: FIXED_NOW_ISO,
-			}),
+				declaredFiles: [],
+			},
+			accepted: true,
+			recordedAt: FIXED_NOW_ISO,
+		});
+		fs.writeFileSync(walPath('4.1'), dispatched);
+		// #4240: seal the head so the fail-closed WAL reader accepts this fixture.
+		commitWorkflowWalHead(
+			'coder-settlement',
+			walPath('4.1'),
+			'4.1',
+			Buffer.from(dispatched),
 		);
 
 		const { results } = await repairWedgedStageA(directory);

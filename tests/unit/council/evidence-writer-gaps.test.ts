@@ -14,12 +14,16 @@ import {
 	mkdtempSync,
 	readFileSync,
 	rmSync,
-	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeCouncilEvidence } from '../../../src/council/council-evidence-writer';
 import type { CouncilSynthesis } from '../../../src/council/types';
+import {
+	removeAuthenticatedHead,
+	taskEvidenceBinding,
+	writeTaskEvidencePairSync,
+} from '../../../src/evidence/authenticated-file';
 
 let tempDir: string;
 
@@ -51,6 +55,16 @@ afterEach(() => {
 	rmSync(tempDir, { recursive: true, force: true });
 });
 
+// #4240: seed the task-evidence flat member through the authenticated pair
+// writer so writeCouncilEvidence's fail-closed pair reader accepts the
+// hand-written fixture. Idempotent: clears any prior head/flat first.
+function seedEvidence(content: string): void {
+	mkdirSync(join(tempDir, '.swarm', 'evidence'), { recursive: true });
+	removeAuthenticatedHead(taskEvidenceBinding(tempDir, '1.1'));
+	rmSync(join(tempDir, '.swarm', 'evidence', '1.1.json'), { force: true });
+	writeTaskEvidencePairSync(tempDir, '1.1', Buffer.from(content), null);
+}
+
 describe('evidence writer — gates.council integration', () => {
 	test('writes to evidence.gates.council with standard GateInfo fields', async () => {
 		await writeCouncilEvidence(tempDir, makeSynthesis());
@@ -80,8 +94,7 @@ describe('evidence writer — preservation of existing evidence', () => {
 	test('preserves existing non-council gate entries', async () => {
 		const dir = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(
-			join(dir, '1.1.json'),
+		seedEvidence(
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['reviewer', 'test_engineer'],
@@ -130,10 +143,7 @@ describe('evidence writer — prototype pollution defence', () => {
 	test('poisoned __proto__ in existing evidence does not pollute Object.prototype', async () => {
 		const dir = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(
-			join(dir, '1.1.json'),
-			'{"__proto__": {"polluted": true}, "gates": {}}',
-		);
+		seedEvidence('{"__proto__": {"polluted": true}, "gates": {}}');
 
 		await writeCouncilEvidence(tempDir, makeSynthesis());
 
@@ -149,8 +159,7 @@ describe('evidence writer — prototype pollution defence', () => {
 	test('poisoned constructor / prototype keys are dropped', async () => {
 		const dir = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(
-			join(dir, '1.1.json'),
+		seedEvidence(
 			'{"constructor": "evil", "prototype": "bad", "gates": {"__proto__": {"x":1}}}',
 		);
 
@@ -169,7 +178,7 @@ describe('evidence writer — malformed input recovery', () => {
 	test('corrupted existing JSON falls through to fresh start', async () => {
 		const dir = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(join(dir, '1.1.json'), 'not valid json at all');
+		seedEvidence('not valid json at all');
 
 		// Must not throw; must write a valid council entry.
 		await expect(
@@ -182,7 +191,7 @@ describe('evidence writer — malformed input recovery', () => {
 	test('existing file containing a JSON array triggers fresh start (not spread)', async () => {
 		const dir = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(join(dir, '1.1.json'), '["not","an","object"]');
+		seedEvidence('["not","an","object"]');
 
 		await writeCouncilEvidence(tempDir, makeSynthesis());
 		const evidence = JSON.parse(readFileSync(join(dir, '1.1.json'), 'utf-8'));
@@ -196,7 +205,7 @@ describe('evidence writer — malformed input recovery', () => {
 	test('existing JSON null triggers fresh start', async () => {
 		const dir = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(join(dir, '1.1.json'), 'null');
+		seedEvidence('null');
 
 		await expect(
 			writeCouncilEvidence(tempDir, makeSynthesis()),
@@ -208,7 +217,7 @@ describe('evidence writer — malformed input recovery', () => {
 	test('file with gates field of wrong type (array) is gracefully replaced', async () => {
 		const dir = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(join(dir, '1.1.json'), '{"taskId":"1.1","gates":["oops"]}');
+		seedEvidence('{"taskId":"1.1","gates":["oops"]}');
 		await writeCouncilEvidence(tempDir, makeSynthesis());
 		const evidence = JSON.parse(readFileSync(join(dir, '1.1.json'), 'utf-8'));
 		expect(Array.isArray(evidence.gates)).toBe(false);
@@ -235,8 +244,7 @@ describe('evidence writer — safeAssignOwnProps recursive filtering', () => {
 		const dir = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(dir, { recursive: true });
 		// { gates: { reviewer: { __proto__: { polluted: true } } } }
-		writeFileSync(
-			join(dir, '1.1.json'),
+		seedEvidence(
 			JSON.stringify({
 				taskId: '1.1',
 				gates: {
@@ -262,8 +270,7 @@ describe('evidence writer — safeAssignOwnProps recursive filtering', () => {
 		const dir = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(dir, { recursive: true });
 		// { gates: { items: [{ __proto__: {} }, { constructor: {} }, { name: 'ok' }] } }
-		writeFileSync(
-			join(dir, '1.1.json'),
+		seedEvidence(
 			JSON.stringify({
 				taskId: '1.1',
 				gates: {
@@ -291,8 +298,7 @@ describe('evidence writer — safeAssignOwnProps recursive filtering', () => {
 		const dir = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(dir, { recursive: true });
 		// Deeply nested: gates.data = [[[{ __proto__: {} }, { safe: 1 }]]]
-		writeFileSync(
-			join(dir, '1.1.json'),
+		seedEvidence(
 			JSON.stringify({
 				taskId: '1.1',
 				gates: {
@@ -315,8 +321,7 @@ describe('evidence writer — safeAssignOwnProps recursive filtering', () => {
 		const dir = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(dir, { recursive: true });
 		// gates.levels: [{ inner: { __proto__: {} } }]
-		writeFileSync(
-			join(dir, '1.1.json'),
+		seedEvidence(
 			JSON.stringify({
 				taskId: '1.1',
 				gates: {
@@ -343,8 +348,7 @@ describe('evidence writer — safeAssignOwnProps recursive filtering', () => {
 		const dir = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(dir, { recursive: true });
 		// The exact shape: gates.reviewer.__proto__ = { polluted: true }
-		writeFileSync(
-			join(dir, '1.1.json'),
+		seedEvidence(
 			JSON.stringify({
 				taskId: '1.1',
 				gates: {
@@ -372,8 +376,7 @@ describe('evidence writer — safeAssignOwnProps recursive filtering', () => {
 		mkdirSync(dir, { recursive: true });
 
 		// First write — write with deep nested __proto__
-		writeFileSync(
-			join(dir, '1.1.json'),
+		seedEvidence(
 			JSON.stringify({
 				taskId: '1.1',
 				gates: {
@@ -413,8 +416,7 @@ describe('evidence writer — safeAssignOwnProps recursive filtering', () => {
 	test('all three forbidden keys (__proto__, constructor, prototype) filtered at all depths', async () => {
 		const dir = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(
-			join(dir, '1.1.json'),
+		seedEvidence(
 			JSON.stringify({
 				taskId: '1.1',
 				gates: {
@@ -470,8 +472,7 @@ describe('evidence writer — primitive gates value handling', () => {
 	test('gates as string primitive is discarded and replaced with council entry', async () => {
 		const dir = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(
-			join(dir, '1.1.json'),
+		seedEvidence(
 			JSON.stringify({
 				taskId: '1.1',
 				status: 'pending',
@@ -495,8 +496,7 @@ describe('evidence writer — primitive gates value handling', () => {
 	test('gates as number primitive is discarded and replaced with council entry', async () => {
 		const dir = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(
-			join(dir, '1.1.json'),
+		seedEvidence(
 			JSON.stringify({
 				taskId: '1.1',
 				gates: 42,
@@ -516,8 +516,7 @@ describe('evidence writer — primitive gates value handling', () => {
 	test('absent gates key results in gates.council being created', async () => {
 		const dir = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(
-			join(dir, '1.1.json'),
+		seedEvidence(
 			JSON.stringify({
 				taskId: '1.1',
 				status: 'pending',
@@ -540,8 +539,7 @@ describe('evidence writer — primitive gates value handling', () => {
 	test('gates as array is discarded and replaced with council entry', async () => {
 		const dir = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(
-			join(dir, '1.1.json'),
+		seedEvidence(
 			JSON.stringify({
 				taskId: '1.1',
 				status: 'pending',
@@ -566,8 +564,7 @@ describe('evidence writer — primitive gates value handling', () => {
 	test('gates as null is discarded and replaced with council entry', async () => {
 		const dir = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(
-			join(dir, '1.1.json'),
+		seedEvidence(
 			JSON.stringify({
 				taskId: '1.1',
 				status: 'pending',
@@ -595,8 +592,7 @@ describe('evidence writer — Object.hasOwn constructor/prototype filtering', ()
 	test('constructor and prototype are not own properties of gates after write', async () => {
 		const dir = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(
-			join(dir, '1.1.json'),
+		seedEvidence(
 			JSON.stringify({
 				taskId: '1.1',
 				gates: {

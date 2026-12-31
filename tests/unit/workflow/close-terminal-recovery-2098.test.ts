@@ -17,7 +17,10 @@ import {
 	recoverPreparedTaskTerminal,
 	_internals as terminalInternals,
 } from '../../../src/workflow/task-terminal';
-import { writeWorkflowWalFile } from '../../../src/workflow/workflow-wal-file';
+import {
+	removeWorkflowWalHead,
+	writeWorkflowWalFile,
+} from '../../../src/workflow/workflow-wal-file';
 import type { TaskTerminalWal } from '../../../src/workflow/workflow-wal-schema';
 import { seedStageBGates } from '../../helpers/task-workflow-evidence';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
@@ -110,6 +113,10 @@ describe('issue #2098 close terminal v2 recovery', () => {
 
 	test('returns null without requiring a plan when no PREPARED WAL exists', async () => {
 		fs.rmSync(walPath);
+		// #4240: writeWorkflowWalFile now commits an authenticated head alongside
+		// the workspace bytes. "No WAL exists" must remove BOTH the file and the
+		// head, or the reader correctly fails closed as deleted-after-commit.
+		removeWorkflowWalHead('task-terminal', walPath, '1.1');
 		fs.rmSync(path.join(directory, '.swarm', 'plan.json'));
 		fs.rmSync(path.join(directory, '.swarm', 'plan-ledger.jsonl'));
 

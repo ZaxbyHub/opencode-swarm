@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { transitionTaskWorkflowEvidenceWithStatus } from '../../../src/gate-evidence';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
+import { resealEvidence } from './_audit-fixtures-4233';
 
 const taskId = '1.1';
 type Event = Parameters<typeof transitionTaskWorkflowEvidenceWithStatus>[2];
@@ -88,6 +89,8 @@ describe('first durable coder settlement', () => {
 			join(directory, '.swarm', 'evidence', taskId + '.json'),
 			JSON.stringify(stored, null, 2),
 		);
+		// #4240: re-seal the patched evidence pair so the reader accepts it.
+		resealEvidence(directory, taskId);
 		const before = durableBytes();
 
 		const replayed = await apply(outcome(dispatchId, 'later-terminal', true));

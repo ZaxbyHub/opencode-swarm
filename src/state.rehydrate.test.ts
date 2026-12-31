@@ -13,6 +13,7 @@ import {
 	computeCouncilReviewIdentity,
 	councilIdentityEvidenceFields,
 } from './council/council-review-identity';
+import { writeTaskEvidencePairSync } from './evidence/authenticated-file';
 import type { AgentSessionState, TaskWorkflowState } from './state';
 import {
 	rehydrateSessionFromDisk,
@@ -20,6 +21,13 @@ import {
 	startAgentSession,
 	swarmState,
 } from './state';
+
+// #4240: publish a flat evidence record through the authenticated boundary so
+// rehydration sees it as authoritative. A headless flat write is legacy and is
+// not rehydrated.
+function writeEvidenceRaw(taskId: string, text: string): void {
+	writeTaskEvidencePairSync(tmpDir, taskId, Buffer.from(text), null);
+}
 
 let tmpDir: string;
 let testSessionId: string;
@@ -153,9 +161,11 @@ function writeEvidence(
 			updatedAt: '2026-08-14T00:00:00.000Z',
 		},
 	};
-	writeFileSync(
-		path.join(tmpDir, '.swarm', 'evidence', `${taskId}.json`),
-		JSON.stringify(evidence),
+	writeTaskEvidencePairSync(
+		tmpDir,
+		taskId,
+		Buffer.from(JSON.stringify(evidence)),
+		null,
 	);
 }
 
@@ -375,10 +385,7 @@ describe('rehydrateSessionFromDisk', () => {
 	it('12. evidence file without required_gates is skipped', async () => {
 		// Arrange: evidence missing required_gates field
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
-			JSON.stringify({ taskId: '1.1', gates: {} }),
-		);
+		writeEvidenceRaw('1.1', JSON.stringify({ taskId: '1.1', gates: {} }));
 
 		const session = createTestSession();
 
@@ -519,8 +526,8 @@ describe('rehydrateSessionFromDisk', () => {
 			'some text',
 		);
 		// Also create a .json file for a task NOT in the plan
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.2.json'),
+		writeEvidenceRaw(
+			'1.2',
 			JSON.stringify({ taskId: '1.2', required_gates: [], gates: {} }),
 		);
 
@@ -982,8 +989,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('1. __proto__ as verdict key does not pollute prototype', async () => {
 		// Arrange: JSON with __proto__ as verdict value
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1013,8 +1020,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('2. constructor as verdict key does not create object prototype pollution', async () => {
 		// Arrange: JSON with constructor as verdict value
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1044,8 +1051,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('3. gates.council as array is safely skipped', async () => {
 		// Arrange: council gate is an array instead of object
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1069,8 +1076,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('4. gates.council as null is safely skipped', async () => {
 		// Arrange
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1094,8 +1101,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('5. gates as string instead of object is safely skipped', async () => {
 		// Arrange: gates is a string, not an object
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1118,8 +1125,8 @@ describe('adversarial council verdict rehydration', () => {
 		// Arrange: verdict string is 10000+ characters
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
 		const longVerdict = `APPROVE${'x'.repeat(10000)}`;
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1144,8 +1151,8 @@ describe('adversarial council verdict rehydration', () => {
 		// Arrange: MAX_SAFE_INTEGER + 1 is still finite and representable in JS
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
 		const largeButFinite = Number.MAX_SAFE_INTEGER + 1; // 9007199254740992
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1169,8 +1176,8 @@ describe('adversarial council verdict rehydration', () => {
 		// Arrange: verdict contains null byte (\x00)
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
 		// Using JSON.stringify to properly encode the null byte
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1194,8 +1201,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('9. gates.council as number (not object) is safely skipped', async () => {
 		// Arrange
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1243,8 +1250,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('11. verdict is "toString" (Object.prototype property) is safely rejected', async () => {
 		// Arrange: verdict is hasOwnProperty - Object.prototype property
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1266,8 +1273,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('12. verdict is "valueOf" (Object.prototype property) is safely rejected', async () => {
 		// Arrange
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1289,8 +1296,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('13. evidence with undefined verdict (JSON undefined becomes null) is safely skipped', async () => {
 		// Arrange: verdict is undefined (becomes null in JSON, then cast)
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1312,8 +1319,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('14. unbound evidence with a negative round is rejected', async () => {
 		// Arrange: negative roundNumber - code only checks isFinite, not positivity
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1334,8 +1341,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('15. unbound evidence with a very large negative round is rejected', async () => {
 		// Arrange
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1359,8 +1366,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('16. verdict string with HTML/script injection patterns is safely rejected', async () => {
 		// Arrange: verdict attempts XSS-like injection
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1382,8 +1389,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('17. verdict string with template literal injection is safely rejected', async () => {
 		// Arrange: verdict attempts template literal injection
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1405,8 +1412,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('18. verdict string with SQL-like injection is safely rejected', async () => {
 		// Arrange: verdict attempts SQL injection
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1428,8 +1435,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('19. verdict string with path traversal pattern is safely rejected', async () => {
 		// Arrange: verdict attempts path traversal
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1451,8 +1458,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('20. combined prototype pollution + XSS payload is safely handled', async () => {
 		// Arrange: complex combined attack
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1479,8 +1486,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('21. gates.council is boolean true (truthy but not object) is safely skipped', async () => {
 		// Arrange
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1503,8 +1510,8 @@ describe('adversarial council verdict rehydration', () => {
 		// Arrange: verdict with RTL unicode override character
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
 		// U+202E RIGHT-TO-LEFT OVERRIDE
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1526,8 +1533,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('24. verdict string with zero-width space is safely rejected', async () => {
 		// Arrange: verdict with zero-width space (U+200B)
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1549,8 +1556,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('25. unbound evidence with a floating-point round is rejected', async () => {
 		// Arrange: roundNumber is a valid floating point number
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1571,8 +1578,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('26. unbound evidence with negative-zero round is rejected', async () => {
 		// Arrange: roundNumber is -0
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],
@@ -1593,8 +1600,8 @@ describe('adversarial council verdict rehydration', () => {
 	it('27. taskCouncilApproved Map is initialized even when all evidence is malicious', async () => {
 		// Arrange: all evidence is malicious, but session lacks taskCouncilApproved
 		writePlan([{ id: '1.1', status: 'in_progress' }]);
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.1.json'),
+		writeEvidenceRaw(
+			'1.1',
 			JSON.stringify({
 				taskId: '1.1',
 				required_gates: ['council'],

@@ -10,6 +10,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { DEFAULT_LEAN_TURBO_CONFIG } from '../../config/constants';
+import {
+	evidenceRecordBinding,
+	readAuthenticatedRecord,
+} from '../../evidence/authenticated-file';
 import { listActiveLocks } from '../../parallel/file-locks';
 import { listLaneEvidence } from './evidence';
 import type {
@@ -128,19 +132,24 @@ function readReviewerEvidenceFromFile(
 	directory: string,
 	phase: number,
 ): ReviewerEvidence | null {
+	// #4240: authenticate the reviewer record before trusting its verdict. A
+	// missing head or byte mismatch throws (fail closed); authenticated absence
+	// returns null.
+	const rel = `.swarm/evidence/${phase}/lean-turbo-reviewer.json`;
+	const binding = evidenceRecordBinding(directory, {
+		phase: String(phase),
+		recordFamily: 'lean-turbo-reviewer',
+		relativePath: rel,
+	});
+	let bytes: Buffer | null;
 	try {
-		const evidencePath = path.join(
-			directory,
-			'.swarm',
-			'evidence',
-			String(phase),
-			'lean-turbo-reviewer.json',
-		);
-		if (!fs.existsSync(evidencePath)) {
-			return null;
-		}
-		const raw = fs.readFileSync(evidencePath, 'utf-8');
-		const parsed = JSON.parse(raw) as unknown;
+		bytes = readAuthenticatedRecord(binding, rel);
+	} catch {
+		return null;
+	}
+	if (bytes === null) return null;
+	try {
+		const parsed = JSON.parse(bytes.toString('utf-8')) as unknown;
 		// Validate shape
 		if (
 			typeof parsed !== 'object' ||
@@ -176,19 +185,22 @@ function readCriticEvidenceFromFile(
 	directory: string,
 	phase: number,
 ): CriticEvidence | null {
+	// #4240: authenticate the critic record before trusting its verdict.
+	const rel = `.swarm/evidence/${phase}/lean-turbo-critic.json`;
+	const binding = evidenceRecordBinding(directory, {
+		phase: String(phase),
+		recordFamily: 'lean-turbo-critic',
+		relativePath: rel,
+	});
+	let bytes: Buffer | null;
 	try {
-		const evidencePath = path.join(
-			directory,
-			'.swarm',
-			'evidence',
-			String(phase),
-			'lean-turbo-critic.json',
-		);
-		if (!fs.existsSync(evidencePath)) {
-			return null;
-		}
-		const raw = fs.readFileSync(evidencePath, 'utf-8');
-		const parsed = JSON.parse(raw) as unknown;
+		bytes = readAuthenticatedRecord(binding, rel);
+	} catch {
+		return null;
+	}
+	if (bytes === null) return null;
+	try {
+		const parsed = JSON.parse(bytes.toString('utf-8')) as unknown;
 		// Validate shape
 		if (
 			typeof parsed !== 'object' ||
@@ -243,7 +255,34 @@ function listLaneEvidenceSync(directory: string, phase: number): string[] {
 			continue;
 		}
 		// Strip `.json` suffix to get the laneId
-		laneIds.push(entry.slice(0, -'.json'.length));
+		const laneId = entry.slice(0, -'.json'.length);
+		// #4240: filename-only presence is not authoritative. Only a lane whose
+		// record passes the authenticated boundary counts as evidence.
+		const rel = `.swarm/evidence/${phase}/lean-turbo/${laneId}.json`;
+		try {
+			const bytes = readAuthenticatedRecord(
+				evidenceRecordBinding(directory, {
+					phase: String(phase),
+					recordFamily: 'lean-turbo-lane',
+					relativePath: rel,
+					taskId: laneId,
+				}),
+				rel,
+			);
+			if (bytes !== null) {
+				// #4240 R4: authenticated presence alone is not completion. Only a
+				// lane whose authenticated record carries a terminal status counts as
+				// evidence; a pending/running/blocked record does not advance the phase.
+				const parsed = JSON.parse(bytes.toString('utf-8')) as {
+					status?: unknown;
+				};
+				if (parsed?.status === 'completed' || parsed?.status === 'failed') {
+					laneIds.push(laneId);
+				}
+			}
+		} catch {
+			// headless, mismatched, or malformed — non-authoritative, skip
+		}
 	}
 	return laneIds;
 }
@@ -644,21 +683,27 @@ export function verifyLeanTurboPhaseReady(
 		// writes the aggregated phase evidence under the lean-turbo/ subdir.
 		// The flat path read here previously made this gate unsatisfiable in
 		// production — the writer's file could never be seen (PR feedback).
-		const evidencePath = path.join(
-			directory,
-			'.swarm',
-			'evidence',
-			String(phase),
-			'lean-turbo',
-			'lean-turbo-phase.json',
-		);
+		const rel = `.swarm/evidence/${phase}/lean-turbo/lean-turbo-phase.json`;
 		let hasDiff = false;
 		try {
-			const content = fs.readFileSync(evidencePath, 'utf-8');
-			const evidence = JSON.parse(content) as Record<string, unknown>;
-			hasDiff = !!evidence.integratedDiffSummary;
+			// #4240: authenticate the phase aggregate before trusting the diff.
+			const bytes = readAuthenticatedRecord(
+				evidenceRecordBinding(directory, {
+					phase: String(phase),
+					recordFamily: 'lean-turbo-phase',
+					relativePath: rel,
+				}),
+				rel,
+			);
+			if (bytes !== null) {
+				const evidence = JSON.parse(bytes.toString('utf-8')) as Record<
+					string,
+					unknown
+				>;
+				hasDiff = !!evidence.integratedDiffSummary;
+			}
 		} catch {
-			// file missing or unreadable
+			// file missing, unreadable, or quarantined
 		}
 		if (!hasDiff) {
 			return {
@@ -669,12 +714,13 @@ export function verifyLeanTurboPhaseReady(
 	}
 
 	// ── 8. Reviewer approval (if configured) ─────────────────────────────────
-	let reviewerVerdict = runState.lastReviewerVerdict;
-	if (!reviewerVerdict) {
-		// Fallback to evidence file when runState doesn't have the verdict
-		const evidence = _internals.readReviewerEvidence(directory, phase);
-		reviewerVerdict = evidence?.verdict ?? undefined;
-	}
+	// #4240 R1: the verdict authority is the authenticated reviewer record. The
+	// unauthenticated run-state shortcut (runState.lastReviewerVerdict) is not
+	// trusted — a forged or stale run-state cannot advance the phase.
+	const reviewerVerdict = _internals.readReviewerEvidence(
+		directory,
+		phase,
+	)?.verdict;
 	if (mergedConfig.phase_reviewer) {
 		if (reviewerVerdict !== 'APPROVED') {
 			return {
@@ -685,12 +731,10 @@ export function verifyLeanTurboPhaseReady(
 	}
 
 	// ── 9. Critic approval (if configured) ───────────────────────────────────
-	let criticVerdict = runState.lastCriticVerdict;
-	if (!criticVerdict) {
-		// Fallback to evidence file when runState doesn't have the verdict
-		const evidence = _internals.readCriticEvidence(directory, phase);
-		criticVerdict = evidence?.verdict ?? undefined;
-	}
+	const criticVerdict = _internals.readCriticEvidence(
+		directory,
+		phase,
+	)?.verdict;
 	if (mergedConfig.phase_critic) {
 		if (criticVerdict !== 'APPROVED') {
 			return {
@@ -707,8 +751,8 @@ export function verifyLeanTurboPhaseReady(
 		evidence: {
 			lanes: laneIds,
 			degradedTasks: runState.degradedTasks.map((dt) => dt.taskId),
-			reviewerVerdict: reviewerVerdict ?? runState.lastReviewerVerdict,
-			criticVerdict: criticVerdict ?? runState.lastCriticVerdict,
+			reviewerVerdict,
+			criticVerdict,
 		},
 	};
 }

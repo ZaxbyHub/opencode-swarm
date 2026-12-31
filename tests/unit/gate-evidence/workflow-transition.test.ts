@@ -8,6 +8,7 @@ import {
 	withTaskEvidenceTransaction,
 } from '../../../src/gate-evidence';
 import { canonicalTmpDir } from '../../helpers/tmpdir.js';
+import { resealEvidence } from './_audit-fixtures-4233';
 
 describe('gate-evidence workflow transitions', () => {
 	let tempDir: string;
@@ -386,6 +387,9 @@ describe('gate-evidence workflow transitions', () => {
 			}),
 			'utf8',
 		);
+		// #4240: seal the legacy fixture through the authenticated boundary so the
+		// fail-closed reader accepts it (it was written raw, never via a transition).
+		resealEvidence(tempDir, '1.12');
 
 		const legacy = readTaskEvidenceRaw(tempDir, '1.12');
 		expect(legacy?.workflow.state).toBe('complete');

@@ -31,6 +31,7 @@ import {
 	_internals as settlementInternals,
 } from '../../../src/workflow/coder-settlement';
 import { classifySettlementWalState } from '../../../src/workflow/task-recovery-status';
+import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import {
 	createSafeTestDir,
@@ -74,6 +75,17 @@ function walJson(directory: string): Record<string, unknown> {
 			'utf8',
 		),
 	) as Record<string, unknown>;
+}
+// #4240: re-seal the head over the WAL bytes currently on disk.
+function sealWal(directory: string): void {
+	commitWorkflowWalHead(
+		'coder-settlement',
+		path.join(directory, '.swarm', 'coder-settlements', '1.1.json'),
+		'1.1',
+		fs.readFileSync(
+			path.join(directory, '.swarm', 'coder-settlements', '1.1.json'),
+		),
+	);
 }
 
 function staleTtlEvents(directory: string): Record<string, unknown>[] {
@@ -323,6 +335,7 @@ describe('stale-ttl reclaim liveness guard (#4200 review R1)', () => {
 			path.join(directory, '.swarm', 'coder-settlements', '1.1.json'),
 			JSON.stringify({ ...wal, processId: 2_147_483_646 }),
 		);
+		sealWal(directory);
 		session('child', 'coder', 0);
 		let failure = '';
 		try {

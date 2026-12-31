@@ -12,6 +12,7 @@ import {
 	beginCoderSettlement,
 	recordCoderMergeProvenance,
 } from '../../src/workflow/coder-settlement';
+import { commitWorkflowWalHead } from '../../src/workflow/workflow-wal-file';
 import type { CoderSettlementWal } from '../../src/workflow/workflow-wal-schema';
 import { canonicalTmpDir } from './tmpdir.js';
 
@@ -112,6 +113,19 @@ export function walPath(f: Fixture): string {
 }
 export function readWal(f: Fixture): CoderSettlementWal {
 	return JSON.parse(fs.readFileSync(walPath(f), 'utf8')) as CoderSettlementWal;
+}
+/**
+ * #4240: re-seal the authenticated head over the WAL bytes currently on disk.
+ * Tests that patch the settlement WAL after `begin()` must call this so the
+ * fail-closed reader does not quarantine the patched fixture.
+ */
+export function sealWal(f: Fixture): void {
+	commitWorkflowWalHead(
+		'coder-settlement',
+		walPath(f),
+		TASK,
+		fs.readFileSync(walPath(f)),
+	);
 }
 export async function interrupted(f: Fixture): Promise<string> {
 	await begin(f);

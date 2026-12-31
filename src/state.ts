@@ -41,7 +41,7 @@ import {
 import {
 	compareTaskWorkflowStateRank,
 	getTaskWorkflowSnapshot,
-	parseTaskEvidence,
+	readTaskEvidenceRaw,
 	type TaskEvidence,
 	type TaskWorkflowMetadata,
 } from './gate-evidence';
@@ -4688,10 +4688,11 @@ async function readGateEvidenceFromDisk(
 			}
 
 			try {
-				const filePath = path.join(evidenceDir, entry.name);
-				const content = await fs.readFile(filePath, 'utf-8');
-				const parsed = parseTaskEvidence(content, taskId);
-				evidenceMap.set(taskId, parsed);
+				// #4240: rehydration reads the authenticated pair only. A legacy
+				// headless file or a tampered head yields null/throw and is skipped,
+				// so unsigned workspace bytes never rehydrate as authoritative.
+				const parsed = readTaskEvidenceRaw(directory, taskId);
+				if (parsed) evidenceMap.set(taskId, parsed);
 			} catch {
 				// Skip malformed evidence files (non-fatal)
 			}

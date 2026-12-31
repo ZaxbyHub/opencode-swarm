@@ -28,6 +28,7 @@ import {
 	git,
 	readWal,
 	removeLane,
+	sealWal,
 	TASK,
 	walPath,
 } from '../../helpers/coder-settlement-3409';
@@ -87,6 +88,7 @@ async function historicalEmptyLaneAbort(f: Fixture): Promise<string> {
 			cleanupComplete: true,
 		}),
 	);
+	sealWal(f);
 	return base;
 }
 

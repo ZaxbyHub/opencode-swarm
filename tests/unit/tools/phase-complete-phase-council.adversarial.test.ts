@@ -6,6 +6,10 @@ import { PlanSchema } from '../../../src/config/plan-schema';
 import { computeCouncilReviewIdentity } from '../../../src/council/council-review-identity';
 import { setGatesForIdentity } from '../../../src/db/qa-gate-profile';
 import {
+	evidenceRecordBinding,
+	writeAuthenticatedRecordSync,
+} from '../../../src/evidence/authenticated-file';
+import {
 	ensureAgentSession,
 	recordPhaseAgentDispatch,
 	resetSwarmState,
@@ -143,8 +147,8 @@ function writePhaseCouncil(options: {
 		plan,
 		config: loadPluginConfig(tempDir).council,
 	});
-	writeFileSync(
-		join(evidencePath, 'phase-council.json'),
+	const rel = '.swarm/evidence/1/phase-council.json';
+	const bytes = Buffer.from(
 		JSON.stringify({
 			schema_version: '1.0.0',
 			task_id: 'phase-1',
@@ -171,6 +175,16 @@ function writePhaseCouncil(options: {
 			],
 		}),
 	);
+	// #4240: the phase-council gate authenticates this record; seal it.
+	writeAuthenticatedRecordSync(
+		evidenceRecordBinding(tempDir, {
+			phase: '1',
+			recordFamily: 'phase-council',
+			relativePath: rel,
+		}),
+		rel,
+		bytes,
+	);
 }
 
 function setup(councilMode: boolean) {
@@ -195,10 +209,15 @@ async function phaseComplete() {
 
 beforeEach(() => {
 	resetSwarmState();
-	// One temp dir serves as the project root AND the XDG/HOME roots, so the
-	// config loader never reads the developer's ~/.config/opencode and the hive
-	// path never lands in the real ~/.local/share (cleanup closes the DB).
-	({ configDir: tempDir, cleanup: cleanupEnv } = createIsolatedTestEnv());
+	// The isolated env redirects XDG/HOME roots into one temp dir so the config
+	// loader never reads the developer's ~/.config/opencode and the hive path
+	// never lands in the real ~/.local/share (cleanup closes the DB). #4240: the
+	// authenticated-file key must live OUTSIDE the project root, so the project
+	// root is a SUBDIR of the isolated config dir — not the config dir itself.
+	const env = createIsolatedTestEnv();
+	cleanupEnv = env.cleanup;
+	tempDir = join(env.configDir, 'project');
+	mkdirSync(tempDir, { recursive: true });
 });
 
 afterEach(() => {

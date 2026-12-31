@@ -10,6 +10,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { writeTaskEvidencePairSync } from '../../../src/evidence/authenticated-file.js';
 import { readTaskEvidenceState } from '../../../src/gate-evidence.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 import { forceRecordPlanCriticApprovedForTests } from './_plan-critic-approval.js';
@@ -71,23 +72,37 @@ export function writeTaskEvidence(dir: string, spec: TaskEvidenceSpec) {
 	const required = spec.requiredGates ?? ['reviewer', 'test_engineer'];
 	const gates: Record<string, unknown> = {};
 	for (const gate of spec.satisfied) gates[gate] = gateEv(gate);
-	writeJson(path.join(dir, '.swarm', 'evidence', `${spec.taskId}.json`), {
-		taskId: spec.taskId,
-		required_gates: required,
-		gates,
-		requirements_state: 'known',
-		workflow: {
-			schema: 'exact-task-v1',
-			generation: 1,
-			state: spec.workflowState,
-			retryCount: 0,
-			retryHistory: [],
-			retryEpoch: 0,
-			lastOutcome: 'task_completed',
-			lastTransitionId: null,
-			updatedAt: TS,
-		},
-	});
+	// #4240: publish through the authenticated boundary. A raw write would leave
+	// a headless member that the fail-closed reader quarantines; writing the
+	// bytes straight through the pair writer commits the head in the same step.
+	writeTaskEvidencePairSync(
+		dir,
+		spec.taskId,
+		Buffer.from(
+			JSON.stringify(
+				{
+					taskId: spec.taskId,
+					required_gates: required,
+					gates,
+					requirements_state: 'known',
+					workflow: {
+						schema: 'exact-task-v1',
+						generation: 1,
+						state: spec.workflowState,
+						retryCount: 0,
+						retryHistory: [],
+						retryEpoch: 0,
+						lastOutcome: 'task_completed',
+						lastTransitionId: null,
+						updatedAt: TS,
+					},
+				},
+				null,
+				2,
+			),
+		),
+		null,
+	);
 }
 
 export function writeCorruptTaskEvidence(dir: string, taskId: string) {

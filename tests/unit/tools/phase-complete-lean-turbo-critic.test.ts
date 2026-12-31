@@ -12,7 +12,7 @@
  * 4. ESCALATE_TO_HUMAN verdict in evidence file → phase blocked
  * 5. Missing evidence file → phase blocked (fail-closed)
  * 6. Invalid JSON in evidence file → phase blocked (fail-closed)
- * 7. runState verdict takes precedence over evidence file
+ * 7. authenticated evidence file is the verdict authority (run-state ignored)
  * 8. Arbitrary generated critic names supported (mega_critic, local_critic, etc.)
  *
  * Uses the _internals seam to inject mock results and write evidence files.
@@ -25,6 +25,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { closeAllProjectDbs } from '../../../src/db/project-db';
+import {
+	evidenceRecordBinding,
+	writeAuthenticatedRecordSync,
+} from '../../../src/evidence/authenticated-file';
 import {
 	ensureAgentSession,
 	recordPhaseAgentDispatch,
@@ -96,20 +100,26 @@ function writeCriticEvidenceFile(
 	verdict: 'APPROVED' | 'NEEDS_REVISION' | 'REJECTED' | 'ESCALATE_TO_HUMAN',
 	reason?: string,
 ): void {
-	const evidenceDir = path.join(dir, '.swarm', 'evidence', String(phase));
-	fs.mkdirSync(evidenceDir, { recursive: true });
-	const evidencePath = path.join(evidenceDir, 'lean-turbo-critic.json');
-	fs.writeFileSync(
-		evidencePath,
-		JSON.stringify(
-			{
-				phase,
-				verdict,
-				reason: reason ?? null,
-				timestamp: new Date().toISOString(),
-			},
-			null,
-			2,
+	// #4240: seal the record so the authenticated critic reader trusts it.
+	const rel = `.swarm/evidence/${phase}/lean-turbo-critic.json`;
+	writeAuthenticatedRecordSync(
+		evidenceRecordBinding(dir, {
+			phase: String(phase),
+			recordFamily: 'lean-turbo-critic',
+			relativePath: rel,
+		}),
+		rel,
+		Buffer.from(
+			JSON.stringify(
+				{
+					phase,
+					verdict,
+					reason: reason ?? null,
+					timestamp: new Date().toISOString(),
+				},
+				null,
+				2,
+			),
 		),
 	);
 }
@@ -120,20 +130,26 @@ function writeReviewerEvidenceFile(
 	verdict: 'APPROVED' | 'NEEDS_REVISION' | 'REJECTED',
 	reason?: string,
 ): void {
-	const evidenceDir = path.join(dir, '.swarm', 'evidence', String(phase));
-	fs.mkdirSync(evidenceDir, { recursive: true });
-	const evidencePath = path.join(evidenceDir, 'lean-turbo-reviewer.json');
-	fs.writeFileSync(
-		evidencePath,
-		JSON.stringify(
-			{
-				phase,
-				verdict,
-				reason: reason ?? null,
-				timestamp: new Date().toISOString(),
-			},
-			null,
-			2,
+	// #4240: seal the record so the authenticated reviewer reader trusts it.
+	const rel = `.swarm/evidence/${phase}/lean-turbo-reviewer.json`;
+	writeAuthenticatedRecordSync(
+		evidenceRecordBinding(dir, {
+			phase: String(phase),
+			recordFamily: 'lean-turbo-reviewer',
+			relativePath: rel,
+		}),
+		rel,
+		Buffer.from(
+			JSON.stringify(
+				{
+					phase,
+					verdict,
+					reason: reason ?? null,
+					timestamp: new Date().toISOString(),
+				},
+				null,
+				2,
+			),
 		),
 	);
 }
@@ -183,22 +199,31 @@ function setupLeanTurboSession(
 		JSON.stringify(turboState, null, 2),
 	);
 
-	const laneEvidenceDir = path.join(
-		dir,
-		'.swarm',
-		'evidence',
-		String(phase),
-		'lean-turbo',
-	);
-	fs.mkdirSync(laneEvidenceDir, { recursive: true });
-	fs.writeFileSync(
-		path.join(laneEvidenceDir, 'lane-1.json'),
-		JSON.stringify({
-			laneId: 'lane-1',
-			phase,
-			status: 'completed',
-			timestamp: new Date().toISOString(),
+	// #4240 R1: the reviewer check reads authenticated reviewer evidence, so a
+	// run-state reviewerVerdict must also be sealed as a record.
+	if (reviewerVerdict) {
+		writeReviewerEvidenceFile(dir, phase, reviewerVerdict);
+	}
+
+	// #4240: seal the lane record (terminal status) so the authenticated lane
+	// reader counts it as completion evidence.
+	const laneRel = `.swarm/evidence/${phase}/lean-turbo/lane-1.json`;
+	writeAuthenticatedRecordSync(
+		evidenceRecordBinding(dir, {
+			phase: String(phase),
+			recordFamily: 'lean-turbo-lane',
+			relativePath: laneRel,
+			taskId: 'lane-1',
 		}),
+		laneRel,
+		Buffer.from(
+			JSON.stringify({
+				laneId: 'lane-1',
+				phase,
+				status: 'completed',
+				timestamp: new Date().toISOString(),
+			}),
+		),
 	);
 	// Phase-level integrated-diff evidence (issue #2954): the lean default for
 	// integrated_diff_required is now true (projected from
@@ -332,16 +357,18 @@ describe('verifyLeanTurboPhaseReady — critic evidence integration', () => {
 		);
 	});
 
-	test('7. runState verdict takes precedence over evidence file', () => {
-		// Set runState verdict to APPROVED (should take precedence)
+	test('7. authenticated evidence file is the verdict authority; run-state is ignored', () => {
+		// #4240 R1: run-state verdicts are unauthenticated and no longer advance the
+		// phase. The run-state says APPROVED but the sealed evidence file says
+		// REJECTED — the evidence file must win.
 		setupLeanTurboSession(tempDir, 1, 'sess1', 'APPROVED', 'APPROVED');
-
-		// Evidence file has REJECTED — should be ignored because runState takes precedence
 		writeCriticEvidenceFile(tempDir, 1, 'REJECTED', 'Evidence file reason');
 
 		const result = verifyLeanTurboPhaseReady(tempDir, 1);
-		expect(result.ok).toBe(true);
-		expect(result.evidence?.criticVerdict).toBe('APPROVED');
+		expect(result.ok).toBe(false);
+		expect(result.reason).toBe(
+			'Integrated critic approval missing or rejected',
+		);
 	});
 
 	test('8. arbitrary generated critic names supported via resolveDefaultCriticAgent', () => {

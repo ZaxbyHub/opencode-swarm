@@ -10,6 +10,7 @@ import {
 } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { writeTaskEvidencePair } from './evidence/authenticated-file';
 import {
 	deriveRequiredGates,
 	expandRequiredGates,
@@ -236,24 +237,30 @@ describe('hasPassedAllGates', () => {
 	});
 
 	it('15. returns true when every derived nonempty gate has evidence', async () => {
-		writeFileSync(
-			path.join(tmpDir, '.swarm', 'evidence', '1.5.json'),
-			JSON.stringify({
-				taskId: '1.5',
-				required_gates: ['pre_check', 'docs'],
-				gates: {
-					pre_check: {
-						sessionId: 'sess-1',
-						timestamp: '2026-09-14T00:00:00.000Z',
-						agent: 'pre_check',
+		// #4240: the flat record must be published through the authenticated
+		// boundary so it carries a head; a headless write is non-authoritative.
+		await writeTaskEvidencePair(
+			tmpDir,
+			'1.5',
+			Buffer.from(
+				JSON.stringify({
+					taskId: '1.5',
+					required_gates: ['pre_check', 'docs'],
+					gates: {
+						pre_check: {
+							sessionId: 'sess-1',
+							timestamp: '2026-09-14T00:00:00.000Z',
+							agent: 'pre_check',
+						},
+						docs: {
+							sessionId: 'sess-1',
+							timestamp: '2026-09-14T00:00:00.000Z',
+							agent: 'docs',
+						},
 					},
-					docs: {
-						sessionId: 'sess-1',
-						timestamp: '2026-09-14T00:00:00.000Z',
-						agent: 'docs',
-					},
-				},
-			}),
+				}),
+			),
+			null,
 		);
 		expect(await hasPassedAllGates(tmpDir, '1.5')).toBe(true);
 	});

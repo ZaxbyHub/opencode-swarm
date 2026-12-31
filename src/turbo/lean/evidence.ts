@@ -9,11 +9,13 @@
  *
  * All writes use atomic temp+rename to prevent partial-file artifacts on failure.
  */
-import { randomBytes } from 'node:crypto';
-import { rmSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { renameSyncWithRetry } from '../../utils/atomic-write';
+import {
+	evidenceRecordBinding,
+	readAuthenticatedRecord,
+	writeAuthenticatedRecord,
+} from '../../evidence/authenticated-file';
 import { invalidateCachedArtifact } from '../../utils/swarm-artifact-cache';
 
 /**
@@ -173,51 +175,6 @@ function laneEvidencePath(
 }
 
 /**
- * Performs atomic JSON write using temp file + rename pattern.
- *
- * @param filePath - Target file path
- * @param data - Data to serialize as JSON and write
- */
-async function atomicWriteJson<T>(filePath: string, data: T): Promise<void> {
-	const content = JSON.stringify(data, null, 2);
-	const dir = path.dirname(filePath);
-
-	// Ensure parent directory exists
-	await fs.mkdir(dir, { recursive: true });
-
-	// Atomic write: temp file in same directory, then rename
-	const tempPath = path.join(
-		dir,
-		`.tmp.${process.pid}.${Date.now()}.${randomBytes(12).toString('hex')}.tmp`,
-	);
-	let handle: fs.FileHandle | undefined;
-	try {
-		await fs.writeFile(tempPath, content, { encoding: 'utf-8', flag: 'wx' });
-		// Windows requires a write-capable handle for fsync; 'r' fails EPERM.
-		handle = await fs.open(tempPath, 'r+');
-		await handle.sync();
-		await handle.close();
-		handle = undefined;
-		// Deliberately the SYNC bounded-retry rename inside this async writer:
-		// it is the one canonical retry implementation (EPERM/EBUSY/EACCES/
-		// EEXIST, 6 attempts) and atomic-write.ts exports no async variant. The
-		// cost is accepted: under Windows target-lock contention it blocks the
-		// event loop for at most RENAME_RETRY_DELAYS_MS (~385 ms total), and
-		// the runner's own transient retry may wrap that. Uncontended, it is a
-		// single renameSync with no sleep.
-		renameSyncWithRetry(tempPath, filePath);
-		invalidateCachedArtifact(filePath);
-	} catch (error) {
-		// Close only the handle owned by this attempt before removing its temp.
-		if (handle) await handle.close().catch(() => undefined);
-		try {
-			rmSync(tempPath, { force: true });
-		} catch {}
-		throw error;
-	}
-}
-
-/**
  * Derives the phase evidence file path.
  */
 function phaseEvidencePath(directory: string, phase: number): string {
@@ -225,6 +182,34 @@ function phaseEvidencePath(directory: string, phase: number): string {
 		leanTurboEvidenceDir(directory, phase),
 		'lean-turbo-phase.json',
 	);
+}
+
+/**
+ * #4240: authenticated binding for a lean-turbo record. Lane records are keyed
+ * by laneId; the phase aggregate and reviewer/critic records are keyed by their
+ * record family. The head lives in the user-scoped hive, never in the workspace.
+ */
+function leanBinding(
+	directory: string,
+	phase: number,
+	recordFamily: string,
+	relativePath: string,
+	taskId?: string,
+) {
+	return evidenceRecordBinding(directory, {
+		phase: String(phase),
+		recordFamily,
+		relativePath,
+		taskId,
+	});
+}
+
+function laneRelativePath(phase: number, laneId: string): string {
+	return `.swarm/evidence/${phase}/lean-turbo/${laneId}.json`;
+}
+
+function phaseRelativePath(phase: number): string {
+	return `.swarm/evidence/${phase}/lean-turbo/lean-turbo-phase.json`;
 }
 
 /**
@@ -243,7 +228,20 @@ export async function writeLaneEvidence(
 	evidence: LaneEvidence,
 ): Promise<void> {
 	const targetPath = laneEvidencePath(directory, phase, evidence.laneId);
-	await atomicWriteJson(targetPath, evidence);
+	const rel = laneRelativePath(phase, evidence.laneId);
+	const binding = leanBinding(
+		directory,
+		phase,
+		'lean-turbo-lane',
+		rel,
+		evidence.laneId,
+	);
+	await writeAuthenticatedRecord(
+		binding,
+		rel,
+		Buffer.from(JSON.stringify(evidence, null, 2)),
+	);
+	invalidateCachedArtifact(targetPath);
 }
 
 /**
@@ -260,24 +258,19 @@ export async function readLaneEvidence(
 	phase: number,
 	laneId: string,
 ): Promise<LaneEvidence | null> {
-	const targetPath = laneEvidencePath(directory, phase, laneId);
-
-	let content: string;
+	// #4240: authenticate the lane record before trusting it. A missing head or
+	// a byte mismatch throws (fail closed); an authenticated absence returns null.
+	// Validate the laneId first so a traversal-shaped id is rejected before it can
+	// shape the record path (mirrors writeLaneEvidence's laneEvidencePath guard).
+	validateLaneId(laneId);
+	const rel = laneRelativePath(phase, laneId);
+	const binding = leanBinding(directory, phase, 'lean-turbo-lane', rel, laneId);
+	const bytes = readAuthenticatedRecord(binding, rel);
+	if (bytes === null) return null;
 	try {
-		content = await fs.readFile(targetPath, 'utf-8');
-	} catch (error) {
-		// ENOENT / ENOTDIR means file doesn't exist — not an error
-		const code = (error as NodeJS.ErrnoException).code;
-		if (code === 'ENOENT' || code === 'ENOTDIR') {
-			return null;
-		}
-		throw error;
-	}
-
-	try {
-		return JSON.parse(content) as LaneEvidence;
+		return JSON.parse(bytes.toString('utf-8')) as LaneEvidence;
 	} catch {
-		// Invalid JSON — treat as missing
+		// Invalid JSON under a valid head — treat as missing
 		return null;
 	}
 }
@@ -295,7 +288,19 @@ export async function writePhaseEvidence(
 	evidence: PhaseEvidence,
 ): Promise<void> {
 	const targetPath = phaseEvidencePath(directory, evidence.phase);
-	await atomicWriteJson(targetPath, evidence);
+	const rel = phaseRelativePath(evidence.phase);
+	const binding = leanBinding(
+		directory,
+		evidence.phase,
+		'lean-turbo-phase',
+		rel,
+	);
+	await writeAuthenticatedRecord(
+		binding,
+		rel,
+		Buffer.from(JSON.stringify(evidence, null, 2)),
+	);
+	invalidateCachedArtifact(targetPath);
 }
 
 /**
@@ -309,24 +314,14 @@ export async function readPhaseEvidence(
 	directory: string,
 	phase: number,
 ): Promise<PhaseEvidence | null> {
-	const targetPath = phaseEvidencePath(directory, phase);
-
-	let content: string;
+	// #4240: authenticate the phase aggregate before trusting it.
+	const rel = phaseRelativePath(phase);
+	const binding = leanBinding(directory, phase, 'lean-turbo-phase', rel);
+	const bytes = readAuthenticatedRecord(binding, rel);
+	if (bytes === null) return null;
 	try {
-		content = await fs.readFile(targetPath, 'utf-8');
-	} catch (error) {
-		// ENOENT / ENOTDIR means file doesn't exist — not an error
-		const code = (error as NodeJS.ErrnoException).code;
-		if (code === 'ENOENT' || code === 'ENOTDIR') {
-			return null;
-		}
-		throw error;
-	}
-
-	try {
-		return JSON.parse(content) as PhaseEvidence;
+		return JSON.parse(bytes.toString('utf-8')) as PhaseEvidence;
 	} catch {
-		// Invalid JSON — treat as missing
 		return null;
 	}
 }
@@ -375,17 +370,23 @@ export async function listLaneEvidence(
 			continue;
 		}
 
-		const filePath = path.join(evidenceDir, entry);
-		let content: string;
+		const laneId = entry.slice(0, -'.json'.length);
+		const rel = laneRelativePath(phase, laneId);
+		let bytes: Buffer | null;
 		try {
-			content = await fs.readFile(filePath, 'utf-8');
+			// #4240: only authenticated lane records are listed; a headless or
+			// mismatched file is non-authoritative and is skipped.
+			bytes = readAuthenticatedRecord(
+				leanBinding(directory, phase, 'lean-turbo-lane', rel, laneId),
+				rel,
+			);
 		} catch {
-			// Skip files that can't be read
 			continue;
 		}
+		if (bytes === null) continue;
 
 		try {
-			const parsed = JSON.parse(content) as LaneEvidence;
+			const parsed = JSON.parse(bytes.toString('utf-8')) as LaneEvidence;
 			lanes.push(parsed);
 		} catch {}
 	}

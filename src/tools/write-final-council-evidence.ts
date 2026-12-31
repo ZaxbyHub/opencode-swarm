@@ -17,6 +17,11 @@ import {
 import { synthesizeFinalCouncilAdvisory } from '../council/council-service';
 import type { CouncilMemberVerdict } from '../council/types';
 import { COUNCIL_MEMBER_ROLES } from '../council/types';
+import {
+	evidenceRecordBinding,
+	readAuthenticatedRecord,
+	writeAuthenticatedRecord,
+} from '../evidence/authenticated-file';
 import { withEvidenceLock } from '../evidence/lock.js';
 import { validateSwarmPath } from '../hooks/utils';
 import { COUNCIL_VERDICT_REWARDS } from '../memory/config';
@@ -419,13 +424,17 @@ export async function executeWriteFinalCouncilEvidence(
 									);
 								}
 								await fs.promises.mkdir(evidenceDir, { recursive: true });
-								const tempPath = path.join(
-									evidenceDir,
-									`.final-council.${attemptId}.tmp`,
-								);
-								try {
-									await fs.promises.writeFile(
-										tempPath,
+								// #4240: publish through the authenticated boundary so the
+								// final-council gate can trust this record. The head commits
+								// after the workspace bytes.
+								await writeAuthenticatedRecord(
+									evidenceRecordBinding(directory, {
+										phase: 'final',
+										recordFamily: 'final-council',
+										relativePath: '.swarm/evidence/final-council.json',
+									}),
+									'.swarm/evidence/final-council.json',
+									Buffer.from(
 										JSON.stringify(
 											{
 												entries: [
@@ -438,15 +447,9 @@ export async function executeWriteFinalCouncilEvidence(
 											null,
 											2,
 										),
-										'utf-8',
-									);
-									await fs.promises.rename(tempPath, validatedPath);
-									invalidateCachedArtifact(validatedPath);
-								} finally {
-									await fs.promises
-										.rm(tempPath, { force: true })
-										.catch(() => {});
-								}
+									),
+								);
+								invalidateCachedArtifact(validatedPath);
 							},
 						);
 					},
@@ -530,11 +533,17 @@ function hasFinalEvidenceAttempt(
 	round: number,
 ): boolean {
 	try {
-		const evidencePath = validateSwarmPath(
-			directory,
-			path.join('evidence', 'final-council.json'),
+		// #4240: only an authenticated final-council record is authoritative.
+		const bytes = readAuthenticatedRecord(
+			evidenceRecordBinding(directory, {
+				phase: 'final',
+				recordFamily: 'final-council',
+				relativePath: '.swarm/evidence/final-council.json',
+			}),
+			'.swarm/evidence/final-council.json',
 		);
-		const parsed = JSON.parse(fs.readFileSync(evidencePath, 'utf8')) as {
+		if (bytes === null) return false;
+		const parsed = JSON.parse(bytes.toString('utf8')) as {
 			entries?: Array<{
 				type?: unknown;
 				attemptId?: unknown;

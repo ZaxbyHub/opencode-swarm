@@ -10,6 +10,10 @@ import { rmSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+	evidenceRecordBinding,
+	writeAuthenticatedRecordSync,
+} from '../../../../src/evidence/authenticated-file';
+import {
 	type LaneEvidence,
 	listLaneEvidence,
 	type PhaseEvidence,
@@ -108,8 +112,19 @@ describe('LaneEvidence', () => {
 			'lean-turbo',
 		);
 		fs.mkdirSync(dir, { recursive: true });
-		const filePath = path.join(dir, 'bad-lane.json');
-		fs.writeFileSync(filePath, '{ invalid json }');
+		// #4240: seal the invalid bytes under a valid head so the reader parses
+		// (and rejects) the JSON instead of quarantining a headless record.
+		const rel = `.swarm/evidence/${PHASE}/lean-turbo/bad-lane.json`;
+		writeAuthenticatedRecordSync(
+			evidenceRecordBinding(tmpDir, {
+				phase: String(PHASE),
+				recordFamily: 'lean-turbo-lane',
+				relativePath: rel,
+				taskId: 'bad-lane',
+			}),
+			rel,
+			Buffer.from('{ invalid json }'),
+		);
 
 		const result = await readLaneEvidence(tmpDir, PHASE, 'bad-lane');
 		expect(result).toBeNull();

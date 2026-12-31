@@ -8,6 +8,7 @@ import {
 	releaseCoderDispatchOwnership,
 	transferCoderSettlementToBackground,
 } from '../../../src/workflow/coder-settlement';
+import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 import { git } from '../../helpers/stale-worktree-2236';
 
@@ -171,16 +172,21 @@ describe('coder settlement background ownership transfer', () => {
 			'coder-settlements',
 			`${taskId}.json`,
 		);
-		fs.writeFileSync(
+		const serialized = JSON.stringify({
+			...readWal(),
+			state: 'PREPARED',
+			observedFiles: [],
+			accepted: false,
+			testEngineerExempt: false,
+			settlementFailed: false,
+		});
+		fs.writeFileSync(walPath, serialized);
+		// #4240: re-seal the head over the patched WAL bytes.
+		commitWorkflowWalHead(
+			'coder-settlement',
 			walPath,
-			JSON.stringify({
-				...readWal(),
-				state: 'PREPARED',
-				observedFiles: [],
-				accepted: false,
-				testEngineerExempt: false,
-				settlementFailed: false,
-			}),
+			taskId,
+			Buffer.from(serialized),
 		);
 
 		await expect(

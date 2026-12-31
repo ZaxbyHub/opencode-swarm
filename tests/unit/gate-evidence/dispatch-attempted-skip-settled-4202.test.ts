@@ -13,7 +13,12 @@ import {
 	getTaskWorkflowSnapshot,
 	readTaskEvidence,
 } from '../../../src/gate-evidence';
-import { ev, useEvidenceDir, writeEmptyScopeWal } from './_audit-fixtures-4233';
+import {
+	ev,
+	resealCoderWal,
+	useEvidenceDir,
+	writeEmptyScopeWal,
+} from './_audit-fixtures-4233';
 
 const SETTLED_ID = 'background-coder:sess-1';
 const ROUND_ID = 'coder:call-1';
@@ -106,6 +111,8 @@ describe('dispatch_attempted skipIfTransitionSettled (#4202 PC-11)', () => {
 				transitionId: 'coder:other',
 			}),
 		);
+		// #4240: re-seal the patched WAL so the fence reader accepts it.
+		resealCoderWal(fx.dir(), '1.1');
 		const bytes = fx.bytes();
 		expect((await tStatus(roundOpen(SETTLED_ID))).duplicated).toBe(true);
 		expect(fx.bytes().equals(bytes)).toBe(true);

@@ -15,6 +15,10 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import {
+	evidenceRecordBinding,
+	writeAuthenticatedRecordSync,
+} from '../../../../src/evidence/authenticated-file';
 import { verifyLeanTurboPhaseReady } from '../../../../src/turbo/lean/phase-ready';
 import type { LeanTurboPersistedState } from '../../../../src/turbo/lean/state';
 import {
@@ -172,23 +176,24 @@ describe('Lean Turbo serialized task contract', () => {
 		initialState.sessions[SESSION_ID] = runState;
 		writePersisted(tmpDir, initialState);
 
-		// Create evidence for completed lane
-		const laneEvidencePath = path.join(
-			tmpDir,
-			'.swarm',
-			'evidence',
-			'1',
-			'lean-turbo',
-			'lane-0.json',
-		);
-		fs.writeFileSync(
-			laneEvidencePath,
-			JSON.stringify({
-				laneId: 'lane-0',
-				taskIds: ['task-0'],
-				files: ['src/file1.ts'],
-				status: 'completed',
+		// Create evidence for completed lane (#4240: sealed through the
+		// authenticated boundary so the phase-ready lane reader accepts it).
+		writeAuthenticatedRecordSync(
+			evidenceRecordBinding(tmpDir, {
+				phase: '1',
+				recordFamily: 'lean-turbo-lane',
+				relativePath: '.swarm/evidence/1/lean-turbo/lane-0.json',
+				taskId: 'lane-0',
 			}),
+			'.swarm/evidence/1/lean-turbo/lane-0.json',
+			Buffer.from(
+				JSON.stringify({
+					laneId: 'lane-0',
+					taskIds: ['task-0'],
+					files: ['src/file1.ts'],
+					status: 'completed',
+				}),
+			),
 		);
 
 		// Initial state: phase-ready fails because serialized tasks not completed

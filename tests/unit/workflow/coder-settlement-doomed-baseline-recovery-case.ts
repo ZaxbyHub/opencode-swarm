@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file';
 
 type Fixture = { repo: string; worktree: string };
 
@@ -24,9 +25,14 @@ export function registerDoomedBaselineWorktreeRecoveryTest<T extends Fixture>(
 			context: { baseline: { changedFiles: string[] } };
 		};
 		wal.context.baseline.changedFiles = ['src/untracked-wip.ts'];
-		context.writeFileSync(
+		const serialized = `${JSON.stringify(wal, null, 2)}\n`;
+		context.writeFileSync(context.walPath(fixture), serialized);
+		// #4240: re-seal the head over the patched WAL bytes.
+		commitWorkflowWalHead(
+			'coder-settlement',
 			context.walPath(fixture),
-			`${JSON.stringify(wal, null, 2)}\n`,
+			context.taskId,
+			Buffer.from(serialized),
 		);
 		context.liveDispatches.clear();
 

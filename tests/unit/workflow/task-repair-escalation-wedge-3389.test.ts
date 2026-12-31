@@ -5,12 +5,14 @@ import {
 	appendCoreEventSync,
 	hasTaskRepairAuditEvent,
 } from '../../../src/events/core-events';
+import { writeTaskEvidencePairSync } from '../../../src/evidence/authenticated-file';
 import {
 	getTaskWorkflowSnapshot,
 	readTaskEvidence,
 } from '../../../src/gate-evidence';
 import { loadPlanJsonOnly } from '../../../src/plan/manager';
 import { repairTaskWorkflowUnderPlanLock } from '../../../src/workflow/task-repair';
+import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 
 const TASK_ID = '1.1';
@@ -37,31 +39,36 @@ function writeSettlementWal(
 		`${TASK_ID}.json`,
 	);
 	fs.mkdirSync(path.dirname(walPath), { recursive: true });
-	fs.writeFileSync(
-		walPath,
-		JSON.stringify({
-			version: 1,
-			state,
-			taskId: TASK_ID,
-			transitionId: `coder:test-${TASK_ID}`,
-			actor: 'test',
-			processId: process.pid,
-			runtimeId: '00000000-0000-4000-8000-000000000000',
-			expectedGeneration: 2,
-			context: {
-				baseline: {
-					directory,
-					gitHead: null,
-					dirtyHash: null,
-					prHeadSha: null,
-					scope: null,
-					changedFiles: [],
-				},
-				declaredFiles: ['src/feature.ts'],
+	const serialized = JSON.stringify({
+		version: 1,
+		state,
+		taskId: TASK_ID,
+		transitionId: `coder:test-${TASK_ID}`,
+		actor: 'test',
+		processId: process.pid,
+		runtimeId: '00000000-0000-4000-8000-000000000000',
+		expectedGeneration: 2,
+		context: {
+			baseline: {
+				directory,
+				gitHead: null,
+				dirtyHash: null,
+				prHeadSha: null,
+				scope: null,
+				changedFiles: [],
 			},
-			accepted: false,
-			recordedAt: FIXED_TS,
-		}),
+			declaredFiles: ['src/feature.ts'],
+		},
+		accepted: false,
+		recordedAt: FIXED_TS,
+	});
+	fs.writeFileSync(walPath, serialized);
+	// #4240: seal the authenticated head so the fail-closed WAL reader accepts it.
+	commitWorkflowWalHead(
+		'coder-settlement',
+		walPath,
+		TASK_ID,
+		Buffer.from(serialized),
 	);
 }
 
@@ -98,49 +105,55 @@ function seedWedge(directory: string, fixture: WedgeFixture = {}): void {
 			],
 		}),
 	);
-	fs.writeFileSync(
-		path.join(swarmDir, 'evidence', `${TASK_ID}.json`),
-		JSON.stringify({
-			taskId: TASK_ID,
-			required_gates: ['reviewer', 'test_engineer'],
-			gates: {
-				critic_sounding_board: {
-					sessionId: 'parent',
-					timestamp: FIXED_TS,
-					agent: 'critic_sounding_board',
+	// #4240: seed the task evidence through the authenticated pair writer so the
+	// fail-closed evidence reader accepts this hand-written fixture.
+	writeTaskEvidencePairSync(
+		directory,
+		TASK_ID,
+		Buffer.from(
+			JSON.stringify({
+				taskId: TASK_ID,
+				required_gates: ['reviewer', 'test_engineer'],
+				gates: {
+					critic_sounding_board: {
+						sessionId: 'parent',
+						timestamp: FIXED_TS,
+						agent: 'critic_sounding_board',
+					},
 				},
-			},
-			workflow: {
-				schema: 'exact-task-v1',
-				state: retryCount >= 3 ? 'rework_required' : 'idle',
-				generation,
-				retryCount,
-				retryHistory:
-					retryCount >= 3
-						? [
-								'accepted_mutation_failed',
-								'dispatch_no_mutation',
-								'dispatch_no_mutation',
-							]
-						: [],
-				// A live epoch (non-zero) whenever the circuit has counted at
-				// least one rejection — mirrors the reducer (`retryEpoch:
-				// current.retryEpoch || current.generation + 1`). Only a
-				// retryCount-0 task (the plain fixture) sits at epoch 0, so the
-				// below-threshold case keeps its escalation at the LIVE epoch
-				// and its refusal can only be attributed to the retryCount
-				// conjunct (final-critic round 1, finding 1).
-				retryEpoch: retryCount === 0 ? 0 : retryEpoch,
-				// Reducer-consistent pair: `dispatch_no_mutation` preserves the
-				// state and appends its own outcome, so the wedge shape from the
-				// issue (accepted_mutation_failed then two no-mutation
-				// rejections) ends with lastOutcome 'dispatch_no_mutation'
-				// (issue #3389's own durable record).
-				lastOutcome:
-					retryCount >= 3 ? 'dispatch_no_mutation' : 'dispatch_attempted',
-				updatedAt: FIXED_TS,
-			},
-		}),
+				workflow: {
+					schema: 'exact-task-v1',
+					state: retryCount >= 3 ? 'rework_required' : 'idle',
+					generation,
+					retryCount,
+					retryHistory:
+						retryCount >= 3
+							? [
+									'accepted_mutation_failed',
+									'dispatch_no_mutation',
+									'dispatch_no_mutation',
+								]
+							: [],
+					// A live epoch (non-zero) whenever the circuit has counted at
+					// least one rejection — mirrors the reducer (`retryEpoch:
+					// current.retryEpoch || current.generation + 1`). Only a
+					// retryCount-0 task (the plain fixture) sits at epoch 0, so the
+					// below-threshold case keeps its escalation at the LIVE epoch
+					// and its refusal can only be attributed to the retryCount
+					// conjunct (final-critic round 1, finding 1).
+					retryEpoch: retryCount === 0 ? 0 : retryEpoch,
+					// Reducer-consistent pair: `dispatch_no_mutation` preserves the
+					// state and appends its own outcome, so the wedge shape from the
+					// issue (accepted_mutation_failed then two no-mutation
+					// rejections) ends with lastOutcome 'dispatch_no_mutation'
+					// (issue #3389's own durable record).
+					lastOutcome:
+						retryCount >= 3 ? 'dispatch_no_mutation' : 'dispatch_attempted',
+					updatedAt: FIXED_TS,
+				},
+			}),
+		),
+		null,
 	);
 	for (const action of fixture.escalationActions ?? [
 		'sounding_board_consultation',

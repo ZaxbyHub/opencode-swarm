@@ -33,6 +33,7 @@ import {
 } from '../../../src/background/pending-delegations';
 import { closeAllProjectDbs } from '../../../src/db/project-db';
 import { readCommittedSettlementForLaunch } from '../../../src/workflow/coder-settlement-launch-proof';
+import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file';
 import { safeRmRecursive } from '../../helpers/safe-test-dir.js';
 import { freezeClock } from '../../helpers/test-clock.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
@@ -113,9 +114,16 @@ function seedSettlementWal(dir: string, options: WalSeedOptions = {}): void {
 	fs.mkdirSync(path.join(dir, '.swarm', 'coder-settlements'), {
 		recursive: true,
 	});
-	fs.writeFileSync(
-		path.join(dir, '.swarm', 'coder-settlements', `${TASK}.json`),
-		JSON.stringify(wal),
+	const walPath = path.join(dir, '.swarm', 'coder-settlements', `${TASK}.json`);
+	const serialized = JSON.stringify(wal);
+	fs.writeFileSync(walPath, serialized);
+	// #4240: seal the head over the hand-built WAL bytes so the fail-closed
+	// launch-proof reader accepts the fixture.
+	commitWorkflowWalHead(
+		'coder-settlement',
+		walPath,
+		TASK,
+		Buffer.from(serialized),
 	);
 }
 
@@ -339,9 +347,20 @@ describe('readCommittedSettlementForLaunch (WAL predicate)', () => {
 		fs.mkdirSync(path.join(dir, '.swarm', 'coder-settlements'), {
 			recursive: true,
 		});
-		fs.writeFileSync(
-			path.join(dir, '.swarm', 'coder-settlements', `${TASK}.json`),
-			'{not json',
+		const walPath = path.join(
+			dir,
+			'.swarm',
+			'coder-settlements',
+			`${TASK}.json`,
+		);
+		fs.writeFileSync(walPath, '{not json');
+		// #4240: seal the corrupt bytes under a valid head so the reader
+		// parses-and-rejects rather than quarantining a headless record.
+		commitWorkflowWalHead(
+			'coder-settlement',
+			walPath,
+			TASK,
+			Buffer.from('{not json'),
 		);
 		expect(await isAccepted(dir, TASK, `coder:${CALL}`)).toBe(false);
 	});

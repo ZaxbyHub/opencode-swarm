@@ -17,6 +17,33 @@ const _originalListActiveLocks = _internals.listActiveLocks;
 const _originalReadPersisted = _internals.readPersisted;
 const _originalReadPlanJson = _internals.readPlanJson;
 const _originalListLaneEvidenceSync = _internals.listLaneEvidenceSync;
+const _originalReadReviewerEvidence = _internals.readReviewerEvidence;
+const _originalReadCriticEvidence = _internals.readCriticEvidence;
+
+// #4240 R1: phase-ready now takes reviewer/critic verdicts ONLY from the
+// authenticated evidence readers. These unit tests drive verdicts through the
+// run-state fixture, so bridge the authenticated reader seams to the run-state
+// for the duration of each test. Production verdicts still come from the real
+// authenticated records (covered by phase-ready-auth.test.ts).
+function runStateVerdict(
+	d: string,
+	field: 'lastReviewerVerdict' | 'lastCriticVerdict',
+): string | undefined {
+	const statePath = path.join(d, '.swarm', 'turbo-state.json');
+	if (!fs.existsSync(statePath)) return undefined;
+	try {
+		const state = JSON.parse(
+			fs.readFileSync(statePath, 'utf-8'),
+		) as LeanTurboPersistedState;
+		const session = Object.values(state.sessions)[0] as
+			| Record<string, unknown>
+			| undefined;
+		const value = session?.[field];
+		return typeof value === 'string' ? value : undefined;
+	} catch {
+		return undefined;
+	}
+}
 
 function mkdtemp(): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lean-phase-ready-test-'));
@@ -128,6 +155,31 @@ describe('verifyLeanTurboPhaseReady', () => {
 				return [];
 			}
 		});
+		// #4240 R1: bridge the authenticated verdict readers to the run-state fixture.
+		_internals.readReviewerEvidence = mock((d: string, phase: number) => {
+			const verdict = runStateVerdict(d, 'lastReviewerVerdict');
+			return verdict
+				? {
+						phase,
+						verdict: verdict as 'APPROVED' | 'NEEDS_REVISION' | 'REJECTED',
+						timestamp: new Date().toISOString(),
+					}
+				: null;
+		});
+		_internals.readCriticEvidence = mock((d: string, phase: number) => {
+			const verdict = runStateVerdict(d, 'lastCriticVerdict');
+			return verdict
+				? {
+						phase,
+						verdict: verdict as
+							| 'APPROVED'
+							| 'NEEDS_REVISION'
+							| 'REJECTED'
+							| 'ESCALATE_TO_HUMAN',
+						timestamp: new Date().toISOString(),
+					}
+				: null;
+		});
 	});
 
 	afterEach(() => {
@@ -135,6 +187,8 @@ describe('verifyLeanTurboPhaseReady', () => {
 		_internals.readPersisted = _originalReadPersisted;
 		_internals.readPlanJson = _originalReadPlanJson;
 		_internals.listLaneEvidenceSync = _originalListLaneEvidenceSync;
+		_internals.readReviewerEvidence = _originalReadReviewerEvidence;
+		_internals.readCriticEvidence = _originalReadCriticEvidence;
 		// Clean up temp dir
 		try {
 			fs.rmSync(dir, { recursive: true, force: true });

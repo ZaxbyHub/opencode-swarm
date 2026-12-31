@@ -15,11 +15,16 @@
  * any filesystem op.
  */
 
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
-	atomicWriteFile,
+	readAuthenticatedFiles,
+	taskEvidenceBinding,
+	taskEvidencePairPaths,
+	writeAuthenticatedFiles,
+} from '../evidence/authenticated-file.js';
+import {
 	taskEvidencePath,
 	withTaskEvidenceLock,
 } from '../evidence/task-file.js';
@@ -116,8 +121,6 @@ export async function writeCouncilEvidence(
 	assertProjectRoot(workingDir);
 	mkdirSync(dir, { recursive: true });
 
-	const filePath = taskEvidencePath(workingDir, synthesis.taskId);
-
 	// Acquire the shared evidence lock and write atomically so this
 	// read-modify-write cannot interleave with the delegation-gate hook's
 	// read-modify-write on the same {taskId}.json — otherwise the unlocked,
@@ -129,11 +132,16 @@ export async function writeCouncilEvidence(
 		COUNCIL_AGENT_ID,
 		async () => {
 			assertTaskEvidenceWriteAllowed(workingDir, synthesis.taskId);
+			const binding = taskEvidenceBinding(workingDir, synthesis.taskId);
+			const pairPaths = taskEvidencePairPaths(synthesis.taskId);
+			const pair = readAuthenticatedFiles(binding, pairPaths);
+			const flatBytes = pair[0]?.bytes ?? null;
+			const chainBytes = pair[1]?.bytes ?? null;
 			// Read existing evidence (if any) and start from a clean prototype-free object.
 			const existingRoot: Record<string, unknown> = Object.create(null);
-			if (existsSync(filePath)) {
+			if (flatBytes !== null) {
 				try {
-					const raw = readFileSync(filePath, 'utf-8');
+					const raw = flatBytes.toString('utf-8');
 					if (expectedGeneration !== undefined) {
 						const exactEvidence = parseTaskEvidence(raw, synthesis.taskId);
 						const workflow = getTaskWorkflowSnapshot(exactEvidence);
@@ -221,7 +229,13 @@ export async function writeCouncilEvidence(
 			if (!updated.taskId) updated.taskId = synthesis.taskId;
 			if (!Array.isArray(updated.required_gates)) updated.required_gates = [];
 
-			await atomicWriteFile(filePath, JSON.stringify(updated, null, 2));
+			await writeAuthenticatedFiles(binding, [
+				{
+					path: pairPaths[0]!,
+					bytes: Buffer.from(JSON.stringify(updated, null, 2)),
+				},
+				{ path: pairPaths[1]!, bytes: chainBytes },
+			]);
 		},
 	);
 }

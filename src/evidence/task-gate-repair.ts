@@ -18,6 +18,12 @@ import { assertProjectRoot } from '../utils/project-boundary.js';
 import { invalidateCachedArtifact } from '../utils/swarm-artifact-cache.js';
 import { assertStrictTaskId } from '../validation/task-id.js';
 import {
+	readAuthenticatedFiles,
+	removeAuthenticatedHead,
+	taskEvidenceBinding,
+	taskEvidencePairPaths,
+} from './authenticated-file.js';
+import {
 	atomicWriteFile,
 	taskEvidenceRelPath,
 	withTaskEvidenceLock,
@@ -515,6 +521,46 @@ async function quarantineTaskEvidenceBytes(
 	return { digest, filePath: target };
 }
 
+async function quarantineLegacyPair(
+	directory: string,
+	taskId: string,
+	reason: string,
+	context: RepairGateEvidenceContext | undefined,
+): Promise<{ digest: string; filePath: string } | null> {
+	const pairPaths = taskEvidencePairPaths(taskId);
+	let result: { digest: string; filePath: string } | null = null;
+	for (const relativePath of pairPaths) {
+		const filePath = path.join(directory, ...relativePath.split('/'));
+		let bytes: Buffer;
+		try {
+			bytes = fs.readFileSync(filePath);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+			throw error;
+		}
+		const read: QuarantinableTaskEvidenceRead = {
+			status: 'valid',
+			filePath,
+			bytes,
+			sha256: sha256(bytes),
+		};
+		result = await quarantineTaskEvidenceBytes(
+			directory,
+			taskId,
+			read,
+			reason,
+			context,
+			null,
+		);
+		try {
+			fs.unlinkSync(filePath);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+		}
+	}
+	return result;
+}
+
 function buildRepairTransitionId(taskId: string, source: string): string {
 	return `repair_gate_evidence:${taskId}:${source.slice(0, 32)}`;
 }
@@ -798,6 +844,50 @@ export async function repairTaskGateEvidence(
 		'repair_gate_evidence',
 		async () => {
 			const read = readTaskEvidenceForRepair(canonicalDirectory, args.task_id);
+			const binding = taskEvidenceBinding(canonicalDirectory, args.task_id);
+			const pairPaths = taskEvidencePairPaths(args.task_id);
+			let pairState: 'authenticated' | 'legacy' | 'tampered';
+			try {
+				readAuthenticatedFiles(binding, pairPaths);
+				pairState = 'authenticated';
+			} catch (error) {
+				const message = String(error);
+				pairState =
+					message.includes('missing authenticated head') ||
+					message.includes('missing authentication key')
+						? 'legacy'
+						: 'tampered';
+			}
+			if (pairState === 'tampered') {
+				return {
+					success: false,
+					message:
+						'TASK_GATE_EVIDENCE_AUTH_FAILED: authenticated head does not match workspace bytes; repair refused without advancement.',
+					errors: [
+						'TASK_GATE_EVIDENCE_AUTH_FAILED: authenticated head does not match workspace bytes.',
+					],
+				};
+			}
+			if (pairState === 'legacy') {
+				const quarantined = await quarantineLegacyPair(
+					canonicalDirectory,
+					args.task_id,
+					normalizedReason,
+					context,
+				);
+				removeAuthenticatedHead(binding);
+				invalidateTaskEvidenceSessionFallbacks(args.task_id);
+				return {
+					success: false,
+					message:
+						'TASK_GATE_EVIDENCE_QUARANTINED: unsigned legacy evidence quarantined; a fresh current-plan coder transition is required before a new authoritative pair.',
+					errors: [
+						'TASK_GATE_EVIDENCE_QUARANTINED: unsigned legacy evidence quarantined.',
+					],
+					quarantine_digest: quarantined?.digest,
+					quarantine_path: quarantined?.filePath,
+				};
+			}
 			const receipts = await readTaskGateRequirementsReceipts(
 				canonicalDirectory,
 				args.task_id,

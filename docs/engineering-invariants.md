@@ -937,14 +937,17 @@ subdirectory fragmentation.
 - `rg -n "hasExplicitProjectBoundary|isStrictPathDescendant" src` — the two shared helpers are wired through all six root guards, with no local marker policy.
 - `tests/unit/utils/project-boundary.test.ts`, `tests/unit/evidence/project-root-boundary-errors.test.ts`, `tests/unit/containment/nested-project-boundary-writers.test.ts`, and `tests/unit/tools/nested-project-boundary-tools.test.ts` — marker/error semantics and actual nested read/write/scan targets.
 
-**Evidence trust boundary:** Runtime JSON under `.swarm/`, including
-`.swarm/evidence/{taskId}.json`, is durable audit and recovery state for
-cooperative agents running as the same OS user. Evidence writes are atomic and
-path-safe, but workspace files are not tamper-proof authorization records: a
-process with the same user's filesystem access can replace them. Treat gate
-evidence as trustworthy only within that cooperative-agent threat model. Strong
-integrity against a same-user adversarial process would require a protected
-trust root outside the workspace.
+**Evidence trust boundary (issue #4240):** Gate-bearing workspace files remain
+the durable records, but an external authenticated head in the user-scoped hive
+data directory authenticates exact bytes and monotonic updates. The HMAC key and
+heads are outside `.swarm/`, bound to canonical project, task/phase, family, and
+relative path. The exception is limited to these private metadata files; they
+must not be logged or copied into project evidence. Reads reject missing,
+malformed, stale, or mismatched heads. Legacy workspace evidence without a
+valid head is quarantine state and cannot supply gates, exemptions, generations,
+or recovery authority; recovery requires a fresh trusted coder
+`accepted_mutation`. Processes running as the same OS user remain outside this
+trust boundary because they can access the user-scoped key and head.
 
 **Session-reset worktree resilience (FR-004):** `.swarm-worktrees/` directories created by parallel lanes must be reconciled on session resume/reset. `provisionWorktree` in `src/worktree/core.ts` implements idempotent provisioning: if a branch exists but is not checked out in any active worktree, it is adopted; if it is active elsewhere, an error is returned. `reset-session.ts` reclaims OWNED worktree lanes in the project-internal `.swarm-worktrees/` base (issue #2527: foreign lanes are never deleted; lanes with uncommitted or live work require `--confirm=<token>`) and orphan branches. The swarm-resume skill (slug `resume` before the #2379 rename) explicitly calls out reconciliation as the first step. This prevents stale worktrees from causing provisioning failures or silent git state corruption when a session resumes after reset.
 

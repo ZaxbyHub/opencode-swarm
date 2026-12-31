@@ -17,6 +17,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { writeTaskEvidencePairSync } from '../../../src/evidence/authenticated-file';
 import {
 	getTaskWorkflowSnapshot,
 	INFRA_EXEMPT_ROUND_LIMIT,
@@ -145,7 +146,20 @@ describe('task retry circuit infrastructure classification', () => {
 		const file = path.join(directory, '.swarm', 'evidence', '2.8.json');
 		const raw = JSON.parse(fs.readFileSync(file, 'utf-8'));
 		delete raw.workflow.infraExemptStreak;
-		fs.writeFileSync(file, JSON.stringify(raw));
+		// #4240: re-seal the authenticated pair after patching the evidence bytes.
+		const chainPath = path.join(
+			directory,
+			'.swarm',
+			'evidence',
+			'task-gate-requirements',
+			'2.8.jsonl',
+		);
+		writeTaskEvidencePairSync(
+			directory,
+			'2.8',
+			Buffer.from(JSON.stringify(raw)),
+			fs.existsSync(chainPath) ? fs.readFileSync(chainPath) : null,
+		);
 		await noMutation(directory, '2.8', 2, true);
 		expect((await snapshot(directory, '2.8')).infraExemptStreak).toBe(1);
 	});
