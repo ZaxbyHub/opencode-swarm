@@ -232,7 +232,10 @@ describe('receipt lock: lasting errors stay store errors (#4366)', () => {
 		const onLinux = failFirst('openLock', 'EPERM', 1);
 		await expect(
 			withReceiptLedgerLock(directory, async () => undefined),
-		).rejects.toMatchObject({ code: 'store_unavailable' });
+		).rejects.toMatchObject({
+			code: 'store_unavailable',
+			message: 'EPERM: injected lock failure',
+		});
 		expect(onLinux.count).toBe(1);
 
 		_internals.platform = () => 'win32';

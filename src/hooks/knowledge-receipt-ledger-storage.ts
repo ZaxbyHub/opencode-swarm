@@ -384,9 +384,12 @@ async function retryTransientLockError<T>(
 	}
 }
 
-async function isLockOwnerGone(owner: LockOwner): Promise<boolean> {
-	if (abandonedLockTokens.has(owner.owner_token)) return true;
-	return !(await _internals.isProcessAlive(owner.pid));
+function recordAbandonedLock(ownerToken: string): void {
+	abandonedLockTokens.add(ownerToken);
+	if (abandonedLockTokens.size > MAX_ABANDONED_LOCKS) {
+		const oldest = abandonedLockTokens.values().next().value;
+		if (oldest !== undefined) abandonedLockTokens.delete(oldest);
+	}
 }
 
 /**
@@ -417,13 +420,7 @@ async function releaseOwnLock(
 			removed = true;
 		}, performance.now() + _internals.lockTimeoutMs);
 	} finally {
-		if (!removed) {
-			abandonedLockTokens.add(ownerToken);
-			if (abandonedLockTokens.size > MAX_ABANDONED_LOCKS) {
-				const oldest = abandonedLockTokens.values().next().value;
-				if (oldest !== undefined) abandonedLockTokens.delete(oldest);
-			}
-		}
+		if (!removed) recordAbandonedLock(ownerToken);
 	}
 	if (removed) await syncParentDirectory(parent);
 }
@@ -469,19 +466,30 @@ async function recoverLockIfSafe(
 ): Promise<void> {
 	const lockPath = paths.lockTarget;
 	const expectedRoot = paths.root;
-	const recoveryOwner: LockOwner = {
-		owner_token: randomUUID(),
-		pid: process.pid,
-		created_at_ms: Date.now(),
-		root_identity: expectedRoot,
-	};
 	const parent = await validateMutationParent(lockPath);
-	let claimedPath: string | undefined;
 	// Read the owner before the age: an old age must never be paired with the
 	// still empty lock file of a new holder.
 	const owner = await readLockOwner(lockPath, expectedRoot);
 	if (owner) {
-		if (!(await isLockOwnerGone(owner))) return;
+		// Taking the token out is the right to recover an abandoned lock. Only one
+		// call of this process gets it: a second one could move the lock of the
+		// next holder. Other processes see a live pid and wait.
+		if (abandonedLockTokens.delete(owner.owner_token)) {
+			let recovered = false;
+			try {
+				recovered = await claimAndRemoveLock(
+					paths,
+					parent,
+					owner,
+					true,
+					deadline,
+				);
+			} finally {
+				if (!recovered) recordAbandonedLock(owner.owner_token);
+			}
+			return;
+		}
+		if (await _internals.isProcessAlive(owner.pid)) return;
 	} else {
 		try {
 			const info = await _internals.stat(lockPath);
@@ -491,33 +499,44 @@ async function recoverLockIfSafe(
 			throw error;
 		}
 	}
+	await claimAndRemoveLock(paths, parent, owner, false, deadline);
+}
 
+/** Returns true when the inspected lock was claimed and deleted. */
+async function claimAndRemoveLock(
+	paths: ReceiptLedgerPaths,
+	parent: string,
+	owner: LockOwner | null,
+	abandoned: boolean,
+	deadline: number,
+): Promise<boolean> {
+	const lockPath = paths.lockTarget;
 	// Rename is the recovery CAS: it atomically claims the exact inode we
 	// inspected. We only ever delete the claimed path, never lockPath, so a
 	// successor created after the rename cannot be removed by this recovery.
-	const claimTarget = `${lockPath}.${recoveryOwner.owner_token}.recovering`;
-	claimedPath = claimTarget;
+	const claimTarget = `${lockPath}.${randomUUID()}.recovering`;
 	try {
 		await _internals.rename(lockPath, claimTarget);
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
 		throw error;
 	}
-	await _internals.afterRecoveryRename(paths, claimedPath);
+	await _internals.afterRecoveryRename(paths, claimTarget);
 
 	const claimedInfo = await retryTransientLockError(
 		() => _internals.stat(claimTarget),
 		deadline,
 	);
 	const claimedOwner = await retryTransientLockError(
-		() => readLockOwner(claimTarget, expectedRoot),
+		() => readLockOwner(claimTarget, paths.root),
 		deadline,
 	);
 	const sameObservedOwner = owner
 		? claimedOwner?.owner_token === owner.owner_token
 		: claimedOwner === null;
 	const stillRecoverable = owner
-		? sameObservedOwner && (await isLockOwnerGone(owner))
+		? sameObservedOwner &&
+			(abandoned || !(await _internals.isProcessAlive(owner.pid)))
 		: sameObservedOwner &&
 			Date.now() - claimedInfo.mtimeMs >= UNINITIALIZED_LOCK_STALE_MS;
 	if (stillRecoverable) {
@@ -525,10 +544,8 @@ async function recoverLockIfSafe(
 			() => _internals.rm(claimTarget, { force: true }),
 			deadline,
 		);
-		claimedPath = undefined;
-		if (owner) abandonedLockTokens.delete(owner.owner_token);
 		await syncParentDirectory(parent);
-		return;
+		return true;
 	}
 
 	// Check again before each attempt: a successor lock can appear while waiting,
@@ -539,9 +556,8 @@ async function recoverLockIfSafe(
 		return true;
 	}, deadline);
 	if (restored) {
-		claimedPath = undefined;
 		await syncParentDirectory(parent);
-		return;
+		return false;
 	}
 	throw new ReceiptStoreError(
 		'store_unavailable',

@@ -133,6 +133,49 @@ describe('receipt lock release (#4366)', () => {
 		expect(fs.existsSync(paths.lockTarget)).toBe(false);
 	});
 
+	test('only one call of the process may recover an abandoned lock', async () => {
+		const { directory, paths } = project();
+		_internals.isProcessAlive = async () => true;
+		_internals.rm = async () => {
+			throw lockError('EIO');
+		};
+		await withReceiptLedgerLock(directory, async () => undefined);
+		_internals.rm = original.rm;
+
+		let renames = 0;
+		_internals.rename = async (from, to) => {
+			renames += 1;
+			// A second call reads the same lock while the first one claims it.
+			if (renames === 1) await _internals.recoverLockIfSafe(paths);
+			await original.rename(from, to);
+		};
+		expect(await withReceiptLedgerLock(directory, async () => 'next')).toBe(
+			'next',
+		);
+		expect(renames).toBe(1);
+	});
+
+	test('a failed recovery leaves the abandoned lock recoverable', async () => {
+		const { directory } = project();
+		_internals.isProcessAlive = async () => true;
+		_internals.rm = async () => {
+			throw lockError('EIO');
+		};
+		await withReceiptLedgerLock(directory, async () => undefined);
+		_internals.rm = original.rm;
+
+		_internals.rename = async () => {
+			throw lockError('EIO');
+		};
+		await expect(
+			withReceiptLedgerLock(directory, async () => undefined),
+		).rejects.toMatchObject({ message: 'EIO: injected lock failure' });
+		_internals.rename = original.rename;
+		expect(await withReceiptLedgerLock(directory, async () => 'next')).toBe(
+			'next',
+		);
+	});
+
 	test('concurrent calls take turns after a failed release', async () => {
 		const { directory, paths } = project();
 		_internals.isProcessAlive = async () => true;
@@ -152,7 +195,11 @@ describe('receipt lock release (#4366)', () => {
 				holders -= 1;
 			});
 		const results = await Promise.allSettled([call(), call(), call()]);
-		expect(results.some((result) => result.status === 'fulfilled')).toBe(true);
+		expect(results.map((result) => result.status)).toEqual([
+			'fulfilled',
+			'fulfilled',
+			'fulfilled',
+		]);
 		expect(most).toBe(1);
 		expect(fs.existsSync(paths.lockTarget)).toBe(false);
 	});
