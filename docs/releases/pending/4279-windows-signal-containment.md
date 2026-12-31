@@ -7,12 +7,12 @@ that for one process group only. On Windows (Git Bash), a check process that mad
 group stayed alive after the runner had ended. A `set -m` job and a nested `timeout` do this.
 
 - Each run now puts a marker variable with a unique name (`REPRO_RUN_...`) into the
-  environment of the check. Every process that the check starts inherits it.
+  environment of the check. The processes that the check starts inherit it.
 - After a signal on Windows, the runner stops the process group as before. It then stops each
-  process whose environment holds the marker of that run.
+  process that Git Bash can see and whose environment holds the marker of that run.
 - The runner does not select a process by its name, its folder or its command line. A process
   that the check did not start stays alive.
-- If a marked process is still there at the end, the runner prints a message.
+- If the runner can still see a marked process at the end, it prints a message.
 
 ## Why
 
@@ -31,7 +31,8 @@ None.
 
 - After a signal on Windows, the runner takes some seconds longer to end, because it reads
   the running processes several times.
-- A process that clears its environment (`env -i`) is not found. The same is true for a native
-  Windows process whose Git Bash parent process has already ended.
-- After a deadline, and on Linux and macOS, a process outside the check's group can still stay
-  alive. #4349 tracks that.
+- Some processes are not found, and no message tells you: a process that clears its environment
+  (`env -i`), a suspended process, and a native Windows process that another native program
+  started when that program has already ended (for example with `Start-Process`).
+- A process outside the check's group can still stay alive after a deadline or a normal end, and
+  after a signal on Linux and macOS. #4349 tracks the deadline.
