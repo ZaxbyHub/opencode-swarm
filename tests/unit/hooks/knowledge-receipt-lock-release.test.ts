@@ -90,6 +90,68 @@ describe('receipt lock release (#4366)', () => {
 		expect(fs.readFileSync(paths.lockTarget, 'utf8')).toContain('other-holder');
 	});
 
+	test('a lock that was moved aside during its use does not block later calls', async () => {
+		const { directory, paths } = project();
+		_internals.isProcessAlive = async () => true;
+		const aside = `${paths.lockTarget}.aside`;
+		await withReceiptLedgerLock(directory, async () => {
+			fs.renameSync(paths.lockTarget, aside);
+		});
+		fs.renameSync(aside, paths.lockTarget);
+
+		expect(await withReceiptLedgerLock(directory, async () => 'next')).toBe(
+			'next',
+		);
+		expect(fs.existsSync(paths.lockTarget)).toBe(false);
+	});
+
+	test('concurrent calls take turns after a failed release', async () => {
+		const { directory, paths } = project();
+		_internals.isProcessAlive = async () => true;
+		_internals.rm = async () => {
+			throw lockError('EIO');
+		};
+		await withReceiptLedgerLock(directory, async () => undefined);
+		_internals.rm = original.rm;
+
+		let holders = 0;
+		let most = 0;
+		const call = () =>
+			withReceiptLedgerLock(directory, async () => {
+				holders += 1;
+				most = Math.max(most, holders);
+				await new Promise((resolve) => setTimeout(resolve, 5));
+				holders -= 1;
+			});
+		const results = await Promise.allSettled([call(), call(), call()]);
+		expect(results.some((result) => result.status === 'fulfilled')).toBe(true);
+		expect(most).toBe(1);
+		expect(fs.existsSync(paths.lockTarget)).toBe(false);
+	});
+
+	test('a lock file that was not fully written is removed', async () => {
+		const { directory, paths } = project();
+		let opened = 0;
+		_internals.openLock = async (lockPath) => {
+			opened += 1;
+			const handle = await original.openLock(lockPath);
+			if (opened === 1) {
+				handle.write = async () => {
+					throw lockError('ENOSPC');
+				};
+			}
+			return handle;
+		};
+
+		await expect(
+			withReceiptLedgerLock(directory, async () => undefined),
+		).rejects.toMatchObject({
+			code: 'store_unavailable',
+			message: 'ENOSPC: injected lock failure',
+		});
+		expect(fs.existsSync(paths.lockTarget)).toBe(false);
+	});
+
 	test('a failure after the lock file was created leaves no lock', async () => {
 		const { directory, paths } = project();
 		let opened = 0;

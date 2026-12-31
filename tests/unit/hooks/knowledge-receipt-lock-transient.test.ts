@@ -90,7 +90,13 @@ describe('receipt lock: short Windows errors (#4366)', () => {
 	for (const operation of ['stat', 'readLockFile', 'rename', 'rm'] as const) {
 		test(`waits out EPERM from ${operation} while it recovers a dead lock`, async () => {
 			const { directory, paths } = project();
-			writeOwner(paths, 'dead-owner', 999_999);
+			if (operation === 'stat') {
+				// Only a lock without a readable owner is judged by its age.
+				fs.writeFileSync(paths.lockTarget, '');
+				fs.utimesSync(paths.lockTarget, 1_700_000_000, 1_700_000_000);
+			} else {
+				writeOwner(paths, 'dead-owner', 999_999);
+			}
 			_internals.isProcessAlive = async (pid) => pid === process.pid;
 			const calls = failFirst(operation, 'EPERM', 1);
 
@@ -101,6 +107,32 @@ describe('receipt lock: short Windows errors (#4366)', () => {
 			expect(leftovers(paths)).toEqual([]);
 		});
 	}
+
+	test('a wait during the claim never moves the lock of a new live holder', async () => {
+		const { directory, paths } = project();
+		writeOwner(paths, 'dead-owner', 999_999);
+		_internals.isProcessAlive = async (pid) => pid === process.pid;
+		let renames = 0;
+		_internals.rename = async (from, to) => {
+			renames += 1;
+			if (renames === 1) {
+				// Another process recovers the dead lock and takes it.
+				writeOwner(paths, 'new-live-holder', process.pid);
+				throw lockError('EPERM');
+			}
+			await original.rename(from, to);
+		};
+
+		const started = performance.now();
+		await expect(
+			withReceiptLedgerLock(directory, async () => undefined),
+		).rejects.toMatchObject({ code: 'lock_timeout' });
+		expect(performance.now() - started).toBeLessThan(1_000);
+		expect(renames).toBe(1);
+		expect(fs.readFileSync(paths.lockTarget, 'utf8')).toContain(
+			'new-live-holder',
+		);
+	});
 
 	test('a wait during restore never replaces a successor lock', async () => {
 		const { paths } = project();
@@ -178,6 +210,20 @@ describe('receipt lock: lasting errors stay store errors (#4366)', () => {
 			withReceiptLedgerLock(directory, async () => undefined),
 		).rejects.toMatchObject({ code: 'store_unavailable' });
 		expect(noSpace.count).toBe(1);
+	});
+
+	test('a short error at the end of a wait for a live holder is contention', async () => {
+		const { directory, paths } = project();
+		writeOwner(paths, 'live-owner', process.pid);
+		const started = performance.now();
+		_internals.openLock = async (lockPath) => {
+			if (performance.now() - started > 250) throw lockError('EPERM');
+			return await original.openLock(lockPath);
+		};
+
+		await expect(
+			withReceiptLedgerLock(directory, async () => undefined),
+		).rejects.toMatchObject({ code: 'lock_timeout' });
 	});
 
 	test('a live holder still ends as lock_timeout', async () => {

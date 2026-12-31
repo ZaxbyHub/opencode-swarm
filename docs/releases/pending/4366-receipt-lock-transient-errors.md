@@ -18,5 +18,7 @@ None.
 
 ## Known limits
 
-If a process cannot delete its lock file, other processes wait until that process
-makes another receipt call or stops.
+- If a process cannot delete its lock file, receipt calls of other processes end
+  in `lock_timeout` until that process makes another receipt call or stops.
+- A call can take up to 500 ms longer when Windows delays the delete of its lock
+  file.
