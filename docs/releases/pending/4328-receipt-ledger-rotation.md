@@ -8,7 +8,7 @@
 - Rows without a phase, and non-critical lane rows that carry a child session,
   now leave the journal too. Rows that can still block a phase or application
   gate stay. Critical rows with a phase stay until their own session closes it.
-- Non-critical rows of a phase that is still open leave the journal after 30
+- Other non-critical rows of a phase that is still open leave the journal after 30
   days, or after 24 hours when the journal is larger than 3 MiB. A reviewer
   prompt lists only rows in the journal, so it can show fewer old directives.
 - `repair_knowledge_receipt_ledger` now recovers a valid journal that is over

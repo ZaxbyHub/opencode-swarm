@@ -610,6 +610,10 @@ The journal must stay readable, so rows leave it by these rules. Grace is
 | No phase, any other row | After grace, at least 7 days |
 | Not critical, phase never closed | After grace, at least 30 days |
 
+One exception: while a session holds an open critical architect directive, the
+architect directives of its newest phase and task stay too, critical or not. The
+application gate needs them to select the current scope.
+
 Size pressure starts when the journal is larger than 3 MiB. The oldest rows
 that cannot block a gate then move until the journal is under 1.5 MiB. Rows
 younger than 24 hours stay, except when the architect runs the repair. The
