@@ -1008,6 +1008,8 @@ interface ArchiveDerived {
 	legacyTraceIds: Set<string>;
 	/** Whether a row that is not a legacy import is in the file. */
 	hasV2Rows: boolean;
+	/** Traces per session with a row that had no terminal when it was archived. */
+	unansweredTraces: Map<string, Set<string>>;
 	/** Displays per entry. A restored row is the same display, so it is not counted. */
 	shownCounts: Map<string, number>;
 	/** Rows with a terminal or a marker. */
@@ -1284,7 +1286,10 @@ function archiveKey(summary: ArchiveSummary): string {
 		return `membership:${keyOf(summary.trace_id, summary.entry_id)}`;
 	}
 	if (summary.summary_kind === 'empty_trace') {
-		return `empty:${emptyKeyOf(summary.trace_id, summary.session_id)}`;
+		// The event is part of the key: a caller can file the same id again after
+		// the first sentinel was archived, and stores from before #4328 have such
+		// pairs. Each filing is its own receipt.
+		return `empty:${emptyKeyOf(summary.trace_id, summary.session_id)}:${summary.empty_event_id}`;
 	}
 	// The close event is part of the key: the same scope can be closed again
 	// under another phase id after the first record was archived.
@@ -1310,6 +1315,7 @@ const archiveCodec: ArchiveCodec<ArchiveSummary, ArchiveDerived> = {
 		openScopes: new Map(),
 		lifecycles: [],
 		hasV2Rows: false,
+		unansweredTraces: new Map(),
 	}),
 	derive: (derived, summary) => {
 		if (!isMembershipSummary(summary)) {
@@ -1331,6 +1337,12 @@ const archiveCodec: ArchiveCodec<ArchiveSummary, ArchiveDerived> = {
 				);
 			}
 			if (isAnswered(summary)) derived.answered.push(summary);
+			if (!summary.terminal) {
+				const traces =
+					derived.unansweredTraces.get(summary.session_id) ?? new Set();
+				traces.add(summary.trace_id);
+				derived.unansweredTraces.set(summary.session_id, traces);
+			}
 		}
 		if (
 			!summary.phase_closed_at &&
@@ -3578,15 +3590,21 @@ export async function commitEmptyRetrieval(
 		| { event_id: string; terminal_event_id: string }
 		| { conflict: { code: ReceiptEmptyTraceConflictCode; detail: string } }
 	>(directory, input.grace_days, async (paths, state, graceDays) => {
-		const existing = (await openTrace(paths, state, input.trace_id)).empty(
-			input.session_id,
+		const isSameFiling = (trace: EmptyTrace): boolean =>
+			trace.phase === input.phase &&
+			trace.task_id === input.task_id &&
+			trace.grace_days === graceDays;
+		const live = state.emptyTraces.get(
+			emptyKeyOf(input.trace_id, input.session_id),
 		);
+		const known =
+			live ??
+			(await openTrace(paths, state, input.trace_id)).empty(input.session_id);
+		// An archived sentinel answers a repeat of itself. It does not stop a new
+		// filing for other work under the same id.
+		const existing = live ?? (known && isSameFiling(known) ? known : undefined);
 		if (existing) {
-			if (
-				existing.phase !== input.phase ||
-				existing.task_id !== input.task_id ||
-				existing.grace_days !== graceDays
-			) {
+			if (!isSameFiling(existing)) {
 				// #2965: the immutability conflict is a permanent semantic
 				// mismatch, not a store failure. Return the typed rejection
 				// instead of throwing so runLocked's catch-all never reports a
@@ -4523,12 +4541,18 @@ export async function queryLiveMemberships(
 		include_phase_closed?: boolean;
 		exposure_kind?: ReceiptExposureKind;
 		grace_days?: number;
+		/**
+		 * Also return archived rows, for a caller that is about to record an
+		 * answer. Without `trace_ids`: every trace of `session_id` that still had
+		 * an unanswered row when it was archived.
+		 */
+		archived?: { trace_ids?: readonly string[] };
 	} = {},
 ): Promise<ReceiptLedgerResult<{ memberships: ReceiptMembership[] }>> {
 	return runLocked(
 		directory,
 		filters.grace_days,
-		async (_paths, state) => {
+		async (paths, state) => {
 			const overlaps = overlappingRepairUncertainties(state, {
 				phase: filters.phase,
 				session_id: filters.session_id,
@@ -4539,8 +4563,16 @@ export async function queryLiveMemberships(
 					repairUncertaintyUnavailable(overlaps).detail,
 				);
 			}
+			const archived = filters.archived
+				? await archivedMembershipsToAnswer(
+						paths,
+						state,
+						filters.session_id,
+						filters.archived.trace_ids,
+					)
+				: [];
 			return {
-				memberships: [...state.memberships.values()]
+				memberships: [...state.memberships.values(), ...archived]
 					.filter(
 						(m) =>
 							(filters.phase_id === undefined ||
@@ -4565,8 +4597,45 @@ export async function queryLiveMemberships(
 					})),
 			};
 		},
-		{ compact: false, writeSnapshot: false },
+		{
+			compact: false,
+			writeSnapshot: false,
+			archives: filters.archived !== undefined,
+		},
 	);
+}
+
+async function archivedMembershipsToAnswer(
+	paths: ReceiptLedgerPaths,
+	state: LedgerState,
+	sessionId: string | undefined,
+	traceIds: readonly string[] | undefined,
+): Promise<ReceiptMembership[]> {
+	const { views } = await ensureArchives(paths, state);
+	const wanted = new Set(
+		traceIds ??
+			views.flatMap((view) => [
+				...(view.derived.unansweredTraces.get(sessionId ?? '') ?? []),
+			]),
+	);
+	const found: ReceiptMembership[] = [];
+	for (const traceId of wanted) {
+		const rows = await readArchivedTrace(
+			views,
+			traceId,
+			archiveCodec,
+			ARCHIVE_READ_LIMITS,
+		);
+		for (const row of rows.values()) {
+			if (
+				isMembershipSummary(row) &&
+				!state.memberships.has(keyOf(row.trace_id, row.entry_id))
+			) {
+				found.push(row);
+			}
+		}
+	}
+	return found;
 }
 
 /**
@@ -4987,14 +5056,24 @@ async function settleArchivedRows(
 	}
 }
 
+const sizeOf = (value: unknown): number =>
+	Buffer.byteLength(JSON.stringify(value), 'utf8') + 1;
+
+function hasBytes(rows: readonly ArchiveSummary[], minimum: number): boolean {
+	let bytes = 0;
+	for (const row of rows) {
+		bytes += sizeOf(row);
+		if (bytes >= minimum) return true;
+	}
+	return false;
+}
+
 /** Oldest rows first, only until the checkpoint is under the low mark. */
 function takeUntilLowMark(
 	state: LedgerState,
 	moved: readonly ArchiveSummary[],
 	candidates: readonly ArchiveSummary[],
 ): ArchiveSummary[] {
-	const sizeOf = (value: unknown): number =>
-		Buffer.byteLength(JSON.stringify(value), 'utf8') + 1;
 	let bytes = sizeOf(buildCheckpointPayload(state, state.archiveCommitments));
 	for (const row of moved) bytes -= sizeOf(row);
 	const taken: ArchiveSummary[] = [];
@@ -5042,9 +5121,15 @@ async function compactIfNeeded(
 		lifecycles: state.phaseLifecycle,
 		nowMs: _internals.nowMs(),
 	});
+	const aboveHighMark = state.journalBytes > _internals.journalHighBytes;
+	// A rewrite must be worth its cost: either the journal grew, or enough rows
+	// can move. The second case also covers a large checkpoint whose rows only
+	// became old enough later.
 	const underPressure =
-		state.journalBytes > _internals.journalHighBytes &&
-		state.journalBytes - state.checkpointBytes >= _internals.pressureRerunBytes;
+		aboveHighMark &&
+		(state.journalBytes - state.checkpointBytes >=
+			_internals.pressureRerunBytes ||
+			hasBytes(retention.pressure, _internals.pressureRerunBytes));
 	if (
 		retention.settled.length === 0 &&
 		retention.aged.length < AGED_BATCH_ROWS &&
@@ -5053,7 +5138,7 @@ async function compactIfNeeded(
 	)
 		return;
 	const rows: ArchiveSummary[] = [...retention.settled, ...retention.aged];
-	if (underPressure) {
+	if (aboveHighMark) {
 		rows.push(...takeUntilLowMark(state, rows, retention.pressure));
 	}
 	await rewriteJournal(paths, state, withArchivableLifecycles(state, rows));
@@ -5096,7 +5181,7 @@ async function recoverOversizedJournal(
 	if (!written) {
 		throw new ReceiptStoreError(
 			'receipt_policy_rejected',
-			`critical receipts of open phases alone exceed ${_internals.maxJournalBytes} bytes; close finished phases before repair. Nothing was changed`,
+			`critical receipts of open phases alone exceed ${_internals.maxJournalBytes} bytes, and receipts that can still block a gate are never moved. Nothing was changed. Do not retry; an operator must restore the receipt files from a backup`,
 		);
 	}
 	return liveBefore - state.memberships.size - state.emptyTraces.size;

@@ -611,13 +611,18 @@ The journal must stay readable, so rows leave it by these rules. Grace is
 
 Size pressure starts when the journal is larger than 3 MiB. The oldest rows
 that cannot block a gate then move until the journal is under 1.5 MiB. Rows
-younger than 24 hours stay. The 2,000-record threshold only starts a checkpoint
+younger than 24 hours stay, except in a repair of an oversized journal. The 2,000-record threshold only starts a checkpoint
 rewrite; it is not a retention limit.
 
 An answer can arrive after its row was archived. The ledger finds the row in the
 archive files, validates it as usual, and brings it back to the journal with the
 answer. New receipts are refused at 28 MiB, so answers and phase closes always
 have room below the 32 MiB read limit.
+
+Each process reads the archive files once, before it takes the receipt lock, and
+keeps an index of them in memory. The first receipt call takes longer as the
+history grows. A test with 195,000 archived rows needed about 16 seconds and
+220 MB. Later calls in that process took about 0.2 seconds.
 
 After a second archive file exists, or after an archived row was brought back,
 older plugin versions report the receipt store as corrupt. Do not downgrade a

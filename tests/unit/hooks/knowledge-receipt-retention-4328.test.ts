@@ -318,7 +318,7 @@ describe('late answers to archived rows (#4328)', () => {
 		expect(row?.terminal?.outcome).toBe('applied');
 	});
 
-	test('an archived empty retrieval keeps its ids and its conflicts', async () => {
+	test('an archived empty retrieval keeps its ids', async () => {
 		const directory = receiptProject('receipt-4328-empty-');
 		const sentinel = { trace_id: 'none', session_id: 'architect' };
 		const first = unwrap(await commitEmptyRetrieval(directory, sentinel));
@@ -328,11 +328,6 @@ describe('late answers to archived rows (#4328)', () => {
 		expect(unwrap(await commitEmptyRetrieval(directory, sentinel))).toEqual(
 			first,
 		);
-		expect(
-			await commitEmptyRetrieval(directory, { ...sentinel, task_id: '1.1' }),
-		).toMatchObject({ ok: false, code: 'wrong_task' });
-		// Before this change a second filing made the next compaction corrupt.
-		await compact(directory);
 		expect(
 			unwrap(
 				await validateAndCommitTerminalBatch(directory, {
@@ -401,6 +396,7 @@ describe('repair of a journal over its limits (#4328)', () => {
 		expect(await repair(directory)).toMatchObject({
 			success: false,
 			code: 'receipt_policy_rejected',
+			errors: [expect.stringContaining('Do not retry')],
 		});
 		expect(fs.readFileSync(journal)).toEqual(before);
 		expect(

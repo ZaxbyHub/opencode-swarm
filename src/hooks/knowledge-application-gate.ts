@@ -593,6 +593,10 @@ export async function knowledgeApplicationTransformScan(
 		include_terminal: true,
 		include_phase_closed: false,
 		exposure_kind: 'architect_directive',
+		// The marked row may already be in the archive files (#4328).
+		archived: {
+			trace_ids: acks.flatMap((ack) => (ack.trace_id ? [ack.trace_id] : [])),
+		},
 	});
 	if (!live.ok) {
 		warn(

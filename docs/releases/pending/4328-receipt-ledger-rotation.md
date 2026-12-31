@@ -12,6 +12,9 @@
   receipts it moved.
 - The ledger refuses new receipts above 28 MiB. Answers and phase closes still
   have room, so a journal can no longer grow past its own read limit.
+- An empty retrieval id (such as `none`) can be filed again after its first
+  receipt was archived. Before, this made the store report itself as corrupt at
+  the next compaction.
 - `/swarm close` copies every archive file into the close bundle.
 
 ## Why
@@ -37,5 +40,9 @@ the documented repair failed at the same read (issue #4328).
 
 ## Known limits
 
+- The first receipt call of a process takes longer as the history grows. A test
+  with 195,000 archived rows needed about 16 seconds.
+- If receipts that can still block a gate exceed 32 MiB on their own, repair
+  refuses and changes nothing. Restore the receipt files from a backup.
 - A journal that is both corrupt and very large can still exceed the capture
   limit of the corrupt-journal repair.
