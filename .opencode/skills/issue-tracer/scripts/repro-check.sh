@@ -53,14 +53,14 @@ usage() { echo "usage: repro-check.sh {run|checkpoint|verify-checkpoint|verify-s
 # Windows: after a signal, stop the check's processes that left its process group
 # (`set -m`, nested `timeout`). Only a process whose own environment holds this
 # run's marker is a target. The marker is read again right before each signal,
-# because a pid can be reused. Two empty passes in a row end it: a process in
+# because a pid can be reused. Two finished empty passes end it: a process in
 # `exec` may be unreadable. KILL only: Git Bash passes TERM on to the pid's
 # Windows children, and a reused pid can list a stranger there.
 stop_marked_processes() {
   local empty=0 pass files file
   [ -n "$REPRO_RUN_MARK" ] && [ -r /proc/self/winpid ] || return 0
   for pass in 1 2 3 4 5 6 7 8; do
-    files="$(grep -lzxF -- "$REPRO_RUN_MARK=1" /proc/[0-9]*/environ 2>/dev/null || true)"
+    files="$(grep -lzxF -- "$REPRO_RUN_MARK=1" /proc/[0-9]*/environ 2>/dev/null)" || [ $? -le 2 ] || continue
     if [ -z "$files" ]; then
       empty=$((empty + 1))
       [ "$empty" -lt 2 ] || return 0

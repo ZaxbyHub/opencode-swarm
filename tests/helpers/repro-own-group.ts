@@ -28,6 +28,8 @@ export interface Scene {
 	readyFile: string;
 	runPidFile: string;
 	bystanderPidFile: string;
+	/** What the runner writes to stderr. */
+	errFile: string;
 	tmpRoot: string;
 	proc?: Bun.Subprocess;
 	bystander?: Bun.Subprocess;
@@ -47,18 +49,22 @@ export function sceneEnv(token: string): Record<string, string> {
 	return { REPRO_FIXTURE_TOKEN: token };
 }
 
-/** Two empty scans in a row confirm the stop; the last word is the answer. */
+/**
+ * Two empty scans in a row confirm the stop; the last word is the answer. Git
+ * Bash `grep` can crash on /proc (status above 2): that scan proves nothing.
+ */
 const STOP_SCENE = [
 	'n=0',
-	'for _ in 1 2 3 4 5 6 7 8; do',
-	'  m=',
-	'  for p in $(grep -lzxF -- "$1" /proc/[0-9]*/environ 2>/dev/null | tr -dc "0-9\\n"); do',
-	'    grep -qzxF -- "$1" "/proc/$p/environ" 2>/dev/null || continue',
-	'    kill -KILL "$p" 2>/dev/null',
-	'    m=1',
-	'  done',
-	'  if [ -n "$m" ]; then n=0; else n=$((n + 1)); fi',
+	'for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do',
+	'  files=$(grep -lzxF -- "$1" /proc/[0-9]*/environ 2>/dev/null)',
+	'  if [ $? -gt 2 ]; then n=0; sleep 0.2; continue; fi',
+	'  if [ -z "$files" ]; then n=$((n + 1)); else n=0; fi',
 	'  if [ "$n" -ge 2 ]; then echo stopped; exit 0; fi',
+	'  for f in $files; do',
+	'    grep -qzxF -- "$1" "$f" 2>/dev/null || continue',
+	'    p=${f#/proc/}',
+	'    kill -KILL "${p%/environ}" 2>/dev/null',
+	'  done',
 	'  sleep 0.2',
 	'done',
 ].join('\n');
@@ -69,7 +75,6 @@ const STOP_SCENE = [
  * read again before the KILL.
  */
 function stopScene(token: string): void {
-	if (!running.has(token)) return;
 	const result = Bun.spawnSync({
 		cmd: bashCommand('-c', STOP_SCENE, 'sh', `REPRO_FIXTURE_TOKEN=${token}`),
 		cwd: process.cwd(),
@@ -79,6 +84,7 @@ function stopScene(token: string): void {
 		timeout: 90_000,
 	});
 	if (result.stdout.toString().trim() === 'stopped') running.delete(token);
+	else running.add(token);
 }
 
 /** The native jobs, to prove that the cleanup stopped them. */
@@ -192,6 +198,7 @@ export function newScene(): Scene {
 		tmpRoot,
 		runPidFile: path.join(scratch, 'run.pid'),
 		bystanderPidFile: path.join(scratch, 'bystander.pid'),
+		errFile: path.join(scratch, 'run.err'),
 	};
 }
 
@@ -213,7 +220,11 @@ function shell(cwd: string, script: string, ...args: number[]) {
 }
 
 /** Start the run and a bystander, prove all are alive, then send TERM. */
-export async function signalRun(scene: Scene, forceFallback: '0' | '1') {
+export async function signalRun(
+	scene: Scene,
+	forceFallback: '0' | '1',
+	runnerEnv: Record<string, string> = {},
+) {
 	const env = {
 		...process.env,
 		...sceneEnv(scene.token),
@@ -249,10 +260,10 @@ export async function signalRun(scene: Scene, forceFallback: '0' | '1') {
 		),
 		{
 			cwd: scene.repo,
-			env: { ...env, REPRO_RUN_PIDFILE: scene.runPidFile },
+			env: { ...env, ...runnerEnv, REPRO_RUN_PIDFILE: scene.runPidFile },
 			stdin: 'ignore',
 			stdout: 'ignore',
-			stderr: 'ignore',
+			stderr: Bun.file(scene.errFile),
 			timeout: 130_000,
 		},
 	);
@@ -265,9 +276,10 @@ export async function signalRun(scene: Scene, forceFallback: '0' | '1') {
 	// Order: control, timeout, inner sleep, set -m sleep, set -m native job.
 	expect(new Set(pids).size).toBe(5);
 	// One shell call: every dead PID, the native job's winpid, all group ids.
+	// Builtins only: a bounded runner can refuse more processes.
 	const probe = shell(
 		scene.repo,
-		'w=$1; shift; d=; for p; do kill -0 "$p" 2>/dev/null || d="$d $p"; done; echo "dead=$d"; echo "winpid=$(cat "/proc/$w/winpid")"; echo "groups=$(for p; do cat "/proc/$p/pgid"; done | tr "\\n" " ")"',
+		'w=$1; shift; d=; for p; do kill -0 "$p" 2>/dev/null || d="$d $p"; done; echo "dead=$d"; read -r x < "/proc/$w/winpid"; echo "winpid=$x"; g=; for p; do x=; read -r x < "/proc/$p/pgid"; g="$g $x"; done; echo "groups=$g"',
 		pids[4],
 		...pids,
 		bystander,

@@ -133,7 +133,7 @@ async function signalFirstRun(a: Scene, b: Scene) {
 	// Job A gets a TERM here: it must ignore it, or the last check is empty.
 	const probe = shell(
 		a.repo,
-		'kill -TERM "$1" || exit 1; sleep 0.3; d=; for p; do kill -0 "$p" 2>/dev/null || d="$d $p"; done; echo "dead=$d"; echo "groups=$(cat "/proc/$1/pgid") $(cat "/proc/$2/pgid")"',
+		'kill -TERM "$1" || exit 1; sleep 0.3; d=; for p; do kill -0 "$p" 2>/dev/null || d="$d $p"; done; echo "dead=$d"; read -r x < "/proc/$1/pgid"; read -r y < "/proc/$2/pgid"; echo "groups=$x $y"',
 		jobA,
 		jobB,
 		runA,
