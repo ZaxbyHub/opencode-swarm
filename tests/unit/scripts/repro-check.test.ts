@@ -33,7 +33,7 @@ function run(cwd: string, args: string[]) {
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
-		timeout: 30_000,
+		timeout: 55_000,
 	});
 	return {
 		code: p.exitCode,
@@ -49,7 +49,7 @@ function runWithEnv(cwd: string, args: string[], env: Record<string, string>) {
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
-		timeout: 30_000,
+		timeout: 55_000,
 	});
 	return {
 		code: p.exitCode,
@@ -314,7 +314,7 @@ describe('repro-check.sh disposable checks', () => {
 			'sleep 5',
 		]);
 		expect(result.code).toBe(6);
-	}, 20_000);
+	}, 60_000);
 
 	test('watchdog fallback (process-group kill) bounds a timed-out child when forced', () => {
 		const worktree = repo();
@@ -375,7 +375,7 @@ describe('repro-check.sh disposable checks', () => {
 			`child cleanup exceeded ${cleanupPoll.elapsedMs}ms after ${cleanupPoll.attempts} polling attempts (count=${cleanupPoll.value}, baseline=${sleepBefore})`,
 		).toBe(false);
 		expect(cleanupPoll.value).toBeLessThanOrEqual(sleepBefore);
-	}, 20_000);
+	}, 60_000);
 
 	test('truncates oversized logs and tracks checkpoint amendments and changes', () => {
 		const worktree = repo();

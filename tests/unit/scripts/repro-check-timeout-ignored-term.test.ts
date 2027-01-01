@@ -154,6 +154,9 @@ function standIn(dir: string) {
 	return { env: { BASH_ENV: posix(bashEnv) }, calls };
 }
 
+/** macOS has no /proc: there the script uses its own watchdog, not `timeout`. */
+const usesTimeout = process.platform !== 'darwin';
+
 /** Run the check with a 5 s deadline, and record its PID before any assertion. */
 function runLegs(f: ReturnType<typeof fixture>, env: Record<string, string>) {
 	const result = run(
@@ -212,7 +215,9 @@ test('a check that ignores TERM and is killed 5 s after the deadline is a timeou
 	expect(
 		timeout.calls(),
 		`the base leg must survive TERM and die by KILL\n${result.out}${result.err}`,
-	).toEqual([call, 'TERM', 'KILL', 'status 137', call, 'status 0']);
+	).toEqual(
+		usesTimeout ? [call, 'TERM', 'KILL', 'status 137', call, 'status 0'] : [],
+	);
 	await expectTimeout(result, 'stand-in timeout');
 }, 90_000);
 
