@@ -3145,10 +3145,10 @@ export function isUnsettledWorktreeOwner(
 /**
  * #4331: two readers need a body that a closed summary drops, after the parent
  * notice was delivered. The proof of a manual retry approval reads the verdict
- * text of a sounding board; with a task and without the text, it would accept a
- * REJECTED verdict. `pre_check_batch` reads the change context of a coder round
- * that was settled wrongly (never of a cancelled or rejected one). Bounded by
- * the time that an unread notice kept these records full before.
+ * text of a sounding board; without the text it refuses the approval (#4379).
+ * `pre_check_batch` reads the change context of a coder round that was settled
+ * wrongly (never of a cancelled or rejected one). Bounded by the time that an
+ * unread notice kept these records full before.
  */
 function hasBodyReaderAfterDelivery(
 	record: BackgroundDelegationRecord,
@@ -8228,9 +8228,9 @@ function livenessGiveUpFact(
  * {@link TOMBSTONE_MIN_AGE_MS} retention rule then refused to evict any of
  * them while the checkpoint was over budget — compaction stayed blocked for
  * up to 72 h after the burst (field: "checkpoint byte budget would evict a
- * young closed summary"). Keeping the pre-disposal activity time also keeps
- * `findLatestCoderTaskForParentSession` from electing an abandoned record as
- * the parent's latest coder task. No persisted field is added (RecordSchema
+ * young closed summary"). `updatedAt` does not say which round is the latest:
+ * {@link latestDispatchedCoderTask} compares `createdAt` (#4379), so a
+ * give-up cannot change that choice. No persisted field is added (RecordSchema
  * is strict; a new field would make older builds reject the row).
  */
 function livenessGiveUpUpdatedAt(record: BackgroundDelegationRecord): number {
@@ -10554,27 +10554,17 @@ export type CompletionDelegationLookupResult =
 	| { source: 'uncertain'; record: null; uncertain: string };
 
 /**
- * Durable task-binding fallback for sounding-board dispatches (the
- * 2026-11-25 restart-era agent-gate wedge, layer B).
+ * Durable task binding for sounding-board dispatches (2026-11-25 restart wedge).
  *
- * A critic_sounding_board dispatch carries NO `task_id` argument — the task
- * id rides only in free prompt prose ("…für Task 2.20…"), which the strict
- * attribution policy correctly refuses to treat as dispatch attribution.
- * Before the host-restart era the in-memory session fallback (currentTaskId)
- * supplied the binding; after a restart that map is empty and the delegation
- * record was persisted with planTaskId/evidenceTaskId null — the completion
- * ingestion is then a no-op BY DEFINITION (taskId null → no Stage-B evidence
- * side effects), so the sounding-board gate receipt can never land.
+ * A critic_sounding_board dispatch carries NO `task_id` argument: the task id
+ * is only in free prompt prose, which the strict attribution policy correctly
+ * refuses. The in-memory session fallback (currentTaskId) supplies the binding,
+ * but a host restart empties that map. The completion ingestion of a record
+ * without a task is a no-op, so the sounding-board gate receipt never lands.
  *
- * This helper is the durable substitute for the lost session context: the
- * LATEST coder delegation of the SAME parent session — the sounding-board
- * context is the retry escalation of exactly that coder chain. Mirrors the
- * in-memory recency semantics (latest record wins; >= resolves same-tick
- * ties to the later store order, the fold's own last-write-wins).
- *
- * Fail-closed by construction: an uncertain store read yields
- * `{ status: 'uncertain' }` and the caller keeps null (a task binding is
- * never invented from a partial read).
+ * This helper is the durable substitute: the LATEST DISPATCHED coder delegation
+ * of the SAME parent session, the coder chain that the sounding board escalates.
+ * Fail-closed: an uncertain store read yields `uncertain`; the caller keeps null.
  */
 export function findLatestCoderTaskForParentSession(
 	directory: string,
@@ -10583,17 +10573,27 @@ export function findLatestCoderTaskForParentSession(
 	if (!parentSessionId) return { status: 'ok', taskId: null };
 	const read = readDelegationsDetailedForDecisions(directory);
 	if (read.status === 'uncertain') return { status: 'uncertain' };
-	let best: { taskId: string; updatedAt: number } | null = null;
-	for (const record of read.records) {
+	const taskId = latestDispatchedCoderTask(read.records, parentSessionId);
+	return { status: 'ok', taskId };
+}
+
+/** Task of the coder round dispatched last; equal times: last in store order.
+ * `updatedAt` cannot decide this, a notice lease raises it (#4379). */
+export function latestDispatchedCoderTask(
+	records: readonly BackgroundDelegationRecord[],
+	parentSessionId: string,
+	notAfter = Number.POSITIVE_INFINITY,
+): string | null {
+	let latest: { taskId: string; createdAt: number } | null = null;
+	for (const record of records) {
 		if (record.normalizedAgent !== 'coder') continue;
 		if (record.parentSessionId !== parentSessionId) continue;
 		const taskId = record.evidenceTaskId ?? record.planTaskId;
-		if (!taskId) continue;
-		if (best === null || record.updatedAt >= best.updatedAt) {
-			best = { taskId, updatedAt: record.updatedAt };
-		}
+		if (!taskId || record.createdAt > notAfter) continue;
+		if (latest && record.createdAt < latest.createdAt) continue;
+		latest = { taskId, createdAt: record.createdAt };
 	}
-	return { status: 'ok', taskId: best?.taskId ?? null };
+	return latest?.taskId ?? null;
 }
 
 /**

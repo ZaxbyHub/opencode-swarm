@@ -27,6 +27,7 @@ import {
 	reviewerScopeCaptureToFingerprint,
 	reviewerScopeFileFingerprintsEqual,
 } from '../hooks/reviewer-scope-file-fingerprint.js';
+import { extractPlanCriticVerdict } from '../plan/critic-approval.js';
 import { isRouteBlockedForSettlement } from '../review/route-invalidation-registry.js';
 import {
 	enforcePersistedReviewRouteReceipt,
@@ -105,6 +106,55 @@ const GATE_EVIDENCE_ROLES = new Set([
 // set above records gate evidence for other gate-bearing background roles.
 
 type StageBStateRole = 'reviewer' | 'test_engineer';
+
+/** Critics whose answer is gate proof only with the verdict APPROVED (#4379). */
+function isVerdictCritic(role: string): boolean {
+	return role === 'critic' || role === 'critic_sounding_board';
+}
+
+/**
+ * #4379: null when the answer is APPROVED, else the refusal. A refusal is
+ * consumed and touches no evidence. A truncated answer keeps only its head, so a
+ * later verdict can be lost: it is refused also when the head says APPROVED, as
+ * the plan-critic approval does. The reason stays below the 240 characters that
+ * the observer shows; {@link criticProofNote} has the explanation.
+ */
+function refuseCriticAnswer(
+	role: string,
+	taskId: string,
+	result: BackgroundDelegationResult,
+): StageBIngestionResult | null {
+	const text = result.text ?? '';
+	const verdict = extractPlanCriticVerdict(text);
+	if (verdict === 'APPROVED' && !result.truncated) return null;
+	const empty = !text.trim();
+	const found = empty
+		? 'empty captured result'
+		: result.truncated
+			? 'the answer was truncated, its verdict is unknown'
+			: verdict
+				? `verdict ${verdict}`
+				: 'no parseable verdict';
+	return {
+		ok: false,
+		consumed: true,
+		...(empty ? { skipped: true, skipKind: 'capture_loss' as const } : {}),
+		reason: `background ${role} answer for task ${taskId} is not proof (${found}). Remedy: a new ${role} run that returns VERDICT: APPROVED`,
+	};
+}
+
+/**
+ * The parent notice of a refused critic answer: why an answer that looks fine is
+ * not proof. Empty for every other role.
+ */
+export function criticProofNote(role: string): string {
+	if (!isVerdictCritic(role)) return '';
+	const why =
+		role === 'critic'
+			? 'A MODE: ANALYZE answer has no such verdict and cannot be the proof.'
+			: 'UNNECESSARY, REPHRASE and RESOLVE are not approvals, also when the [SOUNDING_BOARD] notice shows UNNECESSARY as APPROVED (always-surface policy). For a blocked coder retry, approve_retry_sounding_board can record an APPROVED verdict that you already have.';
+	return `. ${why} The other gate proofs and the task state are unchanged.`;
+}
 
 function structuredStageBVerdict(
 	role: StageBStateRole,
@@ -344,7 +394,7 @@ export interface StageBIngestionResult {
 	 * captured result body was EMPTY (#4193 capture loss — the session's
 	 * verdict never reached the delegation terminal): no transition fired, no
 	 * proof was cleared, and the task remains Stage B eligible for
-	 * re-dispatch (issues #2756 / #4193). */
+	 * re-dispatch (issues #2756 / #4193; an empty critic answer: #4379). */
 	skipped?: boolean;
 	/** Why `skipped` is set, so the observer advisory can name the right
 	 * remedy: `tests_not_run` = the #2756 TESTED SKIPPED verdict (re-dispatch
@@ -1223,6 +1273,14 @@ export async function ingestBackgroundStageBCompletion(args: {
 		const verdict = stageBRole
 			? structuredStageBVerdict(stageBRole, args.result.text ?? '', taskId)
 			: null;
+		if (isVerdictCritic(args.record.normalizedAgent)) {
+			const refusal = refuseCriticAnswer(
+				args.record.normalizedAgent,
+				taskId,
+				args.result,
+			);
+			if (refusal) return refusal;
+		}
 		if (stageBRole && verdict === 'skip') {
 			// TESTED SKIPPED = tests not run (issue #2756): consume the record so
 			// the observer publishes the skip advisory and no retry loop forms,

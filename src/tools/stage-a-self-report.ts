@@ -31,7 +31,11 @@
  * beyond its own bounded I/O — every error path is warn-only.
  */
 
-import { readDelegations } from '../background/pending-delegations';
+import {
+	type BackgroundDelegationRecord,
+	isTerminalDelegationStatus,
+	readDelegations,
+} from '../background/pending-delegations';
 import { scopeSetContainsFile } from '../background/stage-b-gates';
 import { changedFilesSinceSnapshot } from '../background/workspace-snapshot';
 import {
@@ -308,6 +312,27 @@ export async function reportToolSideStageA(
 }
 
 /**
+ * True when `other` may have written to the working tree after `round`, so the
+ * edits cannot be credited to `round`: it was dispatched at the same time or
+ * later, its run is still open, or its run ended later. `updatedAt` cannot decide
+ * this, because a notice lease raises it (#4379). Every role counts:
+ * test_engineer, docs and designer write files too. A missing end time is read
+ * in the direction that refuses the repair.
+ */
+function mayOwnLaterEdits(
+	other: BackgroundDelegationRecord,
+	round: BackgroundDelegationRecord,
+): boolean {
+	if (other.correlationId === round.correlationId) return false;
+	if (other.createdAt >= round.createdAt) return true;
+	if (!other.terminalResult && !isTerminalDelegationStatus(other.status)) {
+		return true;
+	}
+	const otherEnd = other.terminalResult?.recordedAt ?? other.updatedAt;
+	return otherEnd > (round.terminalResult?.recordedAt ?? round.createdAt);
+}
+
+/**
  * Reconcile a mis-settled background coder completion: the last workflow
  * transition is a `background-coder:*` `dispatch_no_mutation` — or, since
  * #4166, the terminal-booking shape `background-coder-terminal:<eventId>`
@@ -357,12 +382,9 @@ async function reconcileMisSettledBackgroundMutation(
 						lastTransitionId.slice('background-coder:'.length),
 				);
 		if (!record?.taskChangeContext) return null;
-		// Only the LATEST dispatch for the task may reconcile: a later
-		// delegation (in flight or completed) owns the working tree now.
-		const laterExists = taskRecords.some(
-			(candidate) => candidate.updatedAt > record.updatedAt,
-		);
-		if (laterExists) return null;
+		if (taskRecords.some((other) => mayOwnLaterEdits(other, record))) {
+			return null;
+		}
 		const observed = changedFilesSinceSnapshot(
 			directory,
 			record.taskChangeContext.baseline,

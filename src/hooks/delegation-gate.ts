@@ -22,6 +22,7 @@ import {
 	buildBackgroundCoderReservationId,
 	findLatestCoderTaskForParentSession,
 	findLatestSettledCoderFilesForTask,
+	latestDispatchedCoderTask,
 	readDelegationsDetailedForDecisions,
 	readDurableIngestionOutcome,
 } from '../background/pending-delegations.js';
@@ -2180,9 +2181,14 @@ export async function forceRecordPlanCriticApproval(
  * without a persisted generation can not be bound and never qualifies), and
  * (b) durably ACCEPTED — `readDurableIngestionOutcome` must be `accepted`
  * (rejected / skipped / stale / legacy-unverifiable never prove a
- * consultation) and, when the terminal text is recorded, its verdict must be
- * APPROVED, mirroring the mechanical path's `extractPlanCriticVerdict`
- * requirement.
+ * consultation) and (c) still has its terminal text with the verdict APPROVED,
+ * mirroring the mechanical path's `extractPlanCriticVerdict` requirement. An
+ * accepted record whose text was compacted away proves nothing (#4379): older
+ * versions stored a REJECTED verdict as accepted.
+ *
+ * Limit: this proof is read only when the epoch has no
+ * `sounding_board_consultation` slot. The retry-threshold refusal writes that
+ * slot itself; with the slot, the manual approval does not come here.
  *
  * Fail-closed by construction: no matching record or an uncertain
  * parent-coder binding yields null and the caller's refusal stands; an
@@ -2223,31 +2229,18 @@ function proveSoundingBoardConsultation(
 		// Only a terminally ACCEPTED ingestion proves the consultation ran end
 		// to end — a pending/error/stale leg proves a dispatch, and a consumed
 		// leg whose outcome was rejected/skipped/stale/legacy proves nothing.
-		// A task-less leg (planTaskId null) carries no task, so an `accepted`
-		// outcome (or a plain `completed` settlement, when ingestion was a
-		// no-op) says nothing about the VERDICT; whichever way it settled, the
-		// recorded terminal text with an APPROVED verdict is mandatory.
+		// A task-less leg (planTaskId null) may also stay `completed`: its
+		// ingestion is a no-op. The outcome alone never shows the VERDICT, so
+		// the recorded terminal text with an APPROVED verdict is mandatory for
+		// every leg (#4379).
 		const taskLess = record.planTaskId == null;
-		const terminalText = record.terminalResult?.result.text;
 		if (record.status === 'consumed') {
 			if (readDurableIngestionOutcome(record).kind !== 'accepted') continue;
-			if (
-				typeof terminalText === 'string'
-					? extractPlanCriticVerdict(terminalText) !== 'APPROVED'
-					: taskLess
-			) {
-				continue;
-			}
-		} else if (record.status === 'completed' && taskLess) {
-			if (
-				typeof terminalText !== 'string' ||
-				extractPlanCriticVerdict(terminalText) !== 'APPROVED'
-			) {
-				continue;
-			}
-		} else {
+		} else if (record.status !== 'completed' || !taskLess) {
 			continue;
 		}
+		const terminalText = record.terminalResult?.result.text;
+		if (extractPlanCriticVerdict(terminalText) !== 'APPROVED') continue;
 		// Retry-epoch binding: a consultation from an earlier epoch can not
 		// satisfy this epoch's requirement.
 		if (
@@ -2259,30 +2252,15 @@ function proveSoundingBoardConsultation(
 		if (record.planTaskId === taskId) {
 			return `direct:${record.subagentSessionId}`;
 		}
-		if (taskLess) {
-			let latestCoder: BackgroundDelegationRecord | null = null;
-			for (const candidate of records) {
-				if (
-					candidate.normalizedAgent !== 'coder' ||
-					candidate.parentSessionId !== record.parentSessionId ||
-					candidate.createdAt > record.createdAt
-				) {
-					continue;
-				}
-				if (!(candidate.evidenceTaskId ?? candidate.planTaskId)) continue;
-				if (
-					latestCoder === null ||
-					candidate.createdAt >= latestCoder.createdAt
-				) {
-					latestCoder = candidate;
-				}
-			}
-			if (
-				latestCoder !== null &&
-				(latestCoder.evidenceTaskId ?? latestCoder.planTaskId) === taskId
-			) {
-				return `parent-coder:${record.subagentSessionId}`;
-			}
+		if (
+			taskLess &&
+			latestDispatchedCoderTask(
+				records,
+				record.parentSessionId,
+				record.createdAt,
+			) === taskId
+		) {
+			return `parent-coder:${record.subagentSessionId}`;
 		}
 	}
 	return null;
