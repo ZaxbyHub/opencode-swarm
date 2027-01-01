@@ -41,6 +41,9 @@ import {
 const MIB = 1024 * 1024;
 const CAPTURE = /^knowledge-receipts-v2-quarantine\.[a-f0-9]{64}\.jsonl$/;
 
+const GATES_OPEN =
+	'Open critical directives of other sessions on or after that line no longer block their phase close';
+
 const captures = (directory: string): string[] =>
 	Object.keys(receiptFiles(directory)).filter((name) => CAPTURE.test(name));
 
@@ -295,6 +298,8 @@ describe('a repair that stops (#4364)', () => {
 
 		expect(text).toContain(`copied to ${captureName(original)} and replaced`);
 		expect(text).toContain('Run the repair again');
+		// The rerun reads a valid journal, so only this text can say it.
+		expect(text).toContain(GATES_OPEN);
 		expect(text).not.toContain('Nothing was changed');
 		const [entry] = indexEntries(directory);
 		const rerun = unwrap(await repair(directory));
@@ -352,6 +357,7 @@ describe('gate rows above a limit after a corrupt journal (#4364)', () => {
 
 		expect(text).toContain(`copied to ${captureName(original)} and replaced`);
 		expect(text).toContain('No receipt was moved');
+		expect(text).toContain(GATES_OPEN);
 		expect(text).not.toContain('Nothing was changed');
 		expect(text).not.toContain('Run the repair again');
 		expect(journalSize(directory)).toBeGreaterThan(2 * MIB);

@@ -3402,6 +3402,8 @@ interface ReceiptRepairOutcome {
 	/** Receipts moved to the archive files by an oversized-journal recovery. */
 	archived_receipts?: number;
 	repair_id?: string;
+	/** Task that the re-evaluation must name: the one of the first repair. */
+	task_id?: string;
 	salvage_through_seq: number;
 	salvage_through_hash: string;
 	/** File that holds the exact bytes of the corrupt journal. */
@@ -3530,6 +3532,24 @@ async function replaceCorruptJournal(
 	}
 	fresh.archives = archives;
 
+	const salvage_note = [
+		corruption_detail,
+		`Records from that line on, including those of other sessions, are only in ${capture.file_name}`,
+		...(salvage_through_seq === 0
+			? ['No record of the journal could be kept']
+			: []),
+		'Open critical directives of other sessions on or after that line no longer block their phase close',
+		...(dropped_scopes.length > 0
+			? [
+					`Later lines hold critical directives of: ${dropped_scopes
+						.map(
+							(scope) =>
+								`session ${JSON.stringify(scope.session_id)}, phase ${JSON.stringify(scope.phase)}`,
+						)
+						.join('; ')}. This list can be incomplete`,
+				]
+			: []),
+	].join('. ');
 	let archivedReceipts = 0;
 	try {
 		await ensureCutoverLocked(paths, fresh, graceDays);
@@ -3542,7 +3562,7 @@ async function replaceCorruptJournal(
 			code as ReceiptStoreErrorCode,
 			`the corrupt receipt journal was copied to ${capture.file_name} and replaced, but the repair did not finish: ${detail}${
 				code === 'receipt_policy_rejected' ? '' : '. Run the repair again'
-			}`,
+			}. ${salvage_note}`,
 		);
 	}
 	await _internals.writeSnapshot(paths, fresh).catch(() => undefined);
@@ -3550,28 +3570,12 @@ async function replaceCorruptJournal(
 		status: 'repaired_authority',
 		pending_re_evaluation: true,
 		repair_id: capture.repair_id,
+		task_id: existing ? existing.task_id : input.task_id,
 		...(archivedReceipts > 0 ? { archived_receipts: archivedReceipts } : {}),
 		salvage_through_seq,
 		salvage_through_hash,
 		capture_file: capture.file_name,
-		salvage_note: [
-			corruption_detail,
-			`Records from that line on, including those of other sessions, are only in ${capture.file_name}`,
-			...(salvage_through_seq === 0
-				? ['No record of the journal could be kept']
-				: []),
-			'Open critical directives of other sessions on or after that line no longer block their phase close',
-			...(dropped_scopes.length > 0
-				? [
-						`Later lines hold critical directives of: ${dropped_scopes
-							.map(
-								(scope) =>
-									`session ${JSON.stringify(scope.session_id)}, phase ${JSON.stringify(scope.phase)}`,
-							)
-							.join('; ')}. This list can be incomplete`,
-					]
-				: []),
-		].join('. '),
+		salvage_note,
 		...(dropped_scopes.length > 0 ? { dropped_scopes } : {}),
 		...nextStepIfFull(fresh, input.session_id),
 	};
@@ -3653,7 +3657,9 @@ export async function repairKnowledgeReceiptLedger(
 							? ('recovered_oversized' as const)
 							: ('validated_projection' as const),
 				pending_re_evaluation: overlaps.length > 0,
-				...(overlaps.length > 0 ? { repair_id: overlaps[0]?.repair_id } : {}),
+				...(overlaps[0]
+					? { repair_id: overlaps[0].repair_id, task_id: overlaps[0].task_id }
+					: {}),
 				...(recovered ? { archived_receipts: archivedReceipts } : {}),
 				salvage_through_seq: state.lastSeq,
 				salvage_through_hash: state.lastHash,

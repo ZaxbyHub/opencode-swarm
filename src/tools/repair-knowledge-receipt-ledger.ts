@@ -80,7 +80,7 @@ export async function executeRepairKnowledgeReceiptLedger(
 		const reEvaluationArgs = JSON.stringify({
 			repair_id: result.repair_id,
 			phase: args.phase,
-			...(args.task_id ? { task_id: args.task_id } : {}),
+			...(result.task_id ? { task_id: result.task_id } : {}),
 			scope_complete: true,
 		});
 		const message =

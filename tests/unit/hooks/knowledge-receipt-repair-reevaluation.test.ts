@@ -79,11 +79,12 @@ const answer = async (
 	expect(result).toMatchObject({ recorded: true });
 };
 
-const runRepair = (directory: string) =>
+const runRepair = (directory: string, task_id?: string) =>
 	executeRepairKnowledgeReceiptLedger(
 		{
 			phase: PHASE,
 			session_id: 'architect',
+			task_id,
 			reason: 'the receipt journal is corrupt',
 		},
 		directory,
@@ -204,6 +205,30 @@ describe('a repaired journal above the new-receipt limit (#4364)', () => {
 			expect(freed).toMatchObject({ success: true });
 			expect(freed).not.toHaveProperty('next_step');
 			unwrap(await next(directory));
+		});
+	}
+
+	for (const again of ['a readable journal', 'a second corrupt line']) {
+		test(`a later repair without the task, on ${again}, still names a recall that works`, async () => {
+			const directory = await corruptAndFull('receipt-4364-task-', '1.1');
+			const first = await runRepair(directory, '1.1');
+			if (again !== 'a readable journal') {
+				fs.appendFileSync(receiptFile(directory, JOURNAL), 'torn');
+			}
+			const later = await runRepair(directory);
+			expect(later).toMatchObject({
+				success: true,
+				repair_id: (first as { repair_id: string }).repair_id,
+			});
+			const [main] = (later.message as string).split('receipt journal is at');
+			const proof = JSON.parse(
+				/repair_re_evaluation (\{.*?\})/.exec(main as string)?.[1] as string,
+			);
+			expect(proof.task_id).toBe('1.1');
+			expect(await recall(directory, proof)).toMatchObject({ total: 0 });
+			expect(await runRepair(directory)).toMatchObject({
+				pending_re_evaluation: false,
+			});
 		});
 	}
 
