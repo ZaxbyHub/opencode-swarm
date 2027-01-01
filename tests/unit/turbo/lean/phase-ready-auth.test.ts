@@ -19,7 +19,6 @@
  */
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import {
 	evidenceRecordBinding,
@@ -34,6 +33,8 @@ import type {
 	LeanTurboPersistedState,
 } from '../../../../src/turbo/lean/state';
 import { writeLeanDiffEvidence } from '../../../helpers/lean-phase-evidence';
+import { freezeClock, type Restore } from '../../../helpers/test-clock.js';
+import { canonicalMkdtemp } from '../../../helpers/tmpdir.js';
 
 const _originalListActiveLocks = _internals.listActiveLocks;
 const _originalReadPersisted = _internals.readPersisted;
@@ -43,7 +44,7 @@ const _originalReadReviewerEvidence = _internals.readReviewerEvidence;
 const _originalReadCriticEvidence = _internals.readCriticEvidence;
 
 function mkdtemp(): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lean-phase-auth-test-'));
+	const dir = canonicalMkdtemp('lean-phase-auth-test-');
 	fs.mkdirSync(path.join(dir, '.swarm'), { recursive: true });
 	// Sealed integrated-diff phase evidence (integrated_diff_required defaults
 	// true, #2954) so step 7 passes and the lane/verdict gates are what we test.
@@ -160,8 +161,10 @@ const NO_VERDICT_GATES = { phase_reviewer: false, phase_critic: false };
 
 describe('verifyLeanTurboPhaseReady — #4240 authenticated evidence', () => {
 	let dir: string;
+	let restoreClock: Restore;
 
 	beforeEach(() => {
+		restoreClock = freezeClock({ fixedNow: Date.now() });
 		dir = mkdtemp();
 		// readPersisted / locks / plan are NOT the trust boundary; mock them.
 		_internals.readPersisted = mock((d: string) => {
@@ -190,6 +193,7 @@ describe('verifyLeanTurboPhaseReady — #4240 authenticated evidence', () => {
 	});
 
 	afterEach(() => {
+		restoreClock();
 		_internals.listActiveLocks = _originalListActiveLocks;
 		_internals.readPersisted = _originalReadPersisted;
 		_internals.readPlanJson = _originalReadPlanJson;

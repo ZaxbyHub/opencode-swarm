@@ -13,9 +13,11 @@ import {
 import { executePhaseComplete } from '../../../src/tools/phase-complete';
 import { createIsolatedTestEnv } from '../../helpers/isolated-test-env';
 import { writePhaseCouncilRecord } from '../../helpers/stage-b-auth-evidence';
+import { freezeClock, type Restore } from '../../helpers/test-clock.js';
 
 let tempDir: string;
 let cleanupEnv: () => void;
+let restoreClock: Restore;
 
 const PLAN_SWARM = 'test-swarm';
 const PLAN_TITLE = 'test-plan';
@@ -175,6 +177,10 @@ async function phaseComplete() {
 }
 
 beforeEach(() => {
+	restoreClock = freezeClock({
+		fixedNow: 1_700_000_000_000,
+		isoNow: '2023-11-14T22:13:20.000Z',
+	});
 	resetSwarmState();
 	// Isolated env keeps config/hive out of the real home; #4240: the project
 	// root is a SUBDIR of the config dir so the auth key lives outside it.
@@ -185,6 +191,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	restoreClock();
 	resetSwarmState();
 	cleanupEnv();
 });

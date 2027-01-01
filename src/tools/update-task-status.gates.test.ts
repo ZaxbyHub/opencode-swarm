@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { freezeClock, type Restore } from '../../tests/helpers/test-clock.js';
 import { seedAuthoritativeTaskWorkflow } from '../../tests/unit/hooks/_delegation-gate-helpers';
 import { writeTaskEvidencePairSync } from '../evidence/authenticated-file';
 import { recordGateEvidence } from '../gate-evidence';
@@ -31,13 +32,16 @@ import {
 } from './update-task-status';
 
 let tmpDir: string;
+let restoreClock: Restore;
 
 beforeEach(() => {
+	restoreClock = freezeClock({ fixedNow: Date.now() });
 	tmpDir = mkdtempSync(path.join(os.tmpdir(), 'gate-check-test-'));
 	mkdirSync(path.join(tmpDir, '.swarm'), { recursive: true });
 });
 
 afterEach(() => {
+	restoreClock();
 	resetSwarmState();
 	try {
 		rmSync(tmpDir, { recursive: true, force: true });
@@ -45,7 +49,6 @@ afterEach(() => {
 		/* best effort */
 	}
 });
-
 async function seedCodeTaskAtStageA(taskId: string): Promise<number> {
 	return seedAuthoritativeTaskWorkflow(tmpDir, taskId, 'pre_check_passed');
 }
@@ -66,7 +69,6 @@ describe('checkReviewerGate', () => {
 		const session = swarmState.agentSessions.get('session-1');
 		expect(session).toBeDefined();
 		if (!session) return;
-
 		advanceTaskState(session, '2.1', 'coder_delegated');
 		advanceTaskState(session, '2.1', 'pre_check_passed');
 		advanceTaskState(session, '2.1', 'reviewer_run');
@@ -100,7 +102,6 @@ describe('checkReviewerGate', () => {
 		expect(result.reason).toContain('session-1: coder_delegated');
 		expect(result.reason).toContain('Missing required state');
 	});
-
 	// ── evidence-first checks ──────────────────────────────────────────────
 
 	it('passes when evidence file has all required gates (code task)', async () => {
@@ -151,7 +152,6 @@ describe('checkReviewerGate', () => {
 		const result = checkReviewerGate('3.4', tmpDir);
 		expect(result.blocked).toBe(false);
 	});
-
 	it('executeUpdateTaskStatus completes when evidence exists (no session state needed)', async () => {
 		// Create plan.json
 		const planJson = JSON.stringify({

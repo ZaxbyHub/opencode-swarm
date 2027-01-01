@@ -41,6 +41,7 @@ import {
 	verifyLeanTurboPhaseReady,
 } from '../../../src/turbo/lean/phase-ready';
 import { writeLeanDiffEvidence } from '../../helpers/lean-phase-evidence';
+import { freezeClock, type Restore } from '../../helpers/test-clock.js';
 
 // ---------------------------------------------------------------------------
 // Shared setup helpers
@@ -240,8 +241,10 @@ function setupLeanTurboSession(
 describe('verifyLeanTurboPhaseReady — critic evidence integration', () => {
 	let tempDir: string;
 	let originalCwd: string;
+	let restoreClock: Restore;
 
 	beforeEach(() => {
+		restoreClock = freezeClock({ fixedNow: Date.now() });
 		resetSwarmState();
 		tempDir = fs.realpathSync(
 			fs.mkdtempSync(path.join(os.tmpdir(), 'lean-turbo-critic-test-')),
@@ -258,6 +261,7 @@ describe('verifyLeanTurboPhaseReady — critic evidence integration', () => {
 	});
 
 	afterEach(() => {
+		restoreClock();
 		process.chdir(originalCwd);
 		try {
 			fs.rmSync(tempDir, { recursive: true, force: true });

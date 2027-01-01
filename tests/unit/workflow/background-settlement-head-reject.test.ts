@@ -28,7 +28,7 @@ beforeEach(() => {
 		'bg-settlement-head-',
 	));
 	// Make the fixture an explicit project root so the runtime-state containment
-	// guard (assertProjectRoot) accepts writes even when an ancestor of os.tmpdir()
+	// guard (assertProjectRoot) accepts writes even when an ancestor of the system
 	// carries a .swarm/ folder (e.g. a developer home). See isolated-test-env docs.
 	fs.mkdirSync(path.join(directory, '.git'));
 });
