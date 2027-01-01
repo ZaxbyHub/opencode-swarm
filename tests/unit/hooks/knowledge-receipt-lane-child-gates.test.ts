@@ -245,6 +245,55 @@ describe('the advice for a journal that child rows fill (#4364)', () => {
 		}
 	});
 
+	test('a repair that waits for its recall needs the recall first, and space for it', () => {
+		const row = (phase: number, trace: number) => ({
+			trace_id: `trace-${phase}-${trace}`,
+			entry_id: 'entry',
+			session_id: PARENT,
+			phase: `Phase ${phase}: Work`,
+			critical: true,
+		});
+		const waiting = (phase: string, session_id = PARENT) =>
+			({
+				phase,
+				session_id,
+				task_id: '2.1',
+				repair_id: `repair of ${phase}`,
+			}) as never;
+		const advice = (repairs: never[], hardLimit: number, needed = 1) =>
+			describeFullJournal({
+				staying: [row(1, 1), row(1, 2), row(2, 1)] as never[],
+				journalBytes: 100_000,
+				repairedBytes: 100_000,
+				neededBytes: needed,
+				limit: 100_000,
+				newReceiptLimit: 100_000,
+				hardLimit,
+				closingSession: () => PARENT,
+				repairs,
+				repairKnowsMore: false,
+			});
+		// Ten KiB for the recall, one for the answer and one for the close.
+		const first = [waiting('Phase 1: Work')];
+		expect(advice(first, 100_000 + 12 * 1024)).toContain(
+			'phase 1 (2 receipts, 218 bytes): in that session run knowledge_recall with a comprehensive query and repair_re_evaluation {"repair_id":"repair of Phase 1: Work","phase":"Phase 1: Work","task_id":"2.1","scope_complete":true}, answer',
+		);
+		expect(advice(first, 100_000 + 12 * 1024 - 1)).toContain(
+			'Next step for session "architect", phase 2',
+		);
+		const both = advice([waiting('Phase 2: Work')], 200_000, 300);
+		expect(both).toContain('218 bytes): in that session answer');
+		expect(both).toContain(
+			'phase 2 (1 receipts, 109 bytes), for which you first run knowledge_recall',
+		);
+		for (const other of [
+			waiting('Phase 3: Work'),
+			waiting('Phase 1: Work', 'other'),
+		]) {
+			expect(advice([other], 200_000, 300)).not.toContain('knowledge_recall');
+		}
+	});
+
 	test('names the parent session, and that step frees the journal', async () => {
 		const directory = phaseProject('receipt-4364-child-advice-');
 		await show(directory, {

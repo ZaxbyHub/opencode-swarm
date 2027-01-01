@@ -159,6 +159,22 @@ describe('critical receipts in the dropped lines (#4364)', () => {
 		unwrap(await queryLiveMemberships(directory, { session_id: 'other-1' }));
 	});
 
+	test('a bad line with a valid hash of its own is not listed either', async () => {
+		const directory = receiptProject('receipt-4364-scopes-chain-');
+		for (const session of ['kept', 'lost', 'after-gap', 'later']) {
+			await critical(directory, session, 'Phase 1');
+		}
+		// Without the line of `lost` the chain breaks at `after-gap`.
+		const lines = readJournal(directory).toString('utf8').split('\n');
+		fs.writeFileSync(
+			receiptFile(directory, JOURNAL),
+			lines.filter((line) => !line.includes('"lost"')).join('\n'),
+		);
+		expect(unwrap(await repair(directory)).dropped_scopes).toEqual([
+			{ session_id: 'later', phase: 'Phase 1' },
+		]);
+	});
+
 	test('the list is short, and absent when nothing was found', async () => {
 		const many = receiptProject('receipt-4364-scopes-many-');
 		for (let index = 0; index < 25; index++) {
