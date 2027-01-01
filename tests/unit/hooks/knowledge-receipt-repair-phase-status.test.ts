@@ -29,6 +29,7 @@ import {
 	PHASE,
 	phaseProject,
 	readJournal,
+	receiptFiles,
 	refusal,
 	repair,
 	startPlan,
@@ -92,7 +93,7 @@ interface Flow {
 	before?: string;
 	/** Label of a repair after that, new or repeated. */
 	after?: string;
-	/** Label that the text of the repair must name. */
+	/** Label that the block has. */
 	stored: string;
 	/** Label of the recall, when it is not the one from the text. */
 	recallAs?: string;
@@ -150,7 +151,7 @@ describe('a repair block and the status of the phase (#4364)', () => {
 				}
 				expect(repaired).toMatchObject({ success: true, phase: flow.stored });
 				const proof = proofOf(repaired as { message: string });
-				expect(proof.phase).toBe(flow.stored);
+				expect(proof.phase).toBe(flow.stored === '1' ? '1' : 'Phase 1');
 
 				expect(await completePhase(directory, 'architect')).toMatchObject({
 					success: false,
@@ -323,15 +324,62 @@ describe('what a repair block matches (#4364)', () => {
 		const [directory, first] = await blocked(PHASE);
 		await endBlock(directory, first, PHASE);
 		const repair_id = addOldBlock(directory, 'Bootstrap');
-		expect(refusal(await repair(directory, { phase: 'Bootstrap' }))).toContain(
-			'the phase number',
-		);
+		const files = receiptFiles(directory);
+		for (const wrong of [
+			{ phase: 'Bootstrap [COMPLETE]' },
+			{ phase: ' Bootstrap' },
+			{ phase: 'Bootstrap', session_id: 'other' },
+		]) {
+			expect(refusal(await repair(directory, wrong))).toContain(
+				'the phase number',
+			);
+		}
+		expect(receiptFiles(directory)).toEqual(files);
+		expect(
+			unwrap(await repair(directory, { phase: 'Bootstrap' })),
+		).toMatchObject({
+			status: 'pending_re_evaluation',
+			repair_id,
+			phase: 'Bootstrap',
+		});
 		expect(refusal(await query(directory, 'Bootstrap', 1))).toContain(PENDING);
 		unwrap(await query(directory, 'Bootstrap [COMPLETE]'));
 		await endBlock(directory, repair_id, 'Bootstrap [COMPLETE]');
 		expect(refusal(await query(directory, 'Bootstrap'))).toContain(PENDING);
 		await endBlock(directory, repair_id, 'Bootstrap');
 		unwrap(await query(directory, 'Bootstrap'));
+	});
+
+	test('the repair gives the recall that ends an old block, with its exact label', async () => {
+		const [directory] = await blocked('Phase 2');
+		const repair_id = addOldBlock(directory, ' Bootstrap ');
+		const named = await runRepair(directory, undefined, ' Bootstrap ');
+		const proof = proofOf(named as { message: string });
+		expect(proof).toMatchObject({ repair_id, phase: ' Bootstrap ' });
+		expect((await recall(directory, proof)).error).toBeUndefined();
+		unwrap(await query(directory, ' Bootstrap '));
+		expect(
+			refusal(await repair(directory, { phase: ' Bootstrap ' })),
+		).toContain('the phase number');
+	});
+
+	test('an old block without a number cannot stand in for a new repair', async () => {
+		const [directory, first] = await blocked(PHASE);
+		await endBlock(directory, first, PHASE);
+		const repair_id = addOldBlock(directory, 'Bootstrap');
+		fs.appendFileSync(receiptFile(directory, JOURNAL), 'torn');
+		const files = receiptFiles(directory);
+		// phase_complete asks with a number, so that block stops no phase.
+		expect(refusal(await repair(directory, { phase: 'Bootstrap' }))).toContain(
+			'the phase number',
+		);
+		expect(receiptFiles(directory)).toEqual(files);
+
+		expect(unwrap(await repair(directory)).status).toBe('repaired_authority');
+		expect(refusal(await query(directory, DONE, 1))).toContain(PENDING);
+		expect(
+			unwrap(await repair(directory, { phase: 'Bootstrap' })).repair_id,
+		).toBe(repair_id);
 	});
 
 	test('a second repair of the phase continues the block under its first label', async () => {

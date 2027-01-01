@@ -220,13 +220,21 @@ describe('phase_complete aggregate observational preflight', () => {
 			'receipt_policy_rejected',
 			'store_unavailable',
 			'lock_timeout',
+			'journal_full',
 		] as const) {
 			const stage = intent ? 'intent' : 'closed';
 			test(`receipt recovery: ${stage} ${code}`, async () => {
 				enableReceiptClosure();
 				const detail = `ledger ${stage} detail`;
+				const full = code === 'journal_full';
 				const failure = async () =>
-					({ ok: false, code, detail, uncertainty: detail }) as const;
+					({
+						ok: false,
+						code: full ? 'receipt_policy_rejected' : code,
+						detail,
+						uncertainty: detail,
+						...(full ? { journal_full: true } : {}),
+					}) as const;
 				phaseCompleteReceiptInternals.recordPhaseCloseIntent = intent
 					? failure
 					: async () => ({ ok: true, event_id: 'intent' });
@@ -243,7 +251,16 @@ describe('phase_complete aggregate observational preflight', () => {
 				expect((intent ? output.warnings : output.errors) ?? []).not.toContain(
 					detail,
 				);
-				if (code === 'receipt_policy_rejected') {
+				if (full) {
+					expect(output.message).toBe(
+						intent
+							? 'Phase completion blocked: the receipt journal is full and cannot record the close intent.'
+							: 'Plan phase closed, but the receipt journal is full and cannot record the receipt closure.',
+					);
+					expect(output.recovery.action).toBe(
+						`The phase label is correct. Follow the step in ${intent ? 'errors' : 'warnings'}, then run phase_complete again.`,
+					);
+				} else if (code === 'receipt_policy_rejected') {
 					expect(output.reason).toBe(
 						intent
 							? 'PHASE_CLOSE_INTENT_POLICY_REJECTED'

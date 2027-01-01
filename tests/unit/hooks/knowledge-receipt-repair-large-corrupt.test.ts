@@ -363,6 +363,20 @@ describe('gate rows above a limit after a corrupt journal (#4364)', () => {
 		expect(journalSize(directory)).toBeGreaterThan(2 * MIB);
 	});
 
+	test('a journal above the repair limit must come from a backup', async () => {
+		const { directory } = await largeCorrupt('receipt-4364-above-');
+		_internals.maxRecoveryJournalBytes = 4 * MIB;
+		const before = receiptFiles(directory);
+		const refused = refusal(await repair(directory));
+		expect(refused).toContain(
+			`receipt journal exceeds ${4 * MIB} bytes, the most that a repair can read. Repair changed no receipt file, and repeating it does not help`,
+		);
+		expect(refused).toContain(
+			`restores ${JOURNAL} and all archive files together from one backup`,
+		);
+		expect(receiptFiles(directory)).toEqual(before);
+	});
+
 	test('a repaired journal that no repair could read again is refused', async () => {
 		const directory = receiptProject('receipt-4364-recovery-limit-');
 		await show(directory, { trace_id: 'one', phase: PHASE });

@@ -23,12 +23,17 @@ import {
 	readArchivedTraces,
 	readArchiveRows,
 	removeIdentity,
+	restoreAllStep,
 	stableReceiptJson,
 	startCanonicalDigest,
 	warmArchiveViews,
 	writeArchivePlan,
 } from './knowledge-receipt-archive.js';
-import { describeFullJournal } from './knowledge-receipt-capacity.js';
+import {
+	describeFullJournal,
+	scopeText,
+	truncateCodePoints,
+} from './knowledge-receipt-capacity.js';
 import {
 	appendFsynced,
 	atomicWriteFsynced,
@@ -437,7 +442,6 @@ const MAX_LEGACY_BYTES = 32 * 1024 * 1024;
 const DEFAULT_RECEIPT_GRACE_DAYS = 7;
 /** Longest list of dropped scopes that a repair reports. */
 const MAX_DROPPED_SCOPES = 20;
-const MAX_SCOPE_FIELD_CHARS = 128;
 /** Children beyond this get no parent, so their critical rows stay live. */
 const MAX_SESSION_PARENTS = 1_000;
 /** Event id prefix of a phase close that a parent session made for a child. */
@@ -456,12 +460,6 @@ const emptyKeyOf = (traceId: string, sessionId: string): string =>
 // emitted in full (no tail slice exists to elide it).
 const MAX_CONFLICT_ID_CHARS = 40;
 const MAX_CONFLICT_FIELD_CHARS = 64;
-const truncateCodePoints = (value: string, max: number): string => {
-	const codePoints = Array.from(value);
-	return codePoints.length > max
-		? `${codePoints.slice(0, max).join('')}…`
-		: value;
-};
 // Quote doubling via split/join — never a quote-bearing regex literal, which
 // desyncs the naive string/comment lexers used by the repo's source scanners.
 const doubleSingleQuotes = (value: string): string =>
@@ -3337,17 +3335,17 @@ interface SalvagedReceiptJournal {
 	salvage_through_hash: string;
 }
 
-const scopeText = (value: string): string =>
-	sanitizeDiagnosticText(truncateCodePoints(value, MAX_SCOPE_FIELD_CHARS));
-
 /**
- * Sessions and phases with critical receipts in dropped lines. The chain is
- * broken there, so only lines with a valid hash and payload of their own count,
- * and nothing but the report of a repair may use the result.
+ * Sessions and phases with critical receipts in dropped lines, also in the first
+ * one when only its place in the chain is wrong. The chain is broken there, so
+ * only lines with a valid hash and payload of their own count, and nothing but
+ * the report of a repair may use the result. A repeated line can hold receipts
+ * that the repair kept; those are not dropped.
  */
 function findDroppedScopes(
 	lines: readonly Buffer[],
 	decoder: TextDecoder,
+	kept: ReadonlyMap<string, ReceiptMembership>,
 ): DroppedScope[] {
 	const scopes = new Map<string, DroppedScope>();
 	for (const line of lines) {
@@ -3364,7 +3362,12 @@ function findDroppedScopes(
 		const { memberships } = record.payload;
 		for (const value of Array.isArray(memberships) ? memberships : []) {
 			const row = parseMembership(value);
-			if (!row || !isGateRow(row)) continue;
+			if (
+				!row ||
+				!isGateRow(row) ||
+				kept.has(keyOf(row.trace_id, row.entry_id))
+			)
+				continue;
 			const scope = {
 				session_id: scopeText(row.session_id),
 				phase: scopeText(
@@ -3415,7 +3418,11 @@ function salvageReceiptJournal(
 				}`,
 				salvage_through_seq: state.lastSeq,
 				salvage_through_hash: state.lastHash,
-				dropped_scopes: findDroppedScopes(lines.slice(i + 1), decoder),
+				dropped_scopes: findDroppedScopes(
+					lines.slice(i),
+					decoder,
+					state.memberships,
+				),
 			};
 		}
 	}
@@ -3518,7 +3525,19 @@ async function replaceCorruptJournal(
 		(await readBytesIfPresent(
 			paths.journal,
 			_internals.maxRecoveryJournalBytes,
-		)) ?? Buffer.alloc(0);
+		).catch((error: unknown) => {
+			// The size limit is the only reason a read reports corruption.
+			if (
+				!(error instanceof ReceiptStoreError) ||
+				error.code !== 'store_corrupt'
+			) {
+				throw error;
+			}
+			throw new ReceiptStoreError(
+				'store_corrupt',
+				`receipt journal exceeds ${_internals.maxRecoveryJournalBytes} bytes, the most that a repair can read. Repair changed no receipt file, and repeating it does not help. ${restoreAllStep(paths)}`,
+			);
+		})) ?? Buffer.alloc(0);
 	const salvaged = salvageReceiptJournal(raw, observations);
 	const {
 		corruption_detail,
@@ -3616,7 +3635,7 @@ async function replaceCorruptJournal(
 		'Open critical directives of other sessions on or after that line no longer block their phase close',
 		...(dropped_scopes.length > 0
 			? [
-					`Later lines hold critical directives of: ${dropped_scopes
+					`Dropped lines hold critical directives of: ${dropped_scopes
 						.map(
 							(scope) =>
 								`session ${JSON.stringify(scope.session_id)}, phase ${JSON.stringify(scope.phase)}`,
@@ -3646,7 +3665,8 @@ async function replaceCorruptJournal(
 	return {
 		status: 'repaired_authority',
 		pending_re_evaluation: true,
-		repair_id: capture.repair_id,
+		// Only the id of the block in the journal can end it.
+		repair_id: existing?.repair_id ?? capture.repair_id,
 		phase: existing ? existing.phase : input.phase,
 		task_id: existing ? existing.task_id : input.task_id,
 		...(archivedReceipts > 0 ? { archived_receipts: archivedReceipts } : {}),
@@ -3659,18 +3679,31 @@ async function replaceCorruptJournal(
 	};
 }
 
+/**
+ * phase_complete asks with a number, so a block with another label stops no
+ * phase, and a repair never sets one.
+ */
+const phaseNumberMissing = (): ReceiptStoreError =>
+	new ReceiptStoreError(
+		'receipt_policy_rejected',
+		'receipt repair requires the phase number (1 or higher), for example "Phase 2" or "2". Repair changed no receipt file',
+	);
+
 export async function repairKnowledgeReceiptLedger(
 	directory: string,
 	request: RepairKnowledgeReceiptLedgerInput,
 ): Promise<ReceiptLedgerResult<ReceiptRepairOutcome>> {
-	const input = { ...request, phase: request.phase.trim() };
+	const label = request.phase.trim();
+	const numbered = receiptFilingPhaseId(label) !== undefined;
+	// An older block without a number matches only its exact label.
+	const input = { ...request, phase: numbered ? label : request.phase };
 	const observations: KnowledgeReceiptTransitionObservation[] = [];
 	await warmArchives(directory);
 	try {
 		const result = await withReceiptLedgerLock(directory, async (paths) => {
 			const repairReason = input.reason.trim();
 			if (
-				!input.phase ||
+				!label ||
 				!input.session_id.trim() ||
 				repairReason.length < 12 ||
 				/^(fix|repair|test|debug|unknown|n\/?a|none)$/i.test(repairReason)
@@ -3678,13 +3711,6 @@ export async function repairKnowledgeReceiptLedger(
 				throw new ReceiptStoreError(
 					'receipt_policy_rejected',
 					'receipt repair requires a phase, the exact session and a substantive reason',
-				);
-			}
-			// phase_complete asks with a number, so it never meets another label.
-			if (receiptFilingPhaseId(input.phase) === undefined) {
-				throw new ReceiptStoreError(
-					'receipt_policy_rejected',
-					'receipt repair requires the phase number (1 or higher), for example "Phase 2" or "2". Repair changed no receipt file',
 				);
 			}
 			let state: LedgerState;
@@ -3702,6 +3728,9 @@ export async function repairKnowledgeReceiptLedger(
 				) {
 					throw error;
 				}
+				// This repair drops receipts, so the phase needs a block that
+				// phase_complete meets. An older block without a number is none.
+				if (!numbered) throw phaseNumberMissing();
 				return {
 					ok: true as const,
 					...(await replaceCorruptJournal(
@@ -3712,6 +3741,15 @@ export async function repairKnowledgeReceiptLedger(
 						observations,
 					)),
 				};
+			}
+			if (
+				!numbered &&
+				overlappingRepairUncertainties(state, {
+					phase: input.phase,
+					session_id: input.session_id,
+				}).length === 0
+			) {
+				throw phaseNumberMissing();
 			}
 			const oversized = state.journalBytes > state.journalLimit;
 			if (oversized) state.journalLimit = _internals.maxRecoveryJournalBytes;
@@ -3870,6 +3908,11 @@ export interface CommitDisplayedMembershipInput {
 	 * sources disagree: the session then never counts as a lane child.
 	 */
 	parent_session_id?: string | null;
+	/**
+	 * The session itself started the delegate, as an architect. It can have a gate
+	 * of its own then, so a parent that is known by now counts as contradictory.
+	 */
+	architect_dispatch?: boolean;
 }
 
 export async function commitDisplayedMembership(
@@ -3984,19 +4027,25 @@ export async function commitDisplayedMembership(
 				newMemberships.push(membership);
 			}
 			if (newMemberships.length) {
-				const parent = input.parent_session_id;
+				const contradicts =
+					input.architect_dispatch === true &&
+					Boolean(state.sessionParents.get(input.session_id));
+				const parent = contradicts ? null : input.parent_session_id;
 				const recordsParent =
-					parent !== undefined &&
-					parent !== '' &&
-					parent !== input.session_id &&
-					newMemberships.some((row) => row.critical);
+					contradicts ||
+					(parent !== undefined &&
+						parent !== '' &&
+						parent !== input.session_id &&
+						newMemberships.some((row) => row.critical));
 				await commitExposure(paths, state, input, [
 					makeRecord(
 						state,
 						'membership_committed',
 						{ memberships: newMemberships },
 						eventId,
-						recordsParent ? new Map([[input.session_id, parent]]) : undefined,
+						recordsParent
+							? new Map([[input.session_id, parent ?? null]])
+							: undefined,
 					),
 				]);
 			}
@@ -5150,6 +5199,10 @@ export async function compactKnowledgeReceiptLedger(
  * A child never closes a phase, so its rows would stay live for ever. This runs
  * on every close, also when the parent's own scope was closed before: a new plan
  * can use the same phase id again.
+ *
+ * phase_complete(N) often uses the label of the next phase, because the plan went
+ * on. A close also matches by label, so it gets one that no open row of another
+ * phase has, first of all the label of a row that it closes.
  */
 function laneChildCloses(
 	state: LedgerState,
@@ -5165,39 +5218,51 @@ function laneChildCloses(
 	const architects = architectSessions(state);
 	const scopes = new Map<
 		string,
-		{ session_id: string; task_id?: string; samePhase: boolean }
+		{
+			session_id: string;
+			task_id?: string;
+			/** Labels of the rows to close. */
+			labels: Set<string>;
+			/** Labels of open rows of other phases. */
+			others: Set<string>;
+		}
 	>();
 	for (const row of state.memberships.values()) {
 		if (
 			!isGateRow(row) ||
 			(close.task_id !== undefined && row.task_id !== close.task_id) ||
-			!membershipMatchesPhaseIdentity(row, phase, phaseId) ||
 			provenParent(state, architects, row.session_id) !== close.session_id
 		)
 			continue;
 		const key = phaseLifecycleKey(phase, row.session_id, row.task_id);
-		// The close record also matches by label. When a row has this label but
-		// another phase id, no row of the scope is closed.
-		const samePhase =
-			(row.phase_id ?? extractPhaseIdFromLabel(row.phase)) === phaseId &&
-			scopes.get(key)?.samePhase !== false;
-		scopes.set(key, {
+		const scope = scopes.get(key) ?? {
 			session_id: row.session_id,
 			task_id: row.task_id,
-			samePhase,
-		});
+			labels: new Set(),
+			others: new Set(),
+		};
+		scopes.set(key, scope);
+		if ((row.phase_id ?? extractPhaseIdFromLabel(row.phase)) !== phaseId) {
+			if (row.phase !== undefined) scope.others.add(row.phase);
+		} else if (membershipMatchesPhaseIdentity(row, phase, phaseId)) {
+			scope.labels.add(row.phase ?? phase);
+		}
 	}
-	return [...scopes.values()].flatMap(({ samePhase, ...scope }) =>
-		samePhase
-			? [
+	return [...scopes.values()].flatMap(({ labels, others, ...scope }) => {
+		const label =
+			labels.size > 0
+				? [...labels, phase].find((name) => !others.has(name))
+				: undefined;
+		return label === undefined
+			? []
+			: [
 					{
-						phase,
+						phase: label,
 						...(phaseId !== undefined ? { phase_id: phaseId } : {}),
 						...scope,
 					},
-				]
-			: [],
-	);
+				];
+	});
 }
 
 export interface PhaseTransitionResult {

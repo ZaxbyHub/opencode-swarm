@@ -4,6 +4,7 @@
  * The refusal of a record and the result of a repair use this one classifier,
  * so neither can advise a step that moves nothing. Pure: it reads no file.
  */
+import { sanitizeDiagnosticText } from '../scope/path-identity.js';
 import { directiveResolution } from './directive-resolution.js';
 import { extractPhaseIdFromLabel } from './extractors.js';
 import type {
@@ -22,8 +23,44 @@ const CLOSE_BYTES = 1024;
 const RECALL_BYTES = 10 * 1024;
 /** Longest list of further phases in one message. */
 const MAX_LISTED_GROUPS = 5;
+/** Longest list of recalls for one session in one message. */
+const MAX_LISTED_RECALLS = 5;
+const MAX_SCOPE_FIELD_CHARS = 128;
 
 const REPAIR = 'repair_knowledge_receipt_ledger';
+
+export const truncateCodePoints = (value: string, max: number): string => {
+	const codePoints = Array.from(value);
+	return codePoints.length > max
+		? `${codePoints.slice(0, max).join('')}…`
+		: value;
+};
+
+/** A session or phase name as a message shows it: short and without controls. */
+export const scopeText = (value: string): string =>
+	sanitizeDiagnosticText(truncateCodePoints(value, MAX_SCOPE_FIELD_CHARS));
+
+/**
+ * The arguments of the recall that ends a repair, never cut: they must match.
+ * `Phase N` stands for each label with that number and always fits the recall.
+ * An old label without a number matches only itself.
+ */
+export const recallProof = ({
+	repair_id,
+	phase,
+	task_id,
+}: Pick<
+	ReceiptRepairUncertainty,
+	'repair_id' | 'phase' | 'task_id'
+>): string => {
+	const phaseId = extractPhaseIdFromLabel(phase);
+	return JSON.stringify({
+		repair_id,
+		phase: phaseId === undefined ? phase : `Phase ${phaseId}`,
+		task_id,
+		scope_complete: true,
+	});
+};
 
 export interface JournalCapacity {
 	/** Rows that a repair cannot move, because a gate can still read them. */
@@ -118,14 +155,27 @@ function closingBytes(group: PhaseGroup): number {
 	);
 }
 
-const recallsOf = (group: PhaseGroup): string[] =>
-	group.repairs.map(
-		({ repair_id, phase, task_id }) =>
-			`run knowledge_recall with a comprehensive query and repair_re_evaluation ${JSON.stringify({ repair_id, phase, task_id, scope_complete: true })}`,
-	);
+function recallsOf({ repairs }: PhaseGroup): string[] {
+	const recalls = repairs
+		.slice(0, MAX_LISTED_RECALLS)
+		.map(
+			(repair) =>
+				`run knowledge_recall with a comprehensive query and repair_re_evaluation ${recallProof(repair)}`,
+		);
+	const others = repairs.length - recalls.length;
+	if (others > 0) {
+		recalls.push(
+			`run ${REPAIR} again for the ${others} recalls that this text does not list`,
+		);
+	}
+	return recalls;
+}
+
+const sessionOf = (group: PhaseGroup): string =>
+	`session ${JSON.stringify(scopeText(group.session))}`;
 
 const nameOf = (group: PhaseGroup): string =>
-	`session ${JSON.stringify(group.session)}, phase ${group.phaseId} (${group.rows} receipts, ${group.bytes} bytes)`;
+	`${sessionOf(group)}, phase ${group.phaseId} (${group.rows} receipts, ${group.bytes} bytes)`;
 
 /** The next step for a journal that is at a size limit. */
 export function describeFullJournal(capacity: JournalCapacity): string {
@@ -162,7 +212,7 @@ export function describeFullJournal(capacity: JournalCapacity): string {
 		) {
 			return `${stayText}. This call cannot tell which session closes the phase of these receipts. The architect must run ${REPAIR} once: it names the next step, or it says that no supported step exists.`;
 		}
-		return `${stayText}. No supported step can free enough space, and repeating ${REPAIR} does not help.${groups[0] ? ` The largest group belongs to session ${JSON.stringify(groups[0].session)}.` : ''}`;
+		return `${stayText}. No supported step can free enough space, and repeating ${REPAIR} does not help.${groups[0] ? ` The largest group belongs to ${sessionOf(groups[0])}.` : ''}`;
 	}
 
 	const [first, ...others] = steps as [PhaseGroup, ...PhaseGroup[]];
@@ -185,5 +235,5 @@ export function describeFullJournal(capacity: JournalCapacity): string {
 		listed.length === 0
 			? ''
 			: ` That phase alone is not enough. Do the same for: ${listed.join('; ')}.`;
-	return `${stayText}. Next step for ${nameOf(first)}: ${makeRoom}in that session ${[...recallsOf(first), 'answer its open critical directives'].join(', ')}, run phase_complete for the phase, then run ${REPAIR}. An answer alone frees no space. phase_complete succeeds only in that session, for a phase of the current plan that has no unfinished tasks. If the phase is not in the current plan, no supported step exists until a plan has this phase again, and repeating the repair does not help.${more}`;
+	return `${stayText}. Next step for ${nameOf(first)}: ${makeRoom}in that session ${[...recallsOf(first), 'answer its open critical directives and those of the current plan phase'].join(', ')}, run phase_complete for the phase, then run ${REPAIR}. An answer alone frees no space. phase_complete succeeds only in that session, for a phase of the current plan that has no unfinished tasks. If the phase is not in the current plan, no supported step exists until a plan has this phase again, and repeating the repair does not help.${more}`;
 }

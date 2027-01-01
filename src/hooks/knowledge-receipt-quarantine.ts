@@ -12,7 +12,6 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import { open } from 'node:fs/promises';
 import * as path from 'node:path';
-import { atomicWriteSwarmFile } from '../utils/atomic-write.js';
 import { isPlainRecord } from './knowledge-receipt-archive.js';
 import {
 	atomicWriteFsynced,
@@ -283,7 +282,7 @@ export async function captureCorruptJournal(
 export const _internals = {
 	maxCaptures: MAX_CAPTURES,
 	maxIndexBytes: MAX_INDEX_BYTES,
-	writeCapture: (filePath: string, journal: Buffer): Promise<void> =>
-		atomicWriteSwarmFile(filePath, journal),
+	// Accepts every project path that the ledger itself accepts.
+	writeCapture: atomicWriteFsynced,
 	writeIndex: atomicWriteFsynced,
 };

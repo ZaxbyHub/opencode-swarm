@@ -22,11 +22,17 @@
 - **Repair block after the last task**: the block that a repair sets until its recall
   now stays when the last task of the phase ends. Before this change the new status in
   the phase label hid the block, and `phase_complete` passed without the recall.
+- **The repair needs the phase number**: give `repair_knowledge_receipt_ledger` the
+  number, or a label that starts with `Phase` and the number, for example `2` or
+  `Phase 2`. It refuses other text and changes no receipt file. The one exception is
+  the exact label of an older repair block without a number, in a readable journal:
+  the repair then returns its `repair_id`.
 - **Recall for a closed phase with an old label**: a phase that was closed under
   another status label is now found as closed, so such a recall adds no new receipt.
 - **Journals full of critical receipts**: the refusal and the repair result now
-  name the session and the phase whose close frees space. They no longer advise a
-  repair that moves nothing. At the 32 MiB limit, `phase_complete` no longer tells
+  name the session and the phase whose close frees space. When a refused call cannot
+  tell which session closes the phase, it asks for one repair run, which names the
+  step or says that none exists. At the 32 MiB limit, `phase_complete` no longer tells
   you to check the phase label.
 - **Missing or damaged archive files**: the repair names the file, changes no
   receipt file, and tells you which copy to restore.
@@ -48,16 +54,19 @@ No migration is required. Existing quarantine entries stay readable.
 
 - Critical child receipts from before this release name no parent, so they stay in
   the journal, with later critical receipts of the same child. So do receipts of a
-  child whose parent is unknown or contradictory, of a grandchild, and of a session
-  that has gates of its own.
+  child whose parent is unknown or contradictory, of a grandchild, of a session that
+  has gates of its own, and of a child that gives a directive to a delegate of its
+  own.
 - Receipts of a child stay when its architect session does not finish the phase
   itself, for example because a new architect session took over. Receipts that a
   child gets after the last close of the phase stay too.
 - After a parent closed the phase, its children's critical receipts also leave the
   reviewer lists of other architects in that phase.
 - After a parent closed the phase, the old receipts of the child no longer block a
-  gate, also when that session becomes an architect session later. Receipts that it
-  gets after the close do block.
+  gate, also when that session becomes an architect session after the close. The same
+  holds when it became one before the close, if it has no architect receipt and gave no
+  directive to a delegate after its parent was known. Receipts that it gets after the
+  close do block.
 - The quarantine holds eight different journals. At that limit the repair refuses
   and tells you to move the index and its capture files together.
 - When the first journal record is corrupt and archive files exist, the repair

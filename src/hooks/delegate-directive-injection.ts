@@ -305,6 +305,8 @@ async function runDelegateInjection(
 			taskTitle: promptRaw.slice(0, 800),
 			taskId,
 			sessionId,
+			// The role check above let only an architect pass.
+			architectDispatch: true,
 			phase: phaseLabel,
 			// #2947: persist the stable numeric phase id alongside the label.
 			...(injectionPhaseId !== undefined ? { phase_id: injectionPhaseId } : {}),

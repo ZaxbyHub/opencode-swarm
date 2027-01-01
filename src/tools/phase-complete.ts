@@ -2041,7 +2041,7 @@ export async function executePhaseComplete(
 		}
 		if (receiptClose.skipped_child_closes) {
 			warnings.push(
-				`The receipt journal is full: ${receiptClose.skipped_child_closes} phase close(s) for delegated child sessions were not recorded, so their critical receipts stay in the journal. Run repair_knowledge_receipt_ledger, then run phase_complete for phase ${phase} again.`,
+				`The receipt journal is full: ${receiptClose.skipped_child_closes} phase close(s) for delegated child sessions were not recorded, so their critical receipts stay in the journal. Run repair_knowledge_receipt_ledger, then run phase_complete for phase ${phase} again. Repeat both steps if the warning stays.`,
 			);
 		}
 	}

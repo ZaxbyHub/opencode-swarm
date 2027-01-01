@@ -618,10 +618,11 @@ delegation record, then from the host (one second at most). The row stays in the
 journal when no parent is recorded, when two different parents are recorded, or
 when the child has gates of its own. A parent that is recorded later does not
 release an open critical row that was written without one; that counts as two
-different parents. A child has gates of its own when it was shown architect
-directives or closed a phase itself, also when only an archive file still shows
-that. Rows of a grandchild stay too. A row that the child gets after the close
-stays until the parent closes the phase again.
+different parents. The same holds when a parent is known and the child later gives a
+directive to a delegate of its own, as an architect does. A child has gates of its
+own when it was shown architect directives or closed a phase itself, also when only
+an archive file still shows that. Rows of a grandchild stay too. A row that the child
+gets after the close stays until the parent closes the phase again.
 
 A parent is kept while the child has a critical row that can block a gate. While
 the child has only other rows in the journal, its parent is normally kept too (the
@@ -661,7 +662,8 @@ and phase closes. Everything is refused at the 32 MiB read limit.
 Rows that can still block a gate can fill the journal to 28 MiB on their own.
 Repair cannot move those. The refusal and the repair result then name the next
 step: the session and the phase to close. In that session, answer the open
-critical directives, run `phase_complete` for the phase, and then run the repair.
+critical directives of that phase and of the current plan phase, run
+`phase_complete` for the phase, and then run the repair.
 If a repair of that session, in any phase, still waits for its re-evaluation, the
 first step is the `knowledge_recall` that ends it. Only that one recall may use the
 space between 28 MiB and 32 MiB, once for each repair.
@@ -675,16 +677,18 @@ all other new receipts. When the whole phase was closed before, a later close do
 not move the critical receipts of that recall: they stay in the journal, also after
 the answer. These are at most 20 small receipts for each repair, and each repair
 needs new damage to the journal. The texts about a full journal name no step for
-them.
+these receipts.
 
 The block that a repair sets holds for the phase number and the session. It stays
 when the plan gives the phase a new status or name, until the recall ends it. If a
 new plan gives the phase another number, the block stays on the old number.
 
-The phase that you give to the repair must contain its number, for example `Phase 2`
-or `2`. The repair refuses any other text and changes no receipt file. The recall
-accepts each label with that number. An older block without a number matches only its
-own label.
+The phase that you give to the repair is the number, or a label that starts with
+`Phase` and the number, for example `2` or `Phase 2: Billing`. The repair refuses any
+other text and changes no receipt file. The recall accepts each label with that
+number. An older block without a number matches only its own label. Give the repair
+exactly that label to get its `repair_id`. This works only when the journal is
+readable, because a repair of a corrupt journal needs the phase number.
 
 `/swarm close` does not check directives, with or without a repair.
 
@@ -704,10 +708,10 @@ history grows. A test with 195,000 archived rows needed about 16 seconds and
 Never delete or edit an archive file. If one is missing or damaged, every receipt
 write fails and repair cannot rebuild it. Repair names the file and changes no
 receipt file. Restore a copy that holds every row committed so far, then run the
-repair again. An older copy of the newest archive file does not match, because
-that file still grows. Only a full file never changes. If no record of the journal
-is readable either, restore the journal and all archive files together from one
-backup.
+repair again. The newest archive file still grows, so an older copy of it matches only
+if it holds every committed row. Only a full file never changes. If no record of the
+journal is readable either, restore the journal and all archive files together from
+one backup.
 
 Do not downgrade the plugin after this version has written to a project. Older
 versions can report the receipt store as corrupt. Do not keep an older version
@@ -736,17 +740,18 @@ Repair of a corrupt journal, up to 128 MiB, runs in this order:
 4. Replace the journal with the valid records.
 
 If the process stops between two steps, run the repair again. It uses the same
-copy and the same `repair_id`.
+copy, and the same `repair_id` when you give the same phase label.
 
 Receipts on or after the damaged line, also those of other sessions, are then only
 in the copy. **Open critical directives of other sessions on or after that line no
 longer block their phase close.** Only the phase and session of the repair stay
 blocked. The result says so in `salvage_note`. `dropped_scopes` lists up to 20
-sessions and phases with critical receipts in the later lines. It takes them only
-from lines with a valid hash and payload of their own, and never from the damaged
-line, so the list can be incomplete. Some of the receipts may already be answered
-or closed. The list blocks nobody: tell those sessions to check their directives
-again.
+sessions and phases with critical receipts in the dropped lines. It takes them only
+from lines with a valid hash and payload of their own, so the list can be
+incomplete. An intact line that only follows a lost one is listed too. Receipts that
+are still in the journal are not listed. Some of the receipts may already be answered
+or closed. The list blocks nobody: tell those sessions to
+check their directives again.
 
 If the process is killed after the journal was replaced, nobody gets this warning
 or the list, and the next repair does not repeat them. The dropped records are then
@@ -767,7 +772,8 @@ bytes measured:
 
 If the first record is bad, no record can be kept. The repair then works only
 when no archive file exists. With archive files it refuses, because an empty
-journal would not match them. Restore the journal from a backup in that case.
+journal would not match them. Restore the journal from a backup in that case, and
+also when it is larger than 128 MiB.
 
 A repair keeps only the older blocks from before the damaged line. If the first
 record is damaged, it drops all of them. It sets a block only for the phase that you

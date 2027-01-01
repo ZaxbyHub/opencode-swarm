@@ -167,6 +167,10 @@ export class ReceiptArchiveFileError extends ReceiptStoreError {
 	}
 }
 
+/** The step when the journal and its archive files no longer fit together. */
+export const restoreAllStep = ({ journal }: ReceiptLedgerPaths): string =>
+	`Next step: an operator keeps a copy of the present receipt files, restores ${path.basename(journal)} and all archive files together from one backup, then runs the repair again`;
+
 /**
  * What an operator must do about an archive error that stopped a repair. A
  * repair cannot rebuild an archive file, and it checks them before any write.
@@ -181,7 +185,7 @@ export function describeArchiveFault(
 ): string {
 	const unchanged = 'Repair changed no receipt file';
 	const journal = path.basename(paths.journal);
-	const restoreAll = `Next step: an operator keeps a copy of the present receipt files, restores ${journal} and all archive files together from one backup, then runs the repair again`;
+	const restoreAll = restoreAllStep(paths);
 	if (!(error instanceof ReceiptArchiveFileError)) {
 		return `${error.message}. The journal ${journal} is damaged or does not match the archive files. ${unchanged}. ${restoreAll}`;
 	}
@@ -194,7 +198,7 @@ export function describeArchiveFault(
 	);
 	const copy = sealed
 		? 'This file was full and never changes, so any undamaged copy of it matches'
-		: 'This file still grows, so a copy from before its last change does not match';
+		: 'This file still grows, so an older copy matches only if it holds every committed row';
 	return `archive file ${file} is missing or damaged (${error.message}). ${unchanged} and cannot rebuild an archive file. Next step: an operator restores a copy of ${file} that holds every row committed so far, then runs the repair again. ${copy}`;
 }
 

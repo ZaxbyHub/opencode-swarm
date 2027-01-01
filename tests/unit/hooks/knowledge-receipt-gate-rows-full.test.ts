@@ -11,7 +11,10 @@ import {
 	commitPhaseClosed,
 	validateAndCommitTerminalBatch,
 } from '../../../src/hooks/knowledge-receipt-ledger.js';
-import { executeRepairKnowledgeReceiptLedger } from '../../../src/tools/repair-knowledge-receipt-ledger.js';
+import {
+	executeRepairKnowledgeReceiptLedger,
+	repair_knowledge_receipt_ledger,
+} from '../../../src/tools/repair-knowledge-receipt-ledger.js';
 import {
 	receiptProject,
 	resetReceiptFixture,
@@ -96,8 +99,9 @@ describe('a journal that gate rows fill (#4364)', () => {
 		expect(text).toContain(
 			'Next step for session "architect", phase 1 (6 receipts, ',
 		);
-		expect(text).toContain('answer its open critical directives');
-		expect(text).toContain('run phase_complete for the phase');
+		expect(text).toContain(
+			'answer its open critical directives and those of the current plan phase, run phase_complete for the phase',
+		);
 		expect(text).toContain('An answer alone frees no space');
 		expect(text).toContain('a phase of the current plan');
 		expect(text).toContain('no unfinished tasks');
@@ -332,6 +336,14 @@ describe('the hard limit (#4364)', () => {
 });
 
 describe('the repair tool (#4364)', () => {
+	test('it takes no phase or task that the recall cannot name', () => {
+		const { phase, task_id } = repair_knowledge_receipt_ledger.args;
+		for (const field of [phase, task_id]) {
+			expect(field?.safeParse('x'.repeat(256)).success).toBe(true);
+			expect(field?.safeParse('x'.repeat(257)).success).toBe(false);
+		}
+	});
+
 	test('it repeats the next step and does not advise a retry', async () => {
 		const directory = receiptProject('receipt-4364-tool-');
 		await gateRows(directory, 6);

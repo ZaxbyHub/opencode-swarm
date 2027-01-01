@@ -64,6 +64,7 @@ afterEach(async () => {
 
 type SessionGet = (args: {
 	path: { id: string };
+	signal?: AbortSignal;
 }) => Promise<{ data?: unknown; error?: unknown }>;
 
 const host = (parents: Record<string, string>) =>
@@ -185,6 +186,66 @@ describe('the direct parent of a session (#4364)', () => {
 		resolver.observeEvent(created('recorded', 'architect-2'));
 		expect(await resolver.resolveParent('recorded')).toBeNull();
 		expect(read).toHaveBeenCalledTimes(6);
+	});
+
+	test('the delegation store is not read for an unknown parent before the host is asked again', async () => {
+		let now = 1_000_000;
+		resolverInternals.now = () => now;
+		const read = mock(() => undefined);
+		resolverInternals.recordedParent = read;
+		const resolver = resolverFor(host({}));
+		for (let step = 0; step < 6; step++) {
+			expect(await resolver.resolveParent(CHILD)).toBeUndefined();
+			now += 9_000;
+		}
+		expect(read).toHaveBeenCalledTimes(1);
+		// An event names the parent, so the check against the record comes back.
+		resolver.observeEvent(created(CHILD, 'architect'));
+		expect(await resolver.resolveParent(CHILD)).toBe('architect');
+		expect(read).toHaveBeenCalledTimes(2);
+	});
+
+	test('an event during the host lookup counts: another parent is a contradiction', async () => {
+		const resolver = resolverFor(async () => {
+			resolver.observeEvent(created(CHILD, 'architect-2'));
+			return { data: { parentID: 'architect' } };
+		});
+		expect(await resolver.resolveParent(CHILD)).toBeNull();
+	});
+
+	test('the walk to the gate owner keeps an event that came during its lookup', async () => {
+		const resolver = resolverFor(async ({ path: { id } }) => {
+			if (id !== CHILD) return { data: { id } };
+			resolver.observeEvent(created(CHILD, 'architect-2'));
+			return { data: { parentID: 'architect' } };
+		});
+		await resolver.resolve(CHILD);
+		expect(await resolver.resolveParent(CHILD)).toBe('architect-2');
+	});
+
+	test('an event during a lookup that gets no answer names the parent', async () => {
+		resolverInternals.parentLookupTimeoutMs = 20;
+		const resolver = resolverFor(() => {
+			resolver.observeEvent(created(CHILD, 'architect'));
+			return new Promise(() => {});
+		});
+		expect(await resolver.resolveParent(CHILD)).toBe('architect');
+	});
+
+	test('calls at the same time share one host lookup, and the deadline cancels it', async () => {
+		resolverInternals.parentLookupTimeoutMs = 20;
+		const signals: Array<AbortSignal | undefined> = [];
+		const resolver = resolverFor(({ signal }) => {
+			signals.push(signal);
+			return new Promise(() => {});
+		});
+		const calls = Array.from({ length: 20 }, () =>
+			resolver.resolveParent(CHILD),
+		);
+		await resolver.resolveParent('other');
+		expect(await Promise.all(calls)).toEqual(Array(20).fill(undefined));
+		expect(signals).toHaveLength(2);
+		expect(signals.map((signal) => signal?.aborted)).toEqual([true, true]);
 	});
 
 	test('the host gets one second at most', () => {

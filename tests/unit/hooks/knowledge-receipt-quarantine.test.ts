@@ -63,6 +63,19 @@ afterEach(() => {
 });
 
 describe('receipt repair quarantine (#4364)', () => {
+	for (const name of ['my$proj', 'a%x%b']) {
+		test(`a project folder with "${name}" in its name can be repaired`, async () => {
+			const { directory, original } = await corruptProject(
+				`receipt-4364-${name}-`,
+			);
+			expect(unwrap(await repair(directory)).status).toBe('repaired_authority');
+			expect(
+				fs.readFileSync(receiptFile(directory, captureName(original))),
+			).toEqual(original);
+			await show(directory, { trace_id: 'next' });
+		});
+	}
+
 	test('a version 1 index stays byte for byte and gets a version 2 line', async () => {
 		const { directory, original } = await corruptProject('receipt-4364-v1-');
 		// Version 1 appended, so a last line without a newline is possible.
@@ -89,6 +102,29 @@ describe('receipt repair quarantine (#4364)', () => {
 		});
 		expect(indexText(directory)).toBe(version1(original));
 		expect(receiptFiles(directory)).not.toHaveProperty(captureName(original));
+	});
+
+	test('the id of a block in the journal wins over that of an older index entry', async () => {
+		const { directory } = await corruptProject('receipt-4364-block-id-');
+		const { repair_id } = unwrap(await repair(directory));
+		fs.appendFileSync(receiptFile(directory, JOURNAL), 'torn');
+		fs.writeFileSync(
+			receiptFile(directory, INDEX),
+			version1(readJournal(directory)),
+		);
+
+		expect(unwrap(await repair(directory)).repair_id).toBe(repair_id);
+
+		await show(directory, {
+			trace_id: 'recall',
+			phase: PHASE,
+			exposure_kind: 'manual_recall',
+			repair_re_evaluation: {
+				repair_id: repair_id as string,
+				scope_complete: true,
+			},
+		});
+		expect(unwrap(await repair(directory)).status).toBe('validated_projection');
 	});
 
 	const damaged: Array<[string, (journal: Buffer) => string]> = [
@@ -199,7 +235,13 @@ describe('receipt repair quarantine (#4364)', () => {
 		['not an object', '[]\n'],
 		['an unknown version', version1(Buffer.from('a'), { schema_version: 3 })],
 		['an unknown key', version1(Buffer.from('a'), { extra: true })],
-		['a missing copy', version1(Buffer.from('a'), { schema_version: 2 })],
+		[
+			'a missing copy',
+			version1(Buffer.from('a'), {
+				schema_version: 2,
+				original_journal_base64: undefined,
+			}),
+		],
 		[
 			'a copy under another name',
 			version1(Buffer.from('a'), {

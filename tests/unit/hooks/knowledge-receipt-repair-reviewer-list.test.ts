@@ -9,6 +9,7 @@ import { parseDirectivesToVerifyBlock } from '../../../src/agents/reviewer-direc
 import { KnowledgeConfigSchema } from '../../../src/config/schema.js';
 import { closeAllProjectDbs } from '../../../src/db/project-db.js';
 import { injectDelegateDirectivesBefore } from '../../../src/hooks/delegate-directive-injection.js';
+import { drainKnowledgeInjectionWrites } from '../../../src/hooks/knowledge-injector.js';
 import {
 	receiptFile,
 	resetReceiptFixture,
@@ -29,7 +30,10 @@ import {
 	writeLesson,
 } from '../../helpers/receipt-repair-tools-4364.js';
 
-afterEach(() => {
+let directory: string;
+
+afterEach(async () => {
+	await drainKnowledgeInjectionWrites(directory);
 	closeAllProjectDbs();
 	resetReceiptFixture();
 });
@@ -71,7 +75,7 @@ const showCritical = (directory: string, phase: string) =>
 	});
 
 test('a later plan with the same phase number keeps the reviewer list', async () => {
-	const directory = phaseProject('receipt-4364-reviewer-');
+	directory = phaseProject('receipt-4364-reviewer-');
 	await abandonedRepair(directory);
 	const file = receiptFile(directory, 'plan.json');
 	const plan = fs.readFileSync(file, 'utf8');
@@ -84,7 +88,7 @@ test('a later plan with the same phase number keeps the reviewer list', async ()
 });
 
 test('the reviewer list stays when the last task ends, and the gate stays shut', async () => {
-	const directory = phaseProject('receipt-4364-reviewer-');
+	directory = phaseProject('receipt-4364-reviewer-');
 	await startPlan(directory);
 	await abandonedRepair(directory);
 	writeLesson(directory);

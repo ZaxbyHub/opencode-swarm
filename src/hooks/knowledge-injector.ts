@@ -687,6 +687,8 @@ export interface InjectForDelegateParams {
 	 * session is the delegate's own, never for the session of the architect.
 	 */
 	resolveSessionParent?: ResolveSessionParent;
+	/** `sessionId` starts the delegate itself and is proven to be an architect. */
+	architectDispatch?: boolean;
 }
 
 /** Direct parent of a session: undefined when unknown, null when contradictory. */
@@ -817,6 +819,7 @@ export async function injectForDelegate(
 				trace_id: search.trace_id,
 				session_id: sessionId,
 				parent_session_id: parent,
+				architect_dispatch: params.architectDispatch,
 				exposure_kind: 'delegate_directive',
 				phase: params.phase,
 				phase_id: params.phase_id,

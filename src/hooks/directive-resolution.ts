@@ -28,12 +28,13 @@ export function directiveResolution(members: readonly ReceiptMembership[]): {
 			? [terminal]
 			: [],
 	);
-	const remediated = violations.every((violation) =>
-		members.some(
-			({ terminal }) =>
-				terminal?.outcome === 'applied' &&
-				terminal.committed_at > violation.committed_at,
-		),
+	let lastApplied = '';
+	for (const { terminal } of members) {
+		if (terminal?.outcome === 'applied' && terminal.committed_at > lastApplied)
+			lastApplied = terminal.committed_at;
+	}
+	const remediated = violations.every(
+		(violation) => lastApplied > violation.committed_at,
 	);
 	return {
 		resolved: remediated && members.some(isSatisfied),

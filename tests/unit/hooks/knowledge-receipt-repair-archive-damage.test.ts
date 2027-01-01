@@ -31,7 +31,7 @@ const FILE_1 = 'knowledge-receipts-v2-archive.jsonl';
 const FILE_2 = 'knowledge-receipts-v2-archive.2.jsonl';
 const FILE_3 = 'knowledge-receipts-v2-archive.3.jsonl';
 const SEALED = 'any undamaged copy of it matches';
-const ACTIVE = 'a copy from before its last change does not match';
+const ACTIVE = 'an older copy matches only if it holds every committed row';
 
 /** Three archive files of two rows each; the third is the active one. */
 async function threeArchives(prefix: string): Promise<string> {
@@ -103,7 +103,7 @@ describe('repair with a missing archive file (#4364)', () => {
 		await expectArchiveFault(directory, FILE_1, ACTIVE);
 	});
 
-	test('an older copy of the active file does not match', async () => {
+	test('an older copy of the active file without the last rows does not match', async () => {
 		const directory = receiptProject('receipt-4364-older-');
 		await archiveRounds(directory, 0, 1);
 		const older = fs.readFileSync(receiptFile(directory, FILE_1));

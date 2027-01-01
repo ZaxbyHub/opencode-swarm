@@ -283,7 +283,7 @@ describe('the advice for a journal that child rows fill (#4364)', () => {
 		// Ten KiB for the recall, one for the answer and one for the close.
 		const first = [waiting('Phase 1: Work')];
 		expect(advice(first, 100_000 + 12 * 1024)).toContain(
-			'phase 1 (2 receipts, 218 bytes): in that session run knowledge_recall with a comprehensive query and repair_re_evaluation {"repair_id":"repair of Phase 1: Work","phase":"Phase 1: Work","task_id":"2.1","scope_complete":true}, answer',
+			'phase 1 (2 receipts, 218 bytes): in that session run knowledge_recall with a comprehensive query and repair_re_evaluation {"repair_id":"repair of Phase 1: Work","phase":"Phase 1","task_id":"2.1","scope_complete":true}, answer',
 		);
 		expect(advice(first, 100_000 + 12 * 1024 - 1)).toContain(
 			'Next step for session "second", phase 2',
@@ -305,6 +305,56 @@ describe('the advice for a journal that child rows fill (#4364)', () => {
 		expect(
 			advice([waiting('Phase 1: Work', 'other')], 200_000, 400),
 		).not.toContain('knowledge_recall');
+	});
+
+	test('the text stays short, and the values of a recall stay whole', () => {
+		const session_id = `\u202e${'s'.repeat(50_000)}`;
+		const task_id = 't'.repeat(200);
+		const repairs = Array.from({ length: 8 }, (_, index) => ({
+			phase: index === 0 ? 'Bootstrap' : `Phase ${index}: ${'x'.repeat(500)}`,
+			session_id,
+			task_id,
+			repair_id: `repair-${index}`,
+		}));
+		const advice = (phase_id: number | undefined) =>
+			describeFullJournal({
+				staying: [
+					{ trace_id: 'trace', entry_id: 'entry', session_id, phase_id },
+				] as never[],
+				journalBytes: 100_000,
+				repairedBytes: 100_000,
+				neededBytes: 1,
+				limit: 100_000,
+				newReceiptLimit: 100_000,
+				hardLimit: 1_000_000,
+				closingSession: (row) => row.session_id,
+				alreadyClosed: () => false,
+				repairs: repairs as never[],
+				repairKnowsMore: false,
+			});
+		const step = advice(1);
+		const stuck = advice(undefined);
+		for (const text of [step, stuck]) {
+			expect(text).toContain(`session "?${'s'.repeat(100)}`);
+			expect(text).not.toContain('\u202e');
+			expect(text.length).toBeLessThan(4_000);
+		}
+		expect(stuck).toContain('The largest group belongs to session "?s');
+		const recalls = [...step.matchAll(/repair_re_evaluation (\{.*?\})/g)];
+		// An old label without a number matches only itself.
+		expect(recalls.map(([, proof]) => JSON.parse(proof as string))).toEqual(
+			['Bootstrap', 'Phase 1', 'Phase 2', 'Phase 3', 'Phase 4'].map(
+				(phase, index) => ({
+					repair_id: `repair-${index}`,
+					phase,
+					task_id,
+					scope_complete: true,
+				}),
+			),
+		);
+		expect(step).toContain(
+			'run repair_knowledge_receipt_ledger again for the 3 recalls that this text does not list, answer',
+		);
 	});
 
 	test('names the parent session, and that step frees the journal', async () => {

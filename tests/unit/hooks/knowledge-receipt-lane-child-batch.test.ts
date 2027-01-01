@@ -196,6 +196,9 @@ describe('the close of a phase with many lane children (#4364)', () => {
 				`The receipt journal is full: ${skipped} phase close(s) for delegated child sessions were not recorded`,
 			),
 		);
+		expect(closed.warnings as string[]).toContainEqual(
+			expect.stringContaining('Repeat both steps if the warning stays.'),
+		);
 
 		_internals.journalHighBytes = 1_000;
 		_internals.journalLowBytes = 500;

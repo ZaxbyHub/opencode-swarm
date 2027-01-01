@@ -119,7 +119,7 @@ describe('a repaired journal above the new-receipt limit (#4364)', () => {
 			const proof = JSON.parse(RECALL.exec(step)?.[1] as string);
 			expect(proof).toEqual({
 				repair_id: (repaired as { repair_id: string }).repair_id,
-				phase: PHASE,
+				phase: 'Phase 1',
 				scope_complete: true,
 			});
 			// The refusal of another receipt names the same first step.
@@ -189,7 +189,7 @@ describe('a repaired journal above the new-receipt limit (#4364)', () => {
 			)) as { next_step: string };
 			expect(step).toContain('phase 1 (6 receipts');
 			const proof = JSON.parse(RECALL.exec(step)?.[1] as string);
-			expect(proof.phase).toBe(later);
+			expect(proof.phase).toBe('Phase 3');
 
 			await expect(gate()).rejects.toThrow('receipt_policy_rejected');
 			const recalled = await recall(directory, proof);
