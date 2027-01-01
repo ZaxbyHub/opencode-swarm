@@ -703,7 +703,7 @@ export async function runFinalizeStage(ctx: CloseStageContext): Promise<void> {
 			}
 			if (reconciled.skipped_child_closes) {
 				ctx.warnings.push(
-					`The receipt journal is full: ${reconciled.skipped_child_closes} phase close(s) for delegated child sessions of phase ${phase.id} were not recorded, so their critical receipts stay in the journal. Run repair_knowledge_receipt_ledger to make room.`,
+					`The receipt journal is full: ${reconciled.skipped_child_closes} phase close(s) for delegated child sessions of phase ${phase.id} were not recorded, so their critical receipts stay in the journal. repair_knowledge_receipt_ledger makes room, but does not move those receipts. They stay until the same session closes phase ${phase.id} again, in a later plan.`,
 				);
 			}
 		}

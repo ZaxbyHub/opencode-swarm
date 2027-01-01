@@ -38,8 +38,8 @@ No migration is required. Existing quarantine entries stay readable.
 ## Known limits
 
 - Critical child receipts from before this release name no parent, so they stay in
-  the journal. So do receipts of a child whose parent is unknown or contradictory,
-  of a grandchild, and of a session that has gates of its own.
+  the journal, with later critical receipts of the same child. So do receipts of a
+  child whose parent is unknown or contradictory, of a grandchild, and of a session that has gates of its own.
 - Receipts of a child stay when its architect session does not finish the phase
   itself, for example because a new architect session took over. Receipts that a
   child gets after the last close of the phase stay too.
@@ -58,5 +58,7 @@ No migration is required. Existing quarantine entries stay readable.
 - The repair of a large corrupt journal takes time and memory: about 5.5 seconds and
   0.6 GB for 17.5 MiB, and about 41 seconds and 2.5 GB for 127 MiB. Other receipt
   calls time out meanwhile.
-- Do not downgrade after a repair: older versions do not read the new index
-  entries.
+- Do not downgrade the plugin after this version has written to a project, also
+  when no repair ran. Older versions can report the receipt store as corrupt or
+  refuse new receipts of a child whose parent closed the phase. Do not keep an
+  older version open on the same project.

@@ -181,5 +181,5 @@ export function describeFullJournal(capacity: JournalCapacity): string {
 		listed.length === 0
 			? ''
 			: ` That phase alone is not enough. Do the same for: ${listed.join('; ')}.`;
-	return `${stayText}. Next step for ${nameOf(first)}: ${makeRoom}in that session ${[...recallsOf(first), 'answer its open critical directives'].join(', ')}, run phase_complete for the phase, then run ${REPAIR}. An answer alone frees no space. phase_complete succeeds only in that session, for a phase of the current plan that has no unfinished tasks.${more}`;
+	return `${stayText}. Next step for ${nameOf(first)}: ${makeRoom}in that session ${[...recallsOf(first), 'answer its open critical directives'].join(', ')}, run phase_complete for the phase, then run ${REPAIR}. An answer alone frees no space. phase_complete succeeds only in that session, for a phase of the current plan that has no unfinished tasks. If the phase is not in the current plan, no supported step exists, and repeating the repair does not help.${more}`;
 }

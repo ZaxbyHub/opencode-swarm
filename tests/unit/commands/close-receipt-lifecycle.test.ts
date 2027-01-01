@@ -181,7 +181,7 @@ test('warns about child closes that did not fit in the receipt journal', async (
 	await runFinalizeStage(ctx);
 
 	expect(ctx.warnings).toEqual([
-		'The receipt journal is full: 3 phase close(s) for delegated child sessions of phase 2 were not recorded, so their critical receipts stay in the journal. Run repair_knowledge_receipt_ledger to make room.',
+		'The receipt journal is full: 3 phase close(s) for delegated child sessions of phase 2 were not recorded, so their critical receipts stay in the journal. repair_knowledge_receipt_ledger makes room, but does not move those receipts. They stay until the same session closes phase 2 again, in a later plan.',
 	]);
 	expect(ctx.terminalizationError).toBeUndefined();
 });

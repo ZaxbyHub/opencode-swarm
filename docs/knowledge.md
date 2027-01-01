@@ -616,24 +616,28 @@ when the parent is proven: the record of a critical row names the direct parent
 of the session. The plugin takes it from the host events, then from the
 delegation record, then from the host (one second at most). The row stays in the
 journal when no parent is recorded, when two different parents are recorded, or
-when the child has gates of its own: it was shown architect directives or closed
-a phase itself, also when only an archive file still shows that. Rows of a
-grandchild stay too. A row that the child gets after the close stays until the
-parent closes the phase again.
+when the child has gates of its own. A parent that is recorded later does not
+release an open critical row that was written without one; that counts as two
+different parents. A child has gates of its own when it was shown architect
+directives or closed a phase itself, also when only an archive file still shows
+that. Rows of a grandchild stay too. A row that the child gets after the close
+stays until the parent closes the phase again.
 
 A parent is kept while the child has a critical row that can block a gate. While
 the child has only other rows in the journal, its parent is normally kept too (the
 newest 500 at most). After that the parent is forgotten, and a different parent
 that is recorded later does not count as a second one. A contradiction is never
-forgotten. The journal holds 1,000 parents. A new child above that replaces the
-oldest child without such a critical row. If there is none, no parent is recorded
-for the new child, and its critical rows stay.
+forgotten, except when a repair drops its record. The journal holds 1,000 parents.
+A new child above that replaces the oldest child without such a critical row. If
+there is none, no parent is recorded for the new child, and its critical rows stay.
 
 The close of the parent and the closes of its children are one write. If not all
 child closes fit at the 32 MiB limit, the parent's own close is still recorded and
 `phase_complete` warns with the number of closes that are missing. Run the repair
-and then `phase_complete` for the same phase again. `/swarm close` gives the same
-warning.
+and then `phase_complete` for the same phase again. `/swarm close` warns too, but
+it has removed the plan, so `phase_complete` cannot run for it again. The repair
+then makes room but does not move those rows. They stay until the same session
+closes that phase number again, in a later plan.
 
 Reviewer lists contain the directives of all sessions in a phase. After parent A
 closes the phase, the critical rows of its children are closed, so they also leave
@@ -659,12 +663,14 @@ Repair cannot move those. The refusal and the repair result then name the next
 step: the session and the phase to close. In that session, answer the open
 critical directives, run `phase_complete` for the phase, and then run the repair.
 If a repair of that session, in any phase, still waits for its re-evaluation, the
-first step is the `knowledge_recall` that ends it. Only that one recall may use the space between
-28 MiB and 32 MiB, once for each repair.
+first step is the `knowledge_recall` that ends it. Only that one recall may use the
+space between 28 MiB and 32 MiB, once for each repair. It is also accepted for a
+phase that the session already closed. The phase stays closed then, and the rows
+of that recall block no gate.
 An answer alone frees no space. `phase_complete` succeeds only for a phase of the
-current plan without unfinished tasks. If no phase close can free enough space,
-the text says that no supported step exists. To repeat the repair does not help
-then. A refused receipt does not always show which session must close the phase.
+current plan without unfinished tasks. If the phase is not in the current plan, or
+if no phase close can free enough space, the text says that no supported step
+exists. To repeat the repair does not help then. A refused receipt does not always show which session must close the phase.
 Its text then tells the architect to run the repair once for an exact answer.
 
 Each process reads the archive files once, before it takes the receipt lock, and

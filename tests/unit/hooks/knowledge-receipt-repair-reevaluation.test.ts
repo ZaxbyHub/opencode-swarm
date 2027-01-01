@@ -15,9 +15,13 @@ import {
 	_internals,
 	commitDisplayedMembership,
 	commitEmptyRetrieval,
+	commitPhaseClosed,
+	queryLiveMemberships,
 } from '../../../src/hooks/knowledge-receipt-ledger.js';
+import { swarmState } from '../../../src/state.js';
 import { knowledge_recall } from '../../../src/tools/knowledge-recall.js';
 import { knowledge_receipt } from '../../../src/tools/knowledge-receipt.js';
+import { executePhaseComplete } from '../../../src/tools/phase-complete.js';
 import { executeRepairKnowledgeReceiptLedger } from '../../../src/tools/repair-knowledge-receipt-ledger.js';
 import { createIsolatedTestEnv } from '../../helpers/isolated-test-env.js';
 import {
@@ -44,6 +48,8 @@ let cleanupEnv: () => void;
 
 beforeEach(() => {
 	cleanupEnv = createIsolatedTestEnv().cleanup;
+	swarmState.knowledgeAckDedup.clear();
+	swarmState.gateDenialCounts.clear();
 });
 
 afterEach(() => {
@@ -103,8 +109,15 @@ const next = (directory: string, trace_id = 'next') =>
 	});
 
 /** Six open critical rows of 10 KB, a torn tail and a limit of 40,000 bytes. */
-async function corruptAndFull(prefix: string, task?: string): Promise<string> {
+async function corruptAndFull(
+	prefix: string,
+	task?: string,
+	closedPhase?: string,
+): Promise<string> {
 	const directory = phaseProject(prefix);
+	if (closedPhase) {
+		unwrap(await commitPhaseClosed(directory, closedPhase, 'architect'));
+	}
 	for (let index = 0; index < 6; index++) {
 		await show(directory, {
 			trace_id: `own-${index}`,
@@ -213,51 +226,117 @@ describe('a repaired journal above the new-receipt limit (#4364)', () => {
 		});
 	}
 
-	test('in enforce mode a repair of another phase needs its recall first too', async () => {
-		const directory = await corruptAndFull('receipt-4364-enforce-');
-		const gate = () =>
-			knowledgeApplicationGateBefore(
-				directory,
-				{ tool: 'phase_complete', agent: 'architect', sessionID: 'architect' },
-				{ ...DEFAULT_KNOWLEDGE_APPLICATION_CONFIG, mode: 'enforce' },
+	for (const closed of [false, true]) {
+		test(`in enforce mode a repair of another ${closed ? 'closed ' : ''}phase needs its recall first too`, async () => {
+			const later = 'Phase 3: Later';
+			const directory = await corruptAndFull(
+				'receipt-4364-enforce-',
+				undefined,
+				closed ? later : undefined,
 			);
-		const later = 'Phase 3: Later';
-		const { next_step: step } = (await runRepair(
-			directory,
-			undefined,
-			later,
-		)) as { next_step: string };
-		expect(step).toContain('phase 1 (6 receipts');
-		const proof = JSON.parse(RECALL.exec(step)?.[1] as string);
-		expect(proof.phase).toBe(later);
-
-		await expect(gate()).rejects.toThrow('receipt_policy_rejected');
-		expect(await recall(directory, proof)).toMatchObject({ total: 0 });
-		await expect(gate()).rejects.toThrow('own-0:entry-0');
-		const text = Array.from(
-			{ length: 6 },
-			(_, index) => `KNOWLEDGE_APPLIED:own-${index}:entry-${index}`,
-		).join('\n');
-		await knowledgeApplicationTransformScan(
-			directory,
-			{
-				messages: [
+			writeLesson(directory);
+			const gate = () =>
+				knowledgeApplicationGateBefore(
+					directory,
 					{
-						info: { role: 'assistant', agent: 'architect' },
-						parts: [{ type: 'text', text }],
+						tool: 'phase_complete',
+						agent: 'architect',
+						sessionID: 'architect',
 					},
-				],
-			},
-			'architect',
-		);
-		await gate();
-		expect(await completePhase(directory, 'architect')).toMatchObject({
-			success: true,
+					{ ...DEFAULT_KNOWLEDGE_APPLICATION_CONFIG, mode: 'enforce' },
+				);
+			const { next_step: step } = (await runRepair(
+				directory,
+				undefined,
+				later,
+			)) as { next_step: string };
+			expect(step).toContain('phase 1 (6 receipts');
+			const proof = JSON.parse(RECALL.exec(step)?.[1] as string);
+			expect(proof.phase).toBe(later);
+
+			await expect(gate()).rejects.toThrow('receipt_policy_rejected');
+			const recalled = await recall(directory, proof);
+			expect(recalled).toMatchObject({ total: 1 });
+			expect(recalled.error).toBeUndefined();
+			const open = unwrap(
+				await queryLiveMemberships(directory, {
+					session_id: 'architect',
+					phase: later,
+					include_phase_closed: false,
+				}),
+			);
+			// A closed phase stays closed: the row of the recall blocks nothing there.
+			expect(open.memberships).toHaveLength(closed ? 0 : 1);
+			if (closed) {
+				expect(
+					refusal(
+						await commitDisplayedMembership(directory, {
+							trace_id: 'not-the-recall',
+							session_id: 'architect',
+							phase: later,
+							entries: [{ entry_id: 'entry', critical: true }],
+						}),
+					),
+				).toContain('closed lifecycle');
+			}
+			await answer(directory, recalled.trace_id as string, LESSON);
+			await expect(gate()).rejects.toThrow('own-0:entry-0');
+			const text = Array.from(
+				{ length: 6 },
+				(_, index) => `KNOWLEDGE_APPLIED:own-${index}:entry-${index}`,
+			).join('\n');
+			await knowledgeApplicationTransformScan(
+				directory,
+				{
+					messages: [
+						{
+							info: { role: 'assistant', agent: 'architect' },
+							parts: [{ type: 'text', text }],
+						},
+					],
+				},
+				'architect',
+			);
+			await gate();
+			expect(await completePhase(directory, 'architect')).toMatchObject({
+				success: true,
+			});
+			const freed = await runRepair(directory);
+			expect(freed).toMatchObject({ success: true });
+			expect(freed).not.toHaveProperty('next_step');
+			unwrap(await next(directory));
 		});
-		const freed = await runRepair(directory);
-		expect(freed).toMatchObject({ success: true });
-		expect(freed).not.toHaveProperty('next_step');
-		unwrap(await next(directory));
+	}
+
+	test('a phase that is not in the plan has no supported step, and the text says so', async () => {
+		const directory = phaseProject('receipt-4364-no-such-phase-');
+		await show(directory, {
+			trace_id: 'phase-7',
+			phase: 'Phase 7: Gone',
+			exposure_kind: 'architect_directive',
+			agent: 'x'.repeat(40_000),
+			entries: [{ entry_id: 'entry', critical: true }],
+		});
+		_internals.exposureJournalBytes = 30_000;
+		_internals.newReceiptReserveBytes = 5_000;
+		_internals.journalHighBytes = 1_000;
+		_internals.journalLowBytes = 500;
+		await answer(directory, 'phase-7', 'entry');
+		const step = ((await runRepair(directory)) as { next_step: string })
+			.next_step;
+		expect(step).toContain('phase 7 (1 receipts');
+		const tried = JSON.parse(
+			await executePhaseComplete(
+				{ phase: 7, sessionID: 'architect', callerAgent: 'architect' },
+				directory,
+				directory,
+			),
+		);
+		expect(JSON.stringify(tried)).toContain('Phase 7 not found in plan.json');
+		expect(await runRepair(directory)).toMatchObject({ next_step: step });
+		expect(step).toContain(
+			'If the phase is not in the current plan, no supported step exists, and repeating the repair does not help.',
+		);
 	});
 
 	for (const again of ['a readable journal', 'a second corrupt line']) {

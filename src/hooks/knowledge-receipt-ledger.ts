@@ -332,6 +332,13 @@ interface JournalRecord {
 	hash: string;
 }
 
+interface ParentIndex {
+	/** Sessions with an open gate row. */
+	gated: Set<string>;
+	/** Children with a recorded parent not checked for replacement, oldest first. */
+	candidates: string[];
+}
+
 interface LedgerState {
 	memberships: Map<string, ReceiptMembership>;
 	traceIds: Set<string>;
@@ -344,6 +351,8 @@ interface LedgerState {
 	repairUncertainties: Map<string, ReceiptRepairUncertainty>;
 	/** See `JournalRecord.session_parents`. */
 	sessionParents: Map<string, string | null>;
+	/** Built when a new child needs it; undefined after a row can have closed. */
+	parentIndex?: ParentIndex;
 	auditTail: ReceiptAuditSummary[];
 	archiveCommitments: ArchiveCommitments;
 	/** Loaded and checked archive files; undefined until a caller needs them. */
@@ -1583,20 +1592,20 @@ function provenParent(
 	return state.sessionParents.get(session) ?? undefined;
 }
 
-/** Forget the oldest parent that no gate row needs. A contradiction stays. */
-function forgetOldestParent(state: LedgerState): void {
+function buildParentIndex(
+	state: Pick<LedgerState, 'memberships' | 'sessionParents'>,
+): ParentIndex {
 	const gated = new Set<string>();
 	for (const row of state.memberships.values()) {
 		if (isGateRow(row)) gated.add(row.session_id);
 	}
-	for (const [child, parent] of state.sessionParents) {
-		if (parent !== null && !gated.has(child)) {
-			state.sessionParents.delete(child);
-			return;
-		}
-	}
+	return { gated, candidates: [...state.sessionParents.keys()] };
 }
 
+/**
+ * Record the parent that a new row names, before the row is applied. A full map
+ * gives up the oldest parent that no gate row needs, but never a contradiction.
+ */
 function rememberSessionParent(
 	state: LedgerState,
 	child: string,
@@ -1604,12 +1613,23 @@ function rememberSessionParent(
 ): void {
 	const parents = state.sessionParents;
 	const known = parents.get(child);
-	if (known === undefined) {
-		if (parents.size >= _internals.maxSessionParents) forgetOldestParent(state);
-		if (parents.size < _internals.maxSessionParents) parents.set(child, parent);
-	} else if (known !== parent) {
-		parents.set(child, null);
+	if (known !== undefined) {
+		if (known !== parent) parents.set(child, null);
+		return;
 	}
+	state.parentIndex ??= _internals.buildParentIndex(state);
+	const { gated, candidates } = state.parentIndex;
+	while (parents.size >= _internals.maxSessionParents) {
+		const oldest = candidates.shift();
+		if (oldest === undefined) return;
+		if (parents.get(oldest) !== null && !gated.has(oldest)) {
+			parents.delete(oldest);
+		}
+	}
+	// An open gate row without a recorded parent can have another parent, which
+	// a full map refused. This parent must not close it.
+	parents.set(child, gated.has(child) ? null : parent);
+	candidates.push(child);
 }
 
 /**
@@ -1688,14 +1708,25 @@ function receiptIdentity(
 }
 
 function applyRecord(state: LedgerState, record: JournalRecord): void {
-	applyRecordPayload(state, record);
-	if (!isPlainRecord(record.session_parents)) return;
-	for (const [child, parent] of Object.entries(record.session_parents)) {
-		rememberSessionParent(
-			state,
-			child,
-			typeof parent === 'string' && parent ? parent : null,
+	const parents = Object.entries(
+		isPlainRecord(record.session_parents) ? record.session_parents : {},
+	).map(
+		([child, parent]) =>
+			[child, typeof parent === 'string' && parent ? parent : null] as const,
+	);
+	if (record.kind === 'checkpoint') {
+		applyRecordPayload(state, record);
+		state.sessionParents = new Map(
+			parents.slice(0, _internals.maxSessionParents),
 		);
+	} else {
+		for (const [child, parent] of parents) {
+			rememberSessionParent(state, child, parent);
+		}
+		applyRecordPayload(state, record);
+	}
+	if (record.kind === 'checkpoint' || record.kind === 'phase_closed') {
+		state.parentIndex = undefined;
 	}
 }
 
@@ -1709,7 +1740,6 @@ function applyRecordPayload(state: LedgerState, record: JournalRecord): void {
 		state.legacyUnverifiableTraceIds.clear();
 		state.phaseLifecycle.clear();
 		state.repairUncertainties.clear();
-		state.sessionParents.clear();
 		state.auditTail = [];
 		if (Array.isArray(memberships)) {
 			for (const value of memberships) {
@@ -1803,6 +1833,9 @@ function applyRecordPayload(state: LedgerState, record: JournalRecord): void {
 						keyOf(membership.trace_id, membership.entry_id),
 						membership,
 					);
+					if (isGateRow(membership)) {
+						state.parentIndex?.gated.add(membership.session_id);
+					}
 					if (record.kind === 'legacy_imported') {
 						state.legacyTraceRegistry.add(membership.trace_id);
 					}
@@ -3847,6 +3880,15 @@ export async function commitDisplayedMembership(
 				(input.task_id !== undefined
 					? findLifecycle({ ...exactScope, task_id: undefined })
 					: undefined);
+			const phaseClosed =
+				input.phase !== undefined &&
+				input.phase !== '' &&
+				ownCloseEventId(closedLifecycle) !== undefined;
+			// The recall that ends a repair of a closed phase must be accepted, or
+			// the gates of the session stay shut. Its rows are closed from the
+			// start, so they cannot open the phase again.
+			const closedByRepair =
+				phaseClosed && repairAnsweredBy(state, input) !== undefined;
 			const trace = await openTrace(paths, state, input.trace_id);
 			for (const entry of input.entries) {
 				const existing = trace.membership(entry.entry_id);
@@ -3876,7 +3918,7 @@ export async function commitDisplayedMembership(
 					});
 					continue;
 				}
-				if (input.phase && ownCloseEventId(closedLifecycle)) {
+				if (phaseClosed && !closedByRepair) {
 					throw new ReceiptStoreError(
 						'receipt_policy_rejected',
 						`cannot add receipt membership to closed lifecycle ${input.session_id}/${input.phase}`,
@@ -3900,6 +3942,7 @@ export async function commitDisplayedMembership(
 					source_link_id: input.source_link_id,
 					exposure_kind: exposureKind,
 					origin: 'v2',
+					...(closedByRepair ? { phase_closed_at: committedAt } : {}),
 				};
 				memberships.push(membership);
 				newMemberships.push(membership);
@@ -5429,6 +5472,7 @@ async function rewriteJournal(
 		emptyTraces: new Map(state.emptyTraces),
 		phaseLifecycle: new Map(state.phaseLifecycle),
 		archiveCommitments: plan.commitments,
+		parentIndex: undefined,
 	};
 	const archivedLegacy = new Set(
 		archives.views.flatMap((view) => [...view.derived.legacyTraceIds]),
@@ -5833,6 +5877,7 @@ export const _internals = {
 	pressureRerunBytes: PRESSURE_RERUN_BYTES,
 	maxLiveClosedLifecycles: MAX_LIVE_CLOSED_LIFECYCLES,
 	maxSessionParents: MAX_SESSION_PARENTS,
+	buildParentIndex,
 	maxArchiveRecords: MAX_ARCHIVE_RECORDS,
 	maxArchiveBytes: MAX_ARCHIVE_BYTES,
 	maxRecoveryJournalBytes: MAX_RECOVERY_JOURNAL_BYTES,
