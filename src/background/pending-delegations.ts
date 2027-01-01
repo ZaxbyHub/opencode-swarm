@@ -6577,6 +6577,33 @@ function hasSettlementSealLog(
 	return latestDigest !== null && latestDigest === digest;
 }
 
+// #4240 R19: true when ANY seal was ever logged for this correlation. A live
+// 'intent' marker may only authorize recovery in the append-to-log window (no
+// log entry yet); once a seal is logged, a surviving intent is stale and must
+// not re-authorize an older or superseded authority.
+function hasAnySettlementSealLogEntry(
+	directory: string,
+	record: BackgroundDelegationRecord,
+): boolean {
+	let lines: string[];
+	try {
+		lines = fs
+			.readFileSync(settlementSealLogPath(directory), 'utf8')
+			.split('\n');
+	} catch {
+		return false;
+	}
+	return lines.some((line) => {
+		if (!line.trim()) return false;
+		try {
+			const entry = JSON.parse(line) as { correlationId: string };
+			return entry.correlationId === record.correlationId;
+		} catch {
+			return false;
+		}
+	});
+}
+
 function commitBackgroundSettlementHead(
 	directory: string,
 	record: BackgroundDelegationRecord,
@@ -6775,18 +6802,21 @@ export async function updateCoderSettlement(
 					// re-signed (mirrors the ingestion policy at the re-seal site).
 					const priorBinding = backgroundSettlementBinding(directory, current);
 					if (!authenticatedHeadExists(priorBinding)) {
-						// #4240 R15/R17/R18: re-seal only with durable proof the seal was
-						// intended for this exact authority — a seal-log entry (a committed
-						// seal whose head was later lost) OR a live 'intent' marker matching
-						// the operationId (the appendRecord-to-seal crash window). A 'sealed'
-						// tombstone, a missing marker, or a mismatched operation all fail
-						// closed, so neither a legacy/altered headless terminal record nor a
-						// stale marker can mint authority.
+						// #4240 R15/R17/R18/R19: re-seal only with durable proof the seal
+						// was intended for this exact authority — a seal-log entry whose
+						// digest is the LATEST for the correlation (a committed seal whose
+						// head was later lost) OR a live 'intent' marker matching the
+						// operationId in the append-to-log window (no log entry yet). A
+						// 'sealed' tombstone, a missing marker, a mismatched operation, or a
+						// surviving intent once any seal is logged all fail closed, so
+						// neither a legacy/altered headless terminal record nor a stale
+						// marker can mint or replay authority.
 						const intent = readSettlementSealIntent(directory, current);
 						const intentProves =
 							intent !== null &&
 							intent.state === 'intent' &&
-							intent.operationId === existing.operationId;
+							intent.operationId === existing.operationId &&
+							!hasAnySettlementSealLogEntry(directory, current);
 						if (hasSettlementSealLog(directory, current) || intentProves) {
 							commitBackgroundSettlementHead(directory, current);
 							consumeSettlementSealIntent(directory, current);

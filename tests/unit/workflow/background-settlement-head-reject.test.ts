@@ -439,4 +439,58 @@ describe('background settlement head rejection (FC-1)', () => {
 			findLatestSettledBackgroundCoderSettlement(directory, taskId),
 		).toEqual({ status: 'ok', settlement: null });
 	});
+
+	test('R19b: a surviving intent cannot re-authorize after a later seal and rollback', async () => {
+		const taskId = '4240.9';
+		const { correlationId, eventId } = await seedClaimedBackgroundRound(taskId);
+		// Clean settle: logs the settle authority, commits the head, consumes the
+		// marker to 'sealed'.
+		const settled = await updateCoderSettlement(directory, correlationId, {
+			operationId: eventId,
+			state: 'settled',
+			observedFiles: [],
+			outcome: { kind: 'shared-root', result: 'ready' },
+		});
+		expect(settled?.coderSettlement?.state).toBe('settled');
+		// Simulate a crash between the head commit and marker consumption: reset
+		// the marker to a live 'intent'.
+		const markerDir = path.join(
+			resolveHiveDataDir(),
+			'stage-b-settlement-seal-intent',
+		);
+		const markerFile = fs
+			.readdirSync(markerDir)
+			.map((name) => path.join(markerDir, name))
+			.find((file) => fs.readFileSync(file, 'utf8').includes(correlationId))!;
+		const marker = JSON.parse(fs.readFileSync(markerFile, 'utf8')) as {
+			state: string;
+			operationId: string;
+		};
+		marker.state = 'intent';
+		fs.writeFileSync(markerFile, `${JSON.stringify(marker)}\n`);
+		// A later ingestion seal logs a NEWER authority, shifting the freshness
+		// boundary past this record's authority.
+		fs.appendFileSync(
+			settlementSealLogFile(),
+			`${JSON.stringify({
+				correlationId,
+				digest: 'newer-authority-digest',
+				sealedAtMs: Date.now(),
+			})}\n`,
+		);
+		// Lose the head; the record's authority is now older than the latest log
+		// entry AND a live intent survives. The retry must NOT re-seal it.
+		fs.unlinkSync(findSettlementHead());
+		const retried = await updateCoderSettlement(directory, correlationId, {
+			operationId: eventId,
+			state: 'settled',
+			observedFiles: [],
+			outcome: { kind: 'shared-root', result: 'ready' },
+		});
+		expect(retried?.coderSettlement?.state).toBe('settled');
+		expect(() => findSettlementHead()).toThrow();
+		expect(
+			findLatestSettledBackgroundCoderSettlement(directory, taskId),
+		).toEqual({ status: 'ok', settlement: null });
+	});
 });
