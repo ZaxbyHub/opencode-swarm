@@ -195,9 +195,10 @@ describe('background settlement head rejection (FC-1)', () => {
 	test('R16: a headless terminal record without a seal-intent marker fails closed', async () => {
 		const taskId = '4240.3';
 		const correlationId = `ses-bg-${taskId}`;
-		// A completed settle+ingestion clears the seal-intent marker after the seal.
+		// A completed settle+ingestion consumes the seal-intent marker to a
+		// 'sealed' tombstone after the seal, so no live 'intent' remains.
 		await seedSettledBackgroundRound(taskId);
-		// Lose the head afterwards; no marker remains to prove an interrupted seal.
+		// Lose the head afterwards; the tombstone proves the seal already landed.
 		fs.unlinkSync(findSettlementHead());
 		const eventId = buildBackgroundCompletionEventId({
 			correlationId,
@@ -212,6 +213,52 @@ describe('background settlement head rejection (FC-1)', () => {
 			outcome: { kind: 'shared-root', result: 'ready' },
 		});
 		// The retry returns the record but mints NO authority: the head stays absent.
+		expect(retried?.coderSettlement?.state).toBe('settled');
+		expect(() => findSettlementHead()).toThrow();
+		expect(
+			findLatestSettledBackgroundCoderSettlement(directory, taskId),
+		).toEqual({ status: 'ok', settlement: null });
+	});
+
+	test('R17: a marker consumed by a successful re-seal cannot re-authorize a later headless retry', async () => {
+		const taskId = '4240.4';
+		const { correlationId, eventId } = await seedClaimedBackgroundRound(taskId);
+		// Crash the seal so the record is appended with a live 'intent' marker.
+		const realRename = fs.renameSync;
+		const spy = spyOn(fs, 'renameSync').mockImplementation(((
+			from: fs.PathLike,
+			to: fs.PathLike,
+		) => {
+			if (String(to).includes('stage-b-evidence-heads'))
+				throw new Error('simulated seal crash');
+			return realRename(from, to);
+		}) as typeof fs.renameSync);
+		const crashed = await updateCoderSettlement(directory, correlationId, {
+			operationId: eventId,
+			state: 'settled',
+			observedFiles: [],
+			outcome: { kind: 'shared-root', result: 'ready' },
+		});
+		spy.mockRestore();
+		expect(crashed).toBeNull();
+		// The retry re-seals and consumes the marker to a 'sealed' tombstone.
+		const resealed = await updateCoderSettlement(directory, correlationId, {
+			operationId: eventId,
+			state: 'settled',
+			observedFiles: [],
+			outcome: { kind: 'shared-root', result: 'ready' },
+		});
+		expect(resealed?.coderSettlement?.state).toBe('settled');
+		expect(findSettlementHead()).toBeTruthy();
+		// Lose the head AGAIN after the successful re-seal. The tombstone now
+		// proves the seal already landed, so a further retry must NOT re-seal.
+		fs.unlinkSync(findSettlementHead());
+		const retried = await updateCoderSettlement(directory, correlationId, {
+			operationId: eventId,
+			state: 'settled',
+			observedFiles: [],
+			outcome: { kind: 'shared-root', result: 'ready' },
+		});
 		expect(retried?.coderSettlement?.state).toBe('settled');
 		expect(() => findSettlementHead()).toThrow();
 		expect(

@@ -6517,13 +6517,14 @@ function commitBackgroundSettlementHead(
 }
 
 /**
- * #4240 R15: durable seal-intent marker. The settle transition writes this
- * marker (keyed by correlationId and bound to the exact authority digest) BEFORE
- * appendRecord and clears it once the head seal lands. A retry that finds an
- * ABSENT head can then re-seal ONLY when the marker proves the interrupted
- * trusted transition targeted this exact authority; otherwise it fails closed, so
- * a legacy or altered headless terminal record can never mint authority out of
- * workspace data.
+ * #4240 R15/R17: durable seal-intent marker. The settle transition writes this
+ * marker (keyed by correlationId, bound to the exact authority digest and the
+ * settle operationId) BEFORE appendRecord, then consumes it to a durable
+ * 'sealed' tombstone once the head seal lands. A retry that finds an ABSENT head
+ * can re-seal ONLY when the marker is present, still 'intent', and matches the
+ * record's operationId; otherwise it fails closed. So neither a legacy/altered
+ * headless terminal record nor a marker surviving a successful seal can mint
+ * authority out of workspace data.
  */
 const SETTLEMENT_SEAL_INTENT_DIR = 'stage-b-settlement-seal-intent';
 
@@ -6546,6 +6547,13 @@ function settlementSealIntentPath(
 	);
 }
 
+interface SettlementSealIntent {
+	correlationId: string;
+	operationId: string;
+	createdAtMs: number;
+	state: 'intent' | 'sealed';
+}
+
 function writeSettlementSealIntent(
 	directory: string,
 	record: BackgroundDelegationRecord,
@@ -6559,25 +6567,50 @@ function writeSettlementSealIntent(
 			correlationId: record.correlationId,
 			operationId,
 			createdAtMs: Date.now(),
+			state: 'intent' as const,
 		})}\n`,
 	);
 }
 
-function hasSettlementSealIntent(
+function readSettlementSealIntent(
 	directory: string,
 	record: BackgroundDelegationRecord,
-): boolean {
-	return fs.existsSync(settlementSealIntentPath(directory, record));
+): SettlementSealIntent | null {
+	try {
+		return JSON.parse(
+			fs.readFileSync(settlementSealIntentPath(directory, record), 'utf8'),
+		) as SettlementSealIntent;
+	} catch {
+		return null;
+	}
 }
 
-function clearSettlementSealIntent(
+// #4240 R17: consume the marker by rewriting it to a durable 'sealed' tombstone,
+// so a marker that survives a successful seal can never re-authorize a later
+// headless retry. If the tombstone write fails, remove the marker instead, so a
+// failed consumption never leaves a stale 'intent' behind either.
+function consumeSettlementSealIntent(
 	directory: string,
 	record: BackgroundDelegationRecord,
 ): void {
+	const file = settlementSealIntentPath(directory, record);
+	const prior = readSettlementSealIntent(directory, record);
 	try {
-		fs.unlinkSync(settlementSealIntentPath(directory, record));
+		fs.writeFileSync(
+			file,
+			`${JSON.stringify({
+				correlationId: record.correlationId,
+				operationId: prior?.operationId ?? '',
+				createdAtMs: prior?.createdAtMs ?? Date.now(),
+				state: 'sealed' as const,
+			})}\n`,
+		);
 	} catch {
-		/* best effort */
+		try {
+			fs.unlinkSync(file);
+		} catch {
+			/* best effort */
+		}
 	}
 }
 
@@ -6667,13 +6700,20 @@ export async function updateCoderSettlement(
 					// re-signed (mirrors the ingestion policy at the re-seal site).
 					const priorBinding = backgroundSettlementBinding(directory, current);
 					if (!authenticatedHeadExists(priorBinding)) {
-						// #4240 R15: re-seal only when the durable seal-intent marker proves
-						// the interrupted trusted transition targeted this exact authority.
-						// A legacy or altered headless terminal record has no marker, so it
-						// fails closed instead of minting authority from workspace data.
-						if (hasSettlementSealIntent(directory, current)) {
+						// #4240 R15/R17: re-seal only when the durable seal-intent marker
+						// proves the interrupted trusted transition targeted this exact
+						// authority AND is still unconsumed ('intent'). A 'sealed'
+						// tombstone, a missing marker, or a marker for a different
+						// operation all fail closed, so neither a legacy/altered headless
+						// terminal record nor a stale marker can mint authority.
+						const intent = readSettlementSealIntent(directory, current);
+						if (
+							intent !== null &&
+							intent.state === 'intent' &&
+							intent.operationId === existing.operationId
+						) {
 							commitBackgroundSettlementHead(directory, current);
-							clearSettlementSealIntent(directory, current);
+							consumeSettlementSealIntent(directory, current);
 						}
 					}
 					result = current;
@@ -6777,7 +6817,9 @@ export async function updateCoderSettlement(
 				// head so the recovery consumer can reject forged/modified/replayed state.
 				if (sealsSettlement) {
 					commitBackgroundSettlementHead(directory, next);
-					clearSettlementSealIntent(directory, next);
+					// #4240 R17: consume the marker to a 'sealed' tombstone so a marker
+					// surviving this successful seal cannot re-authorize a later retry.
+					consumeSettlementSealIntent(directory, next);
 				}
 				maybeCompactDelegationsLocked(directory);
 				result = next;
