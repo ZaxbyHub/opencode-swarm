@@ -224,6 +224,12 @@ const STORE_LOCK_TASK = 'background-delegations';
 const FALLBACK_LOCK_TASK = 'background-delegation-fallback';
 const RESERVATION_LOCK_TASK = 'background-coder-reservations';
 const ADVISORY_PREPARE_LEASE_MS = 30_000;
+/**
+ * #4331: the text is already in the request when its offer is counted, so the
+ * request must not wait long for the store. A missed count is safe: the notice
+ * is offered again.
+ */
+const ADVISORY_OFFER_LOCK_TIMEOUT_MS = 2_000;
 const INGESTION_CLAIM_LEASE_MS = 30_000;
 
 /**
@@ -1049,6 +1055,13 @@ export interface BackgroundAdvisoryInboxEntry {
 	message: string;
 	createdAt: number;
 	preparation?: BackgroundAdvisoryPreparation;
+	/**
+	 * Delivered entry: when it was delivered. Pending entry: when its text was
+	 * first inserted into a request, so the next insertion delivers it (#4331,
+	 * maintainer decision "After two offers"). The host does not store inserted
+	 * text, so a later request cannot prove that it was shown. Not a new field:
+	 * the schema is strict, and older builds would reject the row.
+	 */
 	deliveredAt?: number;
 }
 
@@ -3130,6 +3143,36 @@ export function isUnsettledWorktreeOwner(
 }
 
 /**
+ * #4331: two readers need a body that a closed summary drops, after the parent
+ * notice was delivered. The proof of a manual retry approval reads the verdict
+ * text of a sounding board; with a task and without the text, it would accept a
+ * REJECTED verdict. `pre_check_batch` reads the change context of a coder round
+ * that was settled wrongly (never of a cancelled or rejected one). Bounded by
+ * the time that an unread notice kept these records full before.
+ */
+function hasBodyReaderAfterDelivery(
+	record: BackgroundDelegationRecord,
+	now: number,
+): boolean {
+	const terminal = record.terminalResult;
+	if (
+		!terminal ||
+		now - terminal.recordedAt >= STALE_TERMINAL_ADVISORY_TTL_MS
+	) {
+		return false;
+	}
+	if (record.normalizedAgent === 'critic_sounding_board') {
+		return terminal.status === 'completed';
+	}
+	return (
+		record.normalizedAgent === 'coder' &&
+		record.taskChangeContext !== undefined &&
+		terminal.status !== 'cancelled' &&
+		terminal.status !== 'rejected'
+	);
+}
+
+/**
  * A record stays FULL in the checkpoint while any consumer still derives
  * behavior from its bodies: non-terminal, pending advisory, unfinished coder
  * settlement, unsettled worktree ownership, or admission-active coder owner
@@ -3137,7 +3180,8 @@ export function isUnsettledWorktreeOwner(
  * predicate so compaction never changes a consumer's view of live state),
  * or a drivable un-consumed ingestion ({@link hasDrivableUnconsumedIngestion}:
  * the re-drive ingests from the record's own result body, which a closed
- * summary drops).
+ * summary drops), or a body that is still read after delivery
+ * ({@link hasBodyReaderAfterDelivery}).
  */
 function isCheckpointLiveRecord(
 	record: BackgroundDelegationRecord,
@@ -3155,7 +3199,7 @@ function isCheckpointLiveRecord(
 		return true;
 	}
 	if (isActiveCoderOwner(record)) return true;
-	return false;
+	return hasBodyReaderAfterDelivery(record, now);
 }
 
 /** Most protected first: selection keeps in this order, pruning deletes in reverse. */
@@ -7426,7 +7470,7 @@ export async function putPendingBackgroundAdvisory(
 					...current,
 					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
 					advisoryInbox: parsed.data,
-					updatedAt: createdAt,
+					updatedAt: Math.max(createdAt, current.updatedAt + 1),
 				};
 				appendRecord(directory, next);
 				maybeCompactDelegationsLocked(directory);
@@ -7500,7 +7544,7 @@ export async function replacePendingBackgroundAdvisory(
 					...current,
 					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
 					advisoryInbox: parsed.data,
-					updatedAt: createdAt,
+					updatedAt: Math.max(createdAt, current.updatedAt + 1),
 				};
 				appendRecord(directory, next);
 				maybeCompactDelegationsLocked(directory);
@@ -8390,6 +8434,7 @@ export async function expireStaleTerminalAdvisories(
 											state: 'pending' as const,
 											message: inbox.message,
 											createdAt: inbox.createdAt,
+											deliveredAt: inbox.deliveredAt,
 										} satisfies BackgroundAdvisoryInboxEntry,
 									],
 								}),
@@ -9379,7 +9424,7 @@ export async function putTerminalCloseoutAdvisory(
 					...current,
 					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
 					closeoutAdvisories: [...existing, parsed.data],
-					updatedAt: createdAt,
+					updatedAt: Math.max(createdAt, current.updatedAt + 1),
 				};
 				appendRecord(directory, next);
 				maybeCompactDelegationsLocked(directory);
@@ -9404,24 +9449,30 @@ export interface PreparePendingBackgroundAdvisoriesOptions {
 
 /**
  * `updatedAt` for a write that only takes or returns the delivery lease of an
- * advisory. For a closeout advisory it is bookkeeping on a closed record: `now`
+ * advisory or counts its offer. For a closeout advisory it is bookkeeping on a
+ * closed record: `now`
  * would restart the 72 h window each time. The `+ 1` is needed: the fold admits
  * only a strictly newer line, and an event with an equal payload is dropped as
  * already written. A record with a pending `advisoryInbox` slot is live, so the
- * window does not apply to it.
+ * window does not apply to it; it still needs a strictly newer line when two
+ * writes share one millisecond.
  */
 function advisoryLeaseUpdatedAt(
 	record: BackgroundDelegationRecord,
 	slot: 'advisoryInbox' | 'closeoutAdvisories',
 	now: number,
 ): number {
-	return slot === 'closeoutAdvisories' ? record.updatedAt + 1 : now;
+	return slot === 'closeoutAdvisories'
+		? record.updatedAt + 1
+		: Math.max(now, record.updatedAt + 1);
 }
 
 /**
- * Lease pending entries for one synchronous message transform. Expired leases are
- * reclaimable after restart; delivery is committed only when a later host
- * transform reflects the injected text back as conversation history.
+ * Lease one pending entry for one message transform. The entry with the fewest
+ * offers goes first, then the oldest: every notice is offered once before any
+ * notice repeats (#4331). Expired leases are reclaimable after restart. The
+ * caller reports the result with {@link commitPreparedBackgroundAdvisoryOffers}
+ * or {@link releasePreparedBackgroundAdvisories}.
  */
 export async function preparePendingBackgroundAdvisories(
 	directory: string,
@@ -9444,77 +9495,77 @@ export async function preparePendingBackgroundAdvisories(
 			async () => {
 				const records = loadRecordsForWrite(directory);
 				if (records === null) return;
-				for (const current of records) {
-					// One entry per transaction keeps acknowledgement atomic in the
-					// append-only ledger; subsequent turns drain subsequent entries.
-					if (prepared.length >= 1) break;
-					// r13 (P2-2): candidates include the single-slot terminal
-					// advisory AND the bounded closeout advisory list — one
-					// terminal may carry several distinct durable messages.
-					const candidates: Array<{
-						entry: BackgroundAdvisoryInboxEntry;
-						slot: 'advisoryInbox' | 'closeoutAdvisories';
-						index: number;
-					}> = [];
-					if (current.advisoryInbox) {
-						candidates.push({
-							entry: current.advisoryInbox,
-							slot: 'advisoryInbox',
-							index: 0,
-						});
-					}
-					for (
-						let index = 0;
-						index < (current.closeoutAdvisories ?? []).length;
-						index++
+				// Candidates include the single-slot terminal advisory AND the
+				// bounded closeout advisory list (r13 P2-2): one terminal may
+				// carry several distinct durable messages.
+				const candidates: Array<{
+					record: BackgroundDelegationRecord;
+					entry: BackgroundAdvisoryInboxEntry;
+					slot: 'advisoryInbox' | 'closeoutAdvisories';
+					index: number;
+				}> = [];
+				const consider = (
+					record: BackgroundDelegationRecord,
+					entry: BackgroundAdvisoryInboxEntry,
+					slot: 'advisoryInbox' | 'closeoutAdvisories',
+					index: number,
+				): void => {
+					if (
+						entry.parentSessionId !== parentSessionId ||
+						entry.state !== 'pending' ||
+						(entry.preparation &&
+							entry.preparation.id !== options.preparationId &&
+							entry.preparation.leaseExpiresAt > now)
 					) {
-						const entry = current.closeoutAdvisories?.[index];
-						if (entry) {
-							candidates.push({ entry, slot: 'closeoutAdvisories', index });
-						}
+						return;
 					}
-					for (const candidate of candidates) {
-						const advisory = candidate.entry;
-						if (
-							advisory.parentSessionId !== parentSessionId ||
-							advisory.state !== 'pending'
-						) {
-							continue;
-						}
-						if (
-							advisory.preparation &&
-							advisory.preparation.id !== options.preparationId &&
-							advisory.preparation.leaseExpiresAt > now
-						) {
-							continue;
-						}
-						const nextAdvisory: BackgroundAdvisoryInboxEntry = {
-							...advisory,
-							preparation: {
-								id: options.preparationId,
-								preparedAt: now,
-								leaseExpiresAt: now + leaseMs,
-							},
-						};
-						const next: BackgroundDelegationRecord = {
-							...current,
-							schemaVersion: current.schemaVersion === 4 ? 4 : 3,
-							updatedAt: advisoryLeaseUpdatedAt(current, candidate.slot, now),
-							...(candidate.slot === 'advisoryInbox'
-								? { advisoryInbox: nextAdvisory }
-								: {
-										closeoutAdvisories: (current.closeoutAdvisories ?? []).map(
-											(entry, index) =>
-												index === candidate.index ? nextAdvisory : entry,
-										),
-									}),
-						};
-						appendRecord(directory, next);
-						maybeCompactDelegationsLocked(directory);
-						prepared.push(nextAdvisory);
-						break;
+					candidates.push({ record, entry, slot, index });
+				};
+				for (const record of records) {
+					if (record.advisoryInbox) {
+						consider(record, record.advisoryInbox, 'advisoryInbox', 0);
+					}
+					for (const [index, entry] of (
+						record.closeoutAdvisories ?? []
+					).entries()) {
+						consider(record, entry, 'closeoutAdvisories', index);
 					}
 				}
+				// The sort is stable, so equal entries keep the record order.
+				candidates.sort(
+					(left, right) =>
+						Number(left.entry.deliveredAt !== undefined) -
+							Number(right.entry.deliveredAt !== undefined) ||
+						left.entry.createdAt - right.entry.createdAt,
+				);
+				// One entry per transaction keeps the append-only ledger atomic;
+				// subsequent requests drain subsequent entries.
+				const chosen = candidates[0];
+				if (!chosen) return;
+				const nextAdvisory: BackgroundAdvisoryInboxEntry = {
+					...chosen.entry,
+					preparation: {
+						id: options.preparationId,
+						preparedAt: now,
+						leaseExpiresAt: now + leaseMs,
+					},
+				};
+				appendRecord(directory, {
+					...chosen.record,
+					schemaVersion: chosen.record.schemaVersion === 4 ? 4 : 3,
+					updatedAt: advisoryLeaseUpdatedAt(chosen.record, chosen.slot, now),
+					...(chosen.slot === 'advisoryInbox'
+						? { advisoryInbox: nextAdvisory }
+						: {
+								closeoutAdvisories: (
+									chosen.record.closeoutAdvisories ?? []
+								).map((entry, index) =>
+									index === chosen.index ? nextAdvisory : entry,
+								),
+							}),
+				});
+				maybeCompactDelegationsLocked(directory);
+				prepared.push(nextAdvisory);
 			},
 		);
 		return prepared;
@@ -9526,11 +9577,13 @@ export async function preparePendingBackgroundAdvisories(
 	}
 }
 
+/** End a delivery lease: `offered` counts the insertion, `released` does not. */
 async function releaseBackgroundAdvisoryPreparation(
 	directory: string,
 	parentSessionId: string,
 	preparationId: string,
 	eventIds: readonly string[],
+	outcome: 'released' | 'offered',
 ): Promise<boolean> {
 	const uniqueEventIds = [...new Set(eventIds)];
 	if (!parentSessionId || !preparationId || uniqueEventIds.length !== 1) {
@@ -9545,7 +9598,8 @@ async function releaseBackgroundAdvisoryPreparation(
 			async () => {
 				const records = loadRecordsForWrite(directory);
 				if (records === null) return false;
-				// r13 (P2-2): release covers both advisory slots.
+				// r13 (P2-2): release covers both advisory slots. The lease is part of
+				// the match: a rehomed entry can have the event id of a newer slot.
 				const byEvent = new Map<
 					string,
 					{
@@ -9559,7 +9613,8 @@ async function releaseBackgroundAdvisoryPreparation(
 					if (current.advisoryInbox) {
 						const advisory = current.advisoryInbox;
 						if (
-							advisory?.parentSessionId === parentSessionId &&
+							advisory.parentSessionId === parentSessionId &&
+							advisory.preparation?.id === preparationId &&
 							uniqueEventIds.includes(advisory.eventId)
 						) {
 							byEvent.set(advisory.eventId, {
@@ -9579,6 +9634,7 @@ async function releaseBackgroundAdvisoryPreparation(
 						if (
 							entry &&
 							entry.parentSessionId === parentSessionId &&
+							entry.preparation?.id === preparationId &&
 							uniqueEventIds.includes(entry.eventId)
 						) {
 							byEvent.set(entry.eventId, {
@@ -9604,24 +9660,29 @@ async function releaseBackgroundAdvisoryPreparation(
 					const found = byEvent.get(eventId);
 					if (!found) return false;
 					const now = Date.now();
+					const { preparation: _endedLease, ...unleased } = found.entry;
+					const ended: BackgroundAdvisoryInboxEntry =
+						outcome === 'released'
+							? unleased
+							: {
+									...unleased,
+									state:
+										unleased.deliveredAt === undefined
+											? 'pending'
+											: 'delivered',
+									deliveredAt: now,
+								};
 					const next: BackgroundDelegationRecord = {
 						...found.record,
 						schemaVersion: found.record.schemaVersion === 4 ? 4 : 3,
 						updatedAt: advisoryLeaseUpdatedAt(found.record, found.slot, now),
 						...(found.slot === 'advisoryInbox'
-							? {
-									advisoryInbox: {
-										...found.entry,
-										preparation: undefined,
-									},
-								}
+							? { advisoryInbox: ended }
 							: {
 									closeoutAdvisories: (
 										found.record.closeoutAdvisories ?? []
 									).map((entry, index) =>
-										index === found.index
-											? { ...entry, preparation: undefined }
-											: entry,
+										index === found.index ? ended : entry,
 									),
 								}),
 					};
@@ -9630,19 +9691,21 @@ async function releaseBackgroundAdvisoryPreparation(
 				maybeCompactDelegationsLocked(directory);
 				return true;
 			},
+			outcome === 'offered' ? ADVISORY_OFFER_LOCK_TIMEOUT_MS : undefined,
 		);
 	} catch (err) {
 		logger.warn(
-			`[background] releasePreparedBackgroundAdvisories failed: ${err instanceof Error ? err.message : String(err)}`,
+			`[background] ending an advisory delivery lease (${outcome}) failed: ${err instanceof Error ? err.message : String(err)}`,
 		);
 		return false;
 	}
 }
 
 /**
- * Commit delivery only after a later host transform reflects the exact advisory
- * text back in conversation history. This is the first boundary at which the
- * plugin can prove that a prior transform result escaped the process.
+ * Commit delivery early when a request already carries the exact advisory text
+ * in its history: that proves an earlier insertion reached the host. Current
+ * hosts do not store inserted guidance, so the offer count is the normal path
+ * ({@link commitPreparedBackgroundAdvisoryOffers}).
  */
 export async function acknowledgeObservedBackgroundAdvisories(
 	directory: string,
@@ -9713,7 +9776,7 @@ export async function acknowledgeObservedBackgroundAdvisories(
 					let next: BackgroundDelegationRecord = {
 						...current,
 						schemaVersion: current.schemaVersion === 4 ? 4 : 3,
-						updatedAt: now,
+						updatedAt: Math.max(now, current.updatedAt + 1),
 					};
 					for (const candidate of toDeliver) {
 						const delivered: BackgroundAdvisoryInboxEntry = {
@@ -9762,6 +9825,29 @@ export async function releasePreparedBackgroundAdvisories(
 		parentSessionId,
 		preparationId,
 		eventIds,
+		'released',
+	);
+}
+
+/**
+ * Count one offer of a prepared advisory. Call it only after the text is in the
+ * request; a rolled-back insertion goes to
+ * {@link releasePreparedBackgroundAdvisories}. The second offer marks the
+ * advisory delivered. False when nothing was counted: the notice stays pending
+ * and is offered again.
+ */
+export async function commitPreparedBackgroundAdvisoryOffers(
+	directory: string,
+	parentSessionId: string,
+	preparationId: string,
+	eventIds: readonly string[],
+): Promise<boolean> {
+	return releaseBackgroundAdvisoryPreparation(
+		directory,
+		parentSessionId,
+		preparationId,
+		eventIds,
+		'offered',
 	);
 }
 
@@ -12096,7 +12182,9 @@ async function reconcileLegacyCoderSettlements(
 					`coder task ${record.evidenceTaskId ?? record.planTaskId ?? 'unknown'} ` +
 					'legacy coder settlement requires manual recovery; run /swarm recover for this task (or /swarm reset-session).';
 				let advisoryRecorded = false;
-				if (advisory?.state === 'pending') {
+				// The interim notice can be delivered already (#4331); the slot is
+				// still taken, so only a replacement can publish the final one.
+				if (advisory) {
 					const replaced = await replacePendingBackgroundAdvisory(
 						directory,
 						record.correlationId,

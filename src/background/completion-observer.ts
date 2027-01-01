@@ -74,6 +74,7 @@ import {
 	claimTerminalResult,
 	clearLegacyCoderSettlementTransferPending,
 	closeRecoveredCoderSettlement,
+	commitPreparedBackgroundAdvisoryOffers,
 	type DurableIngestionOutcome,
 	findDelegationForCompletion,
 	formatBackgroundCompletionAdvisory,
@@ -429,6 +430,11 @@ export function createBackgroundCompletionObserver(opts: {
 		parentSessionId: string,
 		observedTexts: readonly string[],
 	) => Promise<number>;
+	/** Count an offer after the prepared text is in the request (#4331). */
+	commitAdvisoryOffers: (
+		parentSessionId: string,
+		prepared: PreparedBackgroundAdvisories,
+	) => Promise<boolean>;
 	releaseAdvisories: (
 		parentSessionId: string,
 		prepared: PreparedBackgroundAdvisories,
@@ -2442,6 +2448,13 @@ export function createBackgroundCompletionObserver(opts: {
 				directory,
 				parentSessionId,
 				observedTexts,
+			),
+		commitAdvisoryOffers: (parentSessionId, prepared) =>
+			commitPreparedBackgroundAdvisoryOffers(
+				directory,
+				parentSessionId,
+				prepared.preparationId,
+				prepared.eventIds,
 			),
 		releaseAdvisories: (parentSessionId, prepared) =>
 			releasePreparedBackgroundAdvisories(

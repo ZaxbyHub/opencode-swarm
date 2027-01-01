@@ -2907,13 +2907,9 @@ async function initializeOpenCodeSwarm(
 			// them onto the parent session's pendingAdvisoryMessages and relied
 			// on the guardrails drain — which requires an in-memory
 			// agentSessions entry AND an architect-classified session. The
-			// incident session (a v2 host main session whose seeding events were
-			// never observed by this process) had neither, so every durable
-			// advisory — including the #4014 stale reason+remedy notices — sat
-			// at state=pending forever and the parent only learned of lost
-			// verdicts by polling check_gate_status. The durable record itself
-			// proves this session is a swarm parent; the injection no longer
-			// depends on session-state identity or classification.
+			// incident session (a v2 host main session) had neither, so every
+			// durable advisory sat at state=pending forever. The durable record
+			// itself proves this session is a swarm parent.
 			const carrier = ensureGuidanceCarrier(
 				(output.messages ?? []) as unknown as GuidanceMessage[],
 				'background-advisories',
@@ -2921,8 +2917,7 @@ async function initializeOpenCodeSwarm(
 			// Same hygiene the guardrails drain applies at its choke point: drop
 			// blank entries, collapse exact duplicates, and bound the block
 			// keep-latest by bytes. The [ADVISORIES] wrapper format is
-			// load-bearing — acknowledgeObservedBackgroundAdvisories parses it to
-			// commit delivery once a later request reflects the text back.
+			// load-bearing: acknowledgeObservedBackgroundAdvisories parses it.
 			const seenAdvisories = new Set<string>();
 			const cleanedAdvisories: string[] = [];
 			for (const message of prepared.messages) {
@@ -2962,6 +2957,11 @@ async function initializeOpenCodeSwarm(
 			if (!delivered) {
 				throw new Error('durable background advisory insertion failed');
 			}
+			// #4331: count the offer only now; the second one delivers it.
+			await backgroundCompletionObserver.commitAdvisoryOffers(
+				mctx.sessionID,
+				prepared,
+			);
 		} catch (error) {
 			// Restore guardrails-specific session flags to their pre-guardrails
 			// state so a retry does not skip one-shot advisories (PRR-001).
