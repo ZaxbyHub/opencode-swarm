@@ -249,6 +249,33 @@ describe('a repaired journal above the new-receipt limit (#4364)', () => {
 		});
 	}
 
+	test('only the recall that ends the repair says to answer without the task', async () => {
+		const directory = phaseProject('receipt-4364-recall-twice-');
+		fs.appendFileSync(receiptFile(directory, JOURNAL), 'torn');
+		writeLesson(directory);
+		const { repair_id } = (await runRepair(directory, '1.1')) as {
+			repair_id: string;
+		};
+		const proof = {
+			repair_id,
+			phase: PHASE,
+			task_id: '1.1',
+			scope_complete: true,
+		};
+		const ending = await recall(directory, proof);
+		expect(ending.receipt_note).toContain('Do not give task_id');
+		expect(
+			await fileAnswer(directory, ending.trace_id as string, LESSON),
+		).toMatchObject({ recorded: true });
+		// The same call again is a plain recall, and its receipts name the task.
+		const again = await recall(directory, proof);
+		expect(again).toMatchObject({ total: 1 });
+		expect(again).not.toHaveProperty('receipt_note');
+		expect(
+			await fileAnswer(directory, again.trace_id as string, LESSON, '1.1'),
+		).toMatchObject({ recorded: true });
+	});
+
 	test('a phase that is not in the plan has no supported step, and the text says so', async () => {
 		const directory = phaseProject('receipt-4364-no-such-phase-');
 		await show(directory, {

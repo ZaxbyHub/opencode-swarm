@@ -197,6 +197,7 @@ export const knowledge_recall: ReturnType<typeof createSwarmTool> =
 			});
 
 			const sessionId = ctx?.sessionID ?? 'unknown';
+			let taskDropped = false;
 			if (results.length > 0) {
 				const membership = await commitDisplayedMembership(directory, {
 					trace_id,
@@ -230,6 +231,10 @@ export const knowledge_recall: ReturnType<typeof createSwarmTool> =
 							: membership.detail,
 					});
 				}
+				// Only the recall that ends a repair is stored without its task.
+				taskDropped =
+					repairReevaluation?.task_id !== undefined &&
+					membership.memberships.every((row) => row.task_id === undefined);
 			} else {
 				const empty = await commitEmptyRetrieval(directory, {
 					trace_id,
@@ -301,7 +306,7 @@ export const knowledge_recall: ReturnType<typeof createSwarmTool> =
 				total: scored.length,
 				trace_id,
 			};
-			if (repairReevaluation?.task_id && scored.length > 0) {
+			if (taskDropped) {
 				result.receipt_note =
 					'These receipts are for the whole phase, not for one task. Do not give task_id when you answer them with knowledge_receipt.';
 			}

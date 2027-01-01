@@ -6,6 +6,11 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import { closeAllProjectDbs } from '../../../src/db/project-db.js';
+import { DEFAULT_KNOWLEDGE_APPLICATION_CONFIG } from '../../../src/hooks/knowledge-application.js';
+import {
+	knowledgeApplicationGateBefore,
+	knowledgeApplicationTransformScan,
+} from '../../../src/hooks/knowledge-application-gate.js';
 import {
 	_internals,
 	commitDisplayedMembership,
@@ -289,6 +294,84 @@ describe('the recall of a repaired phase that was closed (#4364)', () => {
 			).toContain('closed lifecycle');
 		});
 	}
+});
+
+test('a repair of closed phase 1 while the plan is at phase 2, in enforce mode (#4364)', async () => {
+	const directory = phaseProject('receipt-4364-at-phase-2-');
+	writeRetroBundle(directory, 2);
+	writeGateEvidence(directory, 2);
+	expect(await completePhase(directory, 'architect')).toMatchObject({
+		success: true,
+	});
+	writePlan(directory, 'Receipt plan', 2);
+	for (let index = 0; index < 3; index++) {
+		await show(
+			directory,
+			critical(`own-${index}`, 2, '2.1', 'x'.repeat(20_000)),
+		);
+	}
+	fs.appendFileSync(receiptFile(directory, JOURNAL), 'torn');
+	_internals.exposureJournalBytes = 40_000;
+	_internals.newReceiptReserveBytes = 5_000;
+	_internals.journalHighBytes = 1_000;
+	_internals.journalLowBytes = 500;
+	writeLesson(directory);
+	const gate = () =>
+		knowledgeApplicationGateBefore(
+			directory,
+			{ tool: 'phase_complete', agent: 'architect', sessionID: 'architect' },
+			{ ...DEFAULT_KNOWLEDGE_APPLICATION_CONFIG, mode: 'enforce' },
+		);
+
+	const { next_step: step } = (await runRepair(directory)) as {
+		next_step: string;
+	};
+	expect(step).toContain('phase 2 (3 receipts');
+	const recalled = await recall(
+		directory,
+		JSON.parse(RECALL.exec(step)?.[1] as string),
+	);
+	expect(recalled).toMatchObject({ total: 1 });
+	const [row] = await openRecallRows(directory);
+	expect(row).toMatchObject({ phase: PHASE, phase_id: undefined });
+	await expect(gate()).rejects.toThrow('own-0:own-0');
+	const text = [0, 1, 2]
+		.map((index) => `KNOWLEDGE_APPLIED:own-${index}:own-${index}`)
+		.join('\n');
+	await knowledgeApplicationTransformScan(
+		directory,
+		{
+			messages: [
+				{
+					info: { role: 'assistant', agent: 'architect' },
+					parts: [{ type: 'text', text }],
+				},
+			],
+		},
+		'architect',
+	);
+	await gate();
+	// The directive of the recall is of phase 1, so it blocks that phase only.
+	writePlan(directory, 'Receipt plan');
+	const trace = recalled.trace_id as string;
+	expect((await completePhase(directory, 'architect')).message).toContain(
+		`- ${trace}/${LESSON}: no terminal`,
+	);
+	writePlan(directory, 'Receipt plan', 2);
+	expect(await completePhase(directory, 'architect', 2)).toMatchObject({
+		success: true,
+	});
+	const freed = await runRepair(directory);
+	expect(freed).toMatchObject({ success: true });
+	expect(freed).not.toHaveProperty('next_step');
+	unwrap(await next(directory));
+	expect(await fileAnswer(directory, trace, LESSON)).toMatchObject({
+		recorded: true,
+	});
+	writePlan(directory, 'Receipt plan');
+	expect(await completePhase(directory, 'architect')).toMatchObject({
+		success: true,
+	});
 });
 
 describe('a journal that answered rows of a closed phase fill (#4364)', () => {
