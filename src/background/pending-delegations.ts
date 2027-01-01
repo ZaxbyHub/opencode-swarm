@@ -9424,7 +9424,7 @@ export async function putTerminalCloseoutAdvisory(
 					...current,
 					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
 					closeoutAdvisories: [...existing, parsed.data],
-					updatedAt: createdAt,
+					updatedAt: Math.max(createdAt, current.updatedAt + 1),
 				};
 				appendRecord(directory, next);
 				maybeCompactDelegationsLocked(directory);

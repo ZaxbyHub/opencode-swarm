@@ -184,13 +184,22 @@ describe('advisory offer count (#4331)', () => {
 		expect(inbox()?.state).toBe('pending');
 	}, 20_000);
 
-	test('a replacement is newer than the offers of the same millisecond', async () => {
+	test('new notices are newer than the offers of the same millisecond', async () => {
 		for (const lease of ['one', 'two']) {
 			await prepare(lease);
 			await commit(lease);
 		}
-		const before = findByCorrelationId(directory, LANE)?.updatedAt ?? 0;
-		expect(before).toBeGreaterThan(clock);
+		const updatedAt = () =>
+			findByCorrelationId(directory, LANE)?.updatedAt ?? 0;
+		const offered = updatedAt();
+		expect(offered).toBeGreaterThan(clock);
+		await putTerminalCloseoutAdvisory(directory, LANE, {
+			eventId: 'closeout',
+			parentSessionId: PARENT,
+			message: 'closeout step failed',
+		});
+		const before = updatedAt();
+		expect(before).toBeGreaterThan(offered);
 		const final = 'explorer lane requires manual recovery';
 		await replacePendingBackgroundAdvisory(directory, LANE, {
 			eventId: EVENT_ID,
@@ -198,9 +207,7 @@ describe('advisory offer count (#4331)', () => {
 			message: final,
 		});
 		expect(inbox()).toMatchObject({ state: 'pending', message: final });
-		expect(findByCorrelationId(directory, LANE)?.updatedAt).toBeGreaterThan(
-			before,
-		);
+		expect(updatedAt()).toBeGreaterThan(before);
 	});
 
 	test('two entries with one event id are counted by their own lease', async () => {
