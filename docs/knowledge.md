@@ -603,14 +603,25 @@ The journal must stay readable, so rows leave it by these rules. Grace is
 
 | Row | Leaves the journal |
 |---|---|
-| Critical, with a phase that the row's own session did not close | Never. It can still block a gate. |
+| Critical, with a phase that the row's own session did not close | Never. It can still block a gate. The next row is the one exception. |
+| Critical, in a lane child session whose parent closed the phase | After grace |
 | Critical architect directive, not closed | Never. It can still block a gate. |
 | Phase closed for the row | After grace |
 | Not critical, phase closed by another session after the row was written (for example, a lane row of a child session) | After grace |
 | No phase, any other row | After grace, at least 7 days |
 | Not critical, phase never closed | After grace, at least 30 days |
 
-One exception: while a session holds an open critical architect directive, the
+A lane child never closes a phase itself. Its parent does that for it, and only
+when the parent is proven: the record of a critical row names the direct parent
+of the session. The plugin takes it from the host events, then from the
+delegation record, then from the host (one second at most). The row stays in the
+journal when no parent is recorded, when two different parents are recorded, or
+when the child has gates of its own: it was shown architect directives or closed
+a phase itself, also when only an archive file still shows that. Rows of a
+grandchild stay too. A row that the child gets after the close stays until the
+parent closes the phase again.
+
+While a session holds an open critical architect directive, the
 architect directives of its newest phase and task stay too, critical or not. The
 application gate needs them to select the current scope.
 
@@ -623,9 +634,16 @@ limit.
 An answer can arrive after its row was archived. The ledger finds the row in the
 archive files, validates it as usual, and brings it back to the journal with the
 answer. New receipts are refused at 28 MiB, which keeps 4 MiB free for answers
-and phase closes. Everything is refused at the 32 MiB read limit. If rows that
-can still block a gate fill the journal to 28 MiB on their own, repair cannot
-free space.
+and phase closes. Everything is refused at the 32 MiB read limit.
+
+Rows that can still block a gate can fill the journal to 28 MiB on their own.
+Repair cannot move those. The refusal and the repair result then name the next
+step: the session and the phase to close. In that session, answer the open
+critical directives, run `phase_complete` for the phase, and then run the repair.
+An answer alone frees no space. `phase_complete` succeeds only for a phase of the
+current plan without unfinished tasks. If no phase close can free enough space,
+the text says that no supported step exists. To repeat the repair does not help
+then.
 
 Each process reads the archive files once, before it takes the receipt lock, and
 keeps an index of them in memory. The first receipt call takes longer as the
@@ -633,7 +651,10 @@ history grows. A test with 195,000 archived rows needed about 16 seconds and
 220 MB. Later calls in that process took about 0.2 seconds.
 
 Never delete or edit an archive file. If one is missing or damaged, every receipt
-write fails and repair cannot rebuild it. Restore the file from a backup.
+write fails and repair cannot rebuild it. Repair names the file and changes no
+receipt file. Restore a copy that holds every row committed so far, then run the
+repair again. An older copy of the newest archive file does not match, because
+that file still grows. Only a full file never changes.
 
 Do not downgrade the plugin after this version has written to a project. Older
 versions can report the receipt store as corrupt. Do not keep an older version
@@ -649,8 +670,26 @@ phase and session with a substantive reason. Repair of readable authority
 rebuilds the derived snapshot. If the journal is larger than 3 MiB, also above
 the 32 MiB read limit, repair moves its history to the archive files too. It
 reports `recovered_oversized` when it moved receipts. The tool replaces the
-journal only after it verified that no receipt changed. Corrupt authority is captured byte-for-byte in a bounded
-append-only quarantine, and only its validated hash-chain prefix is installed.
+journal only after it verified that no receipt changed.
+
+Repair of a corrupt journal, up to 128 MiB, runs in this order:
+
+1. Validate the hash chain. Only the records before the first bad one are kept.
+2. Check the archive files. If one is missing or damaged, stop and change
+   nothing.
+3. Copy the exact bytes of the journal to
+   `.swarm/knowledge-receipts-v2-quarantine.<sha256>.jsonl`, and add the file
+   name, size, and hash to the index `knowledge-receipts-v2-quarantine.json`.
+4. Replace the journal with the valid records.
+
+If the process stops between two steps, run the repair again. It uses the same
+copy and the same `repair_id`. Receipts in the dropped records, also those of
+other sessions, are then only in the copy. The result says so.
+
+If the first record is bad, no record can be kept. The repair then works only
+when no archive file exists. With archive files it refuses, because an empty
+journal would not match them. Restore the journal from a backup in that case.
+
 The repaired phase/session remains explicitly uncertain and blocked until the
 architect performs a comprehensive `knowledge_recall` for the affected scope
 and supplies the exact `repair_id`, phase, optional task, and
@@ -660,9 +699,10 @@ remain untagged and cannot clear the uncertainty.
 
 Do not hand-edit or truncate the authoritative journal or its quarantine.
 Free disk space or correct permissions when writes fail, then retry the typed
-recovery action. When immutable quarantine capacity is exhausted, archive it
-out of band before retrying; the repair tool never discards an older record to
-make room. The snapshot is explicitly rebuildable and is never a substitute for
+recovery action. The quarantine holds eight different journals. When it is full,
+move the index and its `knowledge-receipts-v2-quarantine.<sha256>.jsonl` files
+together to another folder, then run the repair again. The repair tool never
+discards an older copy to make room. The snapshot is explicitly rebuildable and is never a substitute for
 the journal or archive.
 
 Operational knowledge observations continue to be appended to:
