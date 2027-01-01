@@ -92,8 +92,12 @@ documents cache (in addition to evidence bundles) and the command report include
 a **Documents cache** section showing inventory, pruned count, and byte size
 before/after. The prune is:
 
-- **Bounded:** the cache is streamed line-by-line with a hard 100 MiB read cap;
-  on breach the prune aborts and leaves the file byte-identical.
+- **Bounded in memory, not in file size:** the prune reads the file in 256 KiB
+  parts and keeps only the position of each surviving row, then copies those rows
+  in file order. A line above 16 MiB is dropped as corrupt.
+- **Aborted only at the index limit:** when more than 500 000 rows fit the byte
+  cap, the prune aborts and leaves the file byte-identical. `/swarm archive` and
+  `/swarm finalize` report this. Set `evidence.cache_max_records` to resolve it.
 - **Atomic:** surviving rows are written to a temp file, fsynced, then renamed
   over the target with Windows-safe retry (`EPERM`/`EBUSY`/`ENOTEMPTY`/`EACCES`,
   5× / 10 ms backoff). On any rewrite failure the temp file is removed and the

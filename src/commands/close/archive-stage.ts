@@ -539,12 +539,19 @@ export async function runArchiveEvidenceRetention(
 	try {
 		// Use the report overload so the documents-cache sweep (issue #1184)
 		// runs when cache caps are configured. The report itself is not surfaced
-		// to the finalize summary; only warnings on failure.
-		await _internals.archiveEvidence(ctx.directory, maxAgeDays, maxBundles, {
-			report: true,
-			cacheMaxBytes,
-			cacheMaxRecords,
-		});
+		// to the finalize summary; only warnings on failure or an aborted sweep.
+		const report = await _internals.archiveEvidence(
+			ctx.directory,
+			maxAgeDays,
+			maxBundles,
+			{ report: true, cacheMaxBytes, cacheMaxRecords },
+		);
+		// Many close tests stub this call without a report.
+		if (report?.documentsCache?.aborted) {
+			ctx.warnings.push(
+				'Documents cache was not pruned: too many records fit the byte cap. Set `evidence.cache_max_records` and prune again with /swarm archive.',
+			);
+		}
 	} catch (error) {
 		const msg = error instanceof Error ? error.message : String(error);
 		ctx.warnings.push(`Evidence retention archive failed: ${msg}`);

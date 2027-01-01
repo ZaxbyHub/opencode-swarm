@@ -316,4 +316,22 @@ describe('handleCloseCommand — archive retention config (FR-016)', () => {
 		expect(opts.cacheMaxBytes).toBeUndefined();
 		expect(opts.cacheMaxRecords).toBeUndefined();
 	});
+
+	it.each([
+		true,
+		false,
+	])('warns only when the documents-cache prune was aborted: %p (issue #4331)', async (aborted) => {
+		await writePlan();
+		closeInternals.loadPluginConfigWithMeta = () =>
+			makeConfig({ evidence: { cache_max_bytes: 5_000_000 } });
+		const archiveEvidence = mock(async () => ({ documentsCache: { aborted } }));
+		closeInternals.archiveEvidence = archiveEvidence;
+
+		const output = await handleCloseCommand(testDir, []);
+
+		expect(archiveEvidence).toHaveBeenCalledTimes(1);
+		expect(output.includes('Documents cache was not pruned')).toBe(aborted);
+		expect(output.includes('evidence.cache_max_records')).toBe(aborted);
+		expect(output).not.toContain('Evidence retention archive failed');
+	});
 });

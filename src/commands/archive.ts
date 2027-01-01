@@ -1,4 +1,5 @@
 import { loadPluginConfig } from '../config/loader';
+import { DOCUMENTS_CACHE_ABORT_NOTICE } from '../evidence/documents-retention';
 import { archiveEvidence } from '../evidence/manager';
 
 export const _internals: { now: () => Date } = {
@@ -48,9 +49,7 @@ function formatDocumentsCacheSection(
 		'### Documents cache (`.swarm/evidence-cache/documents.jsonl`)',
 	];
 	if (cache.aborted) {
-		lines.push(
-			`**Aborted**: file exceeds the 100 MiB read cap; left untouched. Set a tighter cap or prune manually.`,
-		);
+		lines.push(`**Aborted**: ${DOCUMENTS_CACHE_ABORT_NOTICE}`);
 		return lines.join('\n');
 	}
 	const capParts: string[] = [];
@@ -203,14 +202,17 @@ export async function handleArchiveCommand(
 			];
 			return lines.join('\n');
 		}
-		if (failedCount > 0) {
-			return `No evidence bundles were archived; ${failedCount} selected deletion(s) failed and remain on disk.`;
-		}
-		if (corruptCount > 0) {
-			return `No valid evidence bundles were archived. Preserved ${corruptCount} corrupt evaluation artifact(s) for data-quality review.`;
-		}
-		if (inventoryCount === 0) return 'No evidence bundles to archive.';
-		return `No evidence bundles older than ${maxAgeDays} days found.`;
+		const baseMsg =
+			failedCount > 0
+				? `No evidence bundles were archived; ${failedCount} selected deletion(s) failed and remain on disk.`
+				: corruptCount > 0
+					? `No valid evidence bundles were archived. Preserved ${corruptCount} corrupt evaluation artifact(s) for data-quality review.`
+					: inventoryCount === 0
+						? 'No evidence bundles to archive.'
+						: `No evidence bundles older than ${maxAgeDays} days found.`;
+		return report.documentsCache.aborted
+			? `${baseMsg}\n${cacheSection}`
+			: baseMsg;
 	}
 
 	const lines = [

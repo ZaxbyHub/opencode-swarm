@@ -30,40 +30,43 @@
  *     re-materializes on the next capture of the same content, and because
  *     the prune runs only via explicit `/swarm archive` / `/swarm finalize`,
  *     not on every write.
- *   - Read is streamed line-by-line via `node:readline` with a hard 100 MiB
- *     cap. On cap breach the prune aborts, writes nothing, and leaves the
- *     file byte-identical.
+ *   - Two passes over one open file. The first pass keeps a small index entry
+ *     per surviving row (sort key, position, length), never the row text; the
+ *     second pass copies the surviving rows. Memory follows the caps, not the
+ *     file size, so a file of any size can be pruned (issue #4331: a prune that
+ *     refused files above 100 MiB could never recover one).
+ *   - When more than `MAX_INDEX_ROWS` rows fit the caps, the prune aborts,
+ *     writes nothing, and leaves the file byte-identical. Only a byte cap
+ *     without a record cap can reach this, so a record cap always resolves it.
  *   - Windows-safe rename: `EPERM`/`EBUSY`/`ENOTEMPTY`/`EACCES` are retried
  *     with bounded backoff (5× / 10ms). On final failure the temp file is
  *     removed and the original is left untouched (fail-safe).
- *
- * Memory tradeoff (L6-002): valid rows are parsed into a `ParsedRow[]` and
- * retained in memory (raw string + parsed object per row) before selection.
- * The 100 MiB read cap bounds input bytes, but the in-process heap footprint
- * is higher (V8 string + object overhead). This is an accepted tradeoff: the
- * prune runs once per explicit `/swarm archive` / `/swarm finalize` (never on
- * a hot path), the input is bounded, and a streaming rewrite would be a
- * materially larger refactor. If the cache ever needs to scale beyond the
- * current cap, switch `readCacheRows` + `selectSurvivors` to a streaming
- * selection (single pass, write survivors directly to the temp file).
  */
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
-import * as readline from 'node:readline';
 import { validateSwarmPath } from '../hooks/utils';
 import { warn } from '../utils';
 import { assertProjectRoot } from '../utils/project-boundary';
 
 const EVIDENCE_CACHE_FILE = 'evidence-cache/documents.jsonl';
 
+/** Largest single read. */
+const READ_CHUNK_BYTES = 256 * 1024;
+
 /**
- * Hard upper bound on how many bytes `pruneEvidenceDocuments` will read
- * before aborting. Prevents OOM on an attacker-controlled or pathologically
- * large file. 100 MiB is far above any realistic evidence cache (per-record
- * text is capped at 4000 chars in `documents.ts:8`) yet small enough that the
- * read completes well within any reasonable command timeout.
+ * A longer row is dropped as corrupt, so that one endless line cannot fill the
+ * memory. `documents.ts` caps the text of a record at 4000 characters.
  */
-const MAX_READ_BYTES = 100 * 1024 * 1024;
+const MAX_ROW_BYTES = 16 * 1024 * 1024;
+
+/** Above the largest `evidence.cache_max_records` (100 000). */
+const MAX_INDEX_ROWS = 500_000;
+
+/** Longest part of a row's time, and of its text, that the index keeps. */
+const MAX_KEY_LENGTH = 64;
+
+/** What an abort means and how to resolve it, for the command reports. */
+export const DOCUMENTS_CACHE_ABORT_NOTICE = `more than ${MAX_INDEX_ROWS} records fit the byte cap, so the file was left untouched. Set \`evidence.cache_max_records\` to prune it.`;
 
 /** Windows-safe rename retry shape (mirrors `readSwarmFileAsync` in hooks/utils.ts). */
 const RENAME_MAX_ATTEMPTS = 5;
@@ -86,7 +89,7 @@ export interface DocumentsRetentionResult {
 	/** True when the prune produced no file mutation. */
 	dryRun: boolean;
 	/**
-	 * True when the read cap (`MAX_READ_BYTES`) was exceeded. On abort the file
+	 * True when more than `MAX_INDEX_ROWS` rows fit the caps. On abort the file
 	 * is left byte-identical — no temp file, no rewrite, no sidecar.
 	 */
 	aborted: boolean;
@@ -102,33 +105,39 @@ export interface PruneEvidenceDocumentsArgs {
 	dryRun?: boolean;
 }
 
-interface ParsedRow {
-	/** Original raw line (without trailing newline). */
-	raw: string;
-	/** Byte length of `raw` plus the newline that separated it. */
+/** Where a valid row is in the file, and its sort key. */
+interface RowEntry {
+	capturedAt: string;
+	/** First characters of the row: its `id`, for a row from `documents.ts`. */
+	prefix: string;
+	/** Byte position of the row in the file. */
+	offset: number;
+	/** Byte length of the row plus one newline. */
 	bytes: number;
-	/** Parsed record, or null when JSON.parse failed. */
-	record: Record<string, unknown> | null;
 }
 
 /** Internal DI seam (AGENTS.md invariant #7 — preferred over mock.module). */
 export const _internals: {
 	stat: (path: string) => Promise<fs.Stats>;
-	createReadStream: (
-		path: string,
-		options: { encoding: BufferEncoding; highWaterMark: number },
-	) => fs.ReadStream;
+	open: (path: string) => Promise<fsp.FileHandle>;
+	maxIndexRows: number;
+	/** Sorts the whole index, so a test can see its size. */
+	sortIndex: (entries: RowEntry[]) => void;
 	openSync: (path: string, flags: fs.OpenMode) => number;
-	writeSync: (fd: number, data: string, position?: number | null) => number;
+	writeSync: (fd: number, data: Uint8Array) => number;
 	fsyncSync: (fd: number) => void;
 	closeSync: (fd: number) => void;
 	renameWithRetry: (src: string, dst: string) => Promise<void>;
 	unlink: (path: string) => Promise<void>;
 } = {
 	stat: (p) => fsp.stat(p),
-	createReadStream: (p, options) => fs.createReadStream(p, options),
+	open: (p) => fsp.open(p, 'r'),
+	maxIndexRows: MAX_INDEX_ROWS,
+	sortIndex: (entries) => {
+		entries.sort(oldestFirst);
+	},
 	openSync: (p, flags) => fs.openSync(p, flags),
-	writeSync: (fd, data, position) => fs.writeSync(fd, data, position),
+	writeSync: (fd, data) => fs.writeSync(fd, data),
 	fsyncSync: (fd) => fs.fsyncSync(fd),
 	closeSync: (fd) => fs.closeSync(fd),
 	renameWithRetry: atomicRenameWithRetry,
@@ -186,185 +195,255 @@ function emptyResult(dryRun: boolean): DocumentsRetentionResult {
 }
 
 /**
- * Stream the cache file line by line, parsing each row. Aborts if the total
- * bytes read would exceed `MAX_READ_BYTES`.
- *
- * Returns `{ rows, corrupt, aborted, bytesBefore }`. On `aborted: true` the
- * caller must not perform any rewrite.
+ * Oldest first by `capturedAt` (ISO string). All rows of one capture share that
+ * time, so the row text decides next, then the position in the file.
  */
-async function readCacheRows(filePath: string): Promise<{
-	rows: ParsedRow[];
-	corrupt: number;
-	aborted: boolean;
-	bytesBefore: number;
-}> {
-	const stat = await _internals.stat(filePath);
-	const bytesBefore = stat.size;
-	const stream = _internals.createReadStream(filePath, {
-		encoding: 'utf8',
-		// 64 KiB chunks balance syscall overhead against memory pressure.
-		highWaterMark: 64 * 1024,
-	});
-	const rl = readline.createInterface({
-		input: stream,
-		crlfDelay: Infinity,
-	});
-
-	const rows: ParsedRow[] = [];
-	let corrupt = 0;
-	let bytesRead = 0;
-	let aborted = false;
-
-	// Cleanup runs in finally so a stream 'error' event (e.g. EIO mid-read)
-	// cannot skip rl.close()/stream.destroy() and leak the file handle (PRR-003).
-	try {
-		for await (const line of rl) {
-			// readline strips the trailing newline; account for it (LF or CRLF).
-			// We cannot know which without inspecting the raw stream, so use LF
-			// (1 byte) as the conservative lower bound — the cap is a safety
-			// guard, not an exact budget. Note: the rewrite (see rewriteAtomic)
-			// always joins survivors with '\n', so a CRLF source is normalized
-			// to LF on rewrite; bytesAfter reflects the post-normalization size
-			// (PRR-013).
-			const lineBytes = Buffer.byteLength(line, 'utf8') + 1;
-			bytesRead += lineBytes;
-			if (bytesRead > MAX_READ_BYTES) {
-				aborted = true;
-				break;
-			}
-			if (line.length === 0) continue;
-			let record: Record<string, unknown> | null = null;
-			try {
-				const parsed = JSON.parse(line);
-				if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-					record = parsed as Record<string, unknown>;
-				} else {
-					corrupt++;
-					continue;
-				}
-			} catch {
-				corrupt++;
-				continue;
-			}
-			rows.push({ raw: line, bytes: lineBytes, record });
-		}
-	} finally {
-		// Ensure the stream is fully released on every path (normal exit,
-		// break, or thrown stream error).
-		rl.close();
-		stream.destroy();
-	}
-
-	return { rows, corrupt, aborted, bytesBefore };
+function oldestFirst(a: RowEntry, b: RowEntry): number {
+	return (
+		a.capturedAt.localeCompare(b.capturedAt) ||
+		a.prefix.localeCompare(b.prefix) ||
+		a.offset - b.offset
+	);
 }
 
 /**
- * Sort comparator: oldest first by `capturedAt` (ISO string). Falls back to
- * original raw content for a stable, deterministic tiebreak — never to array
- * index (which would be non-deterministic across reads on some platforms).
+ * Keeps the newest rows that fit the caps. When it trims does not change the
+ * result: every row older than a dropped row would be dropped too.
  */
-function oldestFirst(a: ParsedRow, b: ParsedRow): number {
-	const at =
-		typeof a.record?.capturedAt === 'string'
-			? (a.record.capturedAt as string)
-			: '';
-	const bt =
-		typeof b.record?.capturedAt === 'string'
-			? (b.record.capturedAt as string)
-			: '';
-	if (at === bt) return a.raw.localeCompare(b.raw);
-	return at.localeCompare(bt);
+class SurvivorIndex {
+	private entries: RowEntry[] = [];
+	private bytes = 0;
+	private newestDropped: RowEntry | null = null;
+
+	constructor(
+		private readonly maxRecords: number,
+		private readonly maxBytes: number,
+		private readonly maxRows: number,
+	) {}
+
+	/** False when more rows fit the caps than the index may keep. */
+	add(entry: RowEntry): boolean {
+		if (this.newestDropped && oldestFirst(entry, this.newestDropped) < 0) {
+			return true;
+		}
+		this.entries.push(entry);
+		this.bytes += entry.bytes;
+		// Only at twice a limit, so that sorting stays cheap per row.
+		if (
+			this.entries.length > 2 * Math.min(this.maxRecords, this.maxRows) ||
+			this.bytes > 2 * this.maxBytes
+		) {
+			return this.trim();
+		}
+		return true;
+	}
+
+	/**
+	 * Surviving rows in file order, so that the copy reads long ranges. Null when
+	 * the index may not keep them all.
+	 */
+	finish(): RowEntry[] | null {
+		if (!this.trim()) return null;
+		return this.entries.sort((a, b) => a.offset - b.offset);
+	}
+
+	private trim(): boolean {
+		_internals.sortIndex(this.entries);
+		// Count cap first; the byte cap then drops the oldest of what is left.
+		const countDrop = this.entries.length - this.maxRecords;
+		let drop = 0;
+		while (
+			drop < this.entries.length &&
+			(drop < countDrop || this.bytes > this.maxBytes)
+		) {
+			this.bytes -= this.entries[drop].bytes;
+			drop++;
+		}
+		if (drop > 0) {
+			this.newestDropped = this.entries[drop - 1];
+			this.entries = this.entries.slice(drop);
+		}
+		return this.entries.length <= this.maxRows;
+	}
 }
 
-/** Select which rows survive after applying count and byte caps. */
-function selectSurvivors(
-	rows: ParsedRow[],
-	maxRecords?: number,
-	maxBytes?: number,
-): { survivors: ParsedRow[]; selected: number } {
-	// Work on a oldest-first copy so "drop oldest" is index-based and stable.
-	const ordered = [...rows].sort(oldestFirst);
-
-	// Count cap: keep the newest `maxRecords` rows (drop oldest via slice).
-	let keepFrom = 0;
-	if (typeof maxRecords === 'number' && ordered.length > maxRecords) {
-		keepFrom = ordered.length - maxRecords;
+/** The row's time ('' when it has none), or null when it is no JSON object. */
+function readCapturedAt(row: Buffer): string | null {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(row.toString('utf8'));
+	} catch {
+		return null;
 	}
+	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+		return null;
+	}
+	const { capturedAt } = parsed as { capturedAt?: unknown };
+	if (typeof capturedAt !== 'string') return '';
+	if (capturedAt.length <= MAX_KEY_LENGTH) return capturedAt;
+	// Through a buffer: a plain slice can keep the whole string in memory.
+	return Buffer.from(capturedAt.slice(0, MAX_KEY_LENGTH)).toString('utf8');
+}
 
-	// Byte cap: advance `keepFrom` forward (dropping oldest) until the
-	// surviving tail is at or under the byte cap. Using an index instead of
-	// repeated Array.shift() keeps this O(n) rather than O(n²) (L6-001).
-	// `total` must start from the post-count-cap survivors (ordered[keepFrom:])
-	// — NOT all rows — so rows already dropped by the count cap are not
-	// double-subtracted (final-critic regression: without this, tight combined
-	// caps over-prune to an empty file).
-	if (typeof maxBytes === 'number' && maxBytes > 0) {
-		let total = 0;
-		for (let i = keepFrom; i < ordered.length; i++) {
-			total += ordered[i].bytes;
+/**
+ * Calls `onRow` for each line that is not empty, without its LF or CRLF. `row`
+ * is valid only during the call, and null for a line above `MAX_ROW_BYTES`.
+ * Stops when `onRow` returns false.
+ */
+async function scanRows(
+	file: fsp.FileHandle,
+	onRow: (row: Buffer | null, offset: number) => boolean,
+): Promise<void> {
+	const chunk = Buffer.allocUnsafe(READ_CHUNK_BYTES);
+	let position = 0;
+	// The start of a row whose end is in a later chunk. An oversized row is only
+	// counted, not kept.
+	let carry: Buffer[] = [];
+	let carryBytes = 0;
+
+	const endRow = (tail: Buffer, end: number): boolean => {
+		const length = carryBytes + tail.length;
+		let row: Buffer | null = null;
+		if (length <= MAX_ROW_BYTES) {
+			row = carryBytes > 0 ? Buffer.concat([...carry, tail]) : tail;
+			if (row[length - 1] === 0x0d) row = row.subarray(0, length - 1);
 		}
-		while (keepFrom < ordered.length && total > maxBytes) {
-			total -= ordered[keepFrom].bytes;
-			keepFrom++;
+		carry = [];
+		carryBytes = 0;
+		return row?.length === 0 || onRow(row, end - length);
+	};
+
+	for (;;) {
+		const { bytesRead } = await file.read(chunk, 0, chunk.length, position);
+		if (bytesRead === 0) break;
+		const data = chunk.subarray(0, bytesRead);
+		let start = 0;
+		for (
+			let newline = data.indexOf(0x0a);
+			newline !== -1;
+			newline = data.indexOf(0x0a, start)
+		) {
+			if (!endRow(data.subarray(start, newline), position + newline)) return;
+			start = newline + 1;
+		}
+		carryBytes += bytesRead - start;
+		if (carryBytes > MAX_ROW_BYTES) carry = [];
+		else if (start < bytesRead) carry.push(Buffer.from(data.subarray(start)));
+		position += bytesRead;
+	}
+	endRow(Buffer.alloc(0), position);
+}
+
+/** First pass: read every row and select the survivors. Null when aborted. */
+async function selectSurvivors(
+	file: fsp.FileHandle,
+	maxRecords: number,
+	maxBytes: number,
+): Promise<{
+	survivors: RowEntry[] | null;
+	inventory: number;
+	corrupt: number;
+}> {
+	const index = new SurvivorIndex(
+		maxRecords,
+		maxBytes,
+		_internals.maxIndexRows,
+	);
+	let inventory = 0;
+	let corrupt = 0;
+	let fits = true;
+	await scanRows(file, (row, offset) => {
+		const capturedAt = row && readCapturedAt(row);
+		if (row === null || capturedAt === null) {
+			corrupt++;
+			return true;
+		}
+		inventory++;
+		fits = index.add({
+			capturedAt,
+			prefix: row.toString('utf8', 0, MAX_KEY_LENGTH),
+			offset,
+			bytes: row.length + 1,
+		});
+		return fits;
+	});
+	return { survivors: fits ? index.finish() : null, inventory, corrupt };
+}
+
+/** Second pass: copy the rows to `fd`, each with one LF. */
+async function copyRows(
+	file: fsp.FileHandle,
+	fd: number,
+	rows: RowEntry[],
+): Promise<void> {
+	const buffer = Buffer.allocUnsafe(READ_CHUNK_BYTES + 1);
+	for (let next = 0; next < rows.length; ) {
+		let position = rows[next].offset;
+		let end = position;
+		// Rows that follow each other in the file are one range. Their LFs are in
+		// the range; the last LF can be missing in the file, so it is added.
+		do {
+			end = rows[next].offset + rows[next].bytes;
+			next++;
+		} while (next < rows.length && rows[next].offset === end);
+		end--;
+		while (position < end) {
+			const { bytesRead } = await file.read(
+				buffer,
+				0,
+				Math.min(READ_CHUNK_BYTES, end - position),
+				position,
+			);
+			if (bytesRead === 0) throw new Error('the cache file became shorter');
+			position += bytesRead;
+			let length = bytesRead;
+			if (position === end) buffer[length++] = 0x0a;
+			for (let written = 0; written < length; ) {
+				const count = _internals.writeSync(
+					fd,
+					buffer.subarray(written, length),
+				);
+				if (!(count > 0)) throw new Error('the temp file took no data');
+				written += count;
+			}
 		}
 	}
-
-	const survivors = ordered.slice(keepFrom);
-	const selected = rows.length - survivors.length;
-	return { survivors, selected };
 }
 
 /**
  * Atomically rewrite the cache file with the surviving rows.
  *
  * Writes to `${filePath}.tmp.${ts}.${pid}`, fsyncs, then renames over the
- * target with Windows-safe retry. On ANY failure (open, write, fsync, or
- * rename) the temp file is removed and the original is left untouched
- * (fail-safe: prefer no-change over partial-change). The temp file is
- * tracked from open through successful rename so every error path cleans
- * it up.
+ * target with Windows-safe retry. On ANY failure the temp file is removed and
+ * the original is left untouched (fail-safe: prefer no-change over
+ * partial-change). Closes `file`, because Windows refuses to rename over an
+ * open file.
  */
 async function rewriteAtomic(
 	filePath: string,
-	survivors: ParsedRow[],
-): Promise<number> {
+	file: fsp.FileHandle,
+	survivors: RowEntry[],
+): Promise<void> {
 	const tmpPath = `${filePath}.tmp.${Date.now()}.${process.pid}`;
-	const payload =
-		survivors.length > 0
-			? `${survivors.map((row) => row.raw).join('\n')}\n`
-			: '';
-	// `succeeded` flips to true only after the rename lands. The outer
-	// finally uses it to decide whether to clean up the temp file: on every
-	// error path (open/write/fsync/rename) the temp is removed; on success
-	// the temp no longer exists (it became the target via rename).
-	let succeeded = false;
-	const fd = _internals.openSync(tmpPath, 'w');
 	try {
-		_internals.writeSync(fd, payload, 0);
-		_internals.fsyncSync(fd);
-		_internals.closeSync(fd);
-		await _internals.renameWithRetry(tmpPath, filePath);
-		succeeded = true;
-	} catch (err) {
-		// Ensure the fd is closed on write/fsync/rename failure (closeSync is
-		// idempotent-ish: a double-close throws EBADF which we swallow).
+		const fd = _internals.openSync(tmpPath, 'w');
 		try {
+			await copyRows(file, fd, survivors);
+			_internals.fsyncSync(fd);
+		} finally {
 			_internals.closeSync(fd);
+		}
+		await file.close();
+		await _internals.renameWithRetry(tmpPath, filePath);
+	} catch (err) {
+		try {
+			await _internals.unlink(tmpPath);
 		} catch {
-			// Already closed or close failed — best effort.
+			// Best-effort cleanup; the OS will reap an orphaned tmp file.
 		}
 		const msg = err instanceof Error ? err.message : String(err);
 		throw new Error(`documents-cache rewrite failed: ${msg}`);
-	} finally {
-		if (!succeeded) {
-			try {
-				await _internals.unlink(tmpPath);
-			} catch {
-				// Best-effort cleanup; the OS will reap an orphaned tmp file.
-			}
-		}
 	}
-	return Buffer.byteLength(payload, 'utf8');
 }
 
 /**
@@ -379,9 +458,10 @@ export async function pruneEvidenceDocuments(
 ): Promise<DocumentsRetentionResult> {
 	assertProjectRoot(args.directory);
 	const dryRun = args.dryRun === true;
-	const capsUnset =
-		(typeof args.maxBytes !== 'number' || args.maxBytes <= 0) &&
-		(typeof args.maxRecords !== 'number' || args.maxRecords <= 0);
+	const maxBytes =
+		args.maxBytes && args.maxBytes > 0 ? args.maxBytes : Infinity;
+	const maxRecords =
+		args.maxRecords && args.maxRecords > 0 ? args.maxRecords : Infinity;
 
 	const filePath = validateSwarmPath(args.directory, EVIDENCE_CACHE_FILE);
 
@@ -399,7 +479,7 @@ export async function pruneEvidenceDocuments(
 	}
 
 	// No caps configured: preserve append-only behavior, report size only.
-	if (capsUnset) {
+	if (maxBytes === Infinity && maxRecords === Infinity) {
 		return {
 			inventory: 0,
 			selected: 0,
@@ -412,81 +492,43 @@ export async function pruneEvidenceDocuments(
 		};
 	}
 
-	let readResult: {
-		rows: ParsedRow[];
-		corrupt: number;
-		aborted: boolean;
-		bytesBefore: number;
-	};
+	const bytesBefore = stat.size;
+	let file: fsp.FileHandle | undefined;
 	try {
-		readResult = await readCacheRows(filePath);
-	} catch (err) {
-		const msg = err instanceof Error ? err.message : String(err);
-		warn(`documents-cache prune: read failed: ${msg}`);
-		throw err;
-	}
-
-	if (readResult.aborted) {
-		warn(
-			`documents-cache prune: aborted, file exceeds ${MAX_READ_BYTES} bytes; left untouched`,
-		);
-		return {
-			inventory: readResult.rows.length,
+		let selection: Awaited<ReturnType<typeof selectSurvivors>>;
+		try {
+			file = await _internals.open(filePath);
+			selection = await selectSurvivors(file, maxRecords, maxBytes);
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : String(err);
+			warn(`documents-cache prune: read failed: ${msg}`);
+			throw err;
+		}
+		const { survivors, inventory, corrupt } = selection;
+		const unchanged: DocumentsRetentionResult = {
+			inventory,
 			selected: 0,
 			archived: 0,
-			corrupt: readResult.corrupt,
-			bytesBefore: readResult.bytesBefore,
-			bytesAfter: readResult.bytesBefore,
+			corrupt,
+			bytesBefore,
+			bytesAfter: bytesBefore,
 			dryRun,
-			aborted: true,
+			aborted: survivors === null,
 		};
-	}
+		if (survivors === null) {
+			warn(`documents-cache prune: aborted, ${DOCUMENTS_CACHE_ABORT_NOTICE}`);
+			return unchanged;
+		}
 
-	const { survivors, selected } = selectSurvivors(
-		readResult.rows,
-		args.maxRecords,
-		args.maxBytes,
-	);
-
-	if (dryRun) {
-		// Compute the post-prune byte size without writing.
+		const selected = inventory - survivors.length;
 		const bytesAfter = survivors.reduce((sum, row) => sum + row.bytes, 0);
-		return {
-			inventory: readResult.rows.length,
-			selected,
-			archived: 0,
-			corrupt: readResult.corrupt,
-			bytesBefore: readResult.bytesBefore,
-			bytesAfter,
-			dryRun: true,
-			aborted: false,
-		};
-	}
-
-	if (selected === 0 && readResult.corrupt === 0) {
+		if (dryRun) return { ...unchanged, selected, bytesAfter };
 		// Nothing to do — avoid an unnecessary rewrite entirely.
-		return {
-			inventory: readResult.rows.length,
-			selected: 0,
-			archived: 0,
-			corrupt: 0,
-			bytesBefore: readResult.bytesBefore,
-			bytesAfter: readResult.bytesBefore,
-			dryRun: false,
-			aborted: false,
-		};
+		if (selected === 0 && corrupt === 0) return unchanged;
+		await rewriteAtomic(filePath, file, survivors);
+		return { ...unchanged, selected, archived: selected, bytesAfter };
+	} finally {
+		// A second close is a no-op.
+		await file?.close();
 	}
-
-	const bytesAfter = await rewriteAtomic(filePath, survivors);
-
-	return {
-		inventory: readResult.rows.length,
-		selected,
-		archived: selected,
-		corrupt: readResult.corrupt,
-		bytesBefore: readResult.bytesBefore,
-		bytesAfter,
-		dryRun: false,
-		aborted: false,
-	};
 }

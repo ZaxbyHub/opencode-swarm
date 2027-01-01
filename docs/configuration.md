@@ -2346,7 +2346,7 @@ the surviving file is within the configured cap(s). When neither cap is set, the
 cache grows without bound exactly as before. See
 [docs/evidence-and-telemetry.md](evidence-and-telemetry.md#documents-cache-retention-issue-1184)
 for the full bounded-prune contract (atomic rewrite, corrupt-row handling,
-read cap, append-vs-rewrite race tradeoff).
+index limit, append-vs-rewrite race tradeoff). The cache file can have any size.
 
 **Example** — Tighten finalize retention:
 
