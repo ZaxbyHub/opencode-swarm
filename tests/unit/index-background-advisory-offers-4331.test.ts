@@ -259,7 +259,7 @@ describe('background advisory offers (#4331)', () => {
 			Object.defineProperty(messages, 'unshift', { value: () => 0 });
 		};
 		for (let turn = 0; turn < 3; turn += 1) {
-			advance(10_000); // inside the lease, so the rollback must end it
+			advance(5_000); // inside the lease, so the rollback must end it
 			expect(await requestV1(loseCarrier)).toEqual([]);
 		}
 		expect(stateOf(1)).toBe('pending');
@@ -267,7 +267,7 @@ describe('background advisory offers (#4331)', () => {
 			false,
 		);
 
-		advance(10_000);
+		advance(5_000);
 		expect(await requestV1()).toEqual([1]);
 		expect(stateOf(1)).toBe('pending');
 	});
