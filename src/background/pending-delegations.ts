@@ -6577,31 +6577,41 @@ function hasSettlementSealLog(
 	return latestDigest !== null && latestDigest === digest;
 }
 
-// #4240 R19: true when ANY seal was ever logged for this correlation. A live
-// 'intent' marker may only authorize recovery in the append-to-log window (no
-// log entry yet); once a seal is logged, a surviving intent is stale and must
-// not re-authorize an older or superseded authority.
-function hasAnySettlementSealLogEntry(
+// #4240 R19/R21: state of the seal log for this correlation. A live 'intent'
+// marker may only authorize recovery in the append-to-log window, i.e. when no
+// seal was ever logged for the correlation — and that window may only be
+// proven by an ABSENT log (no file, or a file with no entry for the
+// correlation). Any other read error (permission, I/O, malformed line) is
+// INDETERMINATE and must fail closed: an existing but unreadable log is not
+// proof that no seal was logged.
+type SettlementSealLogState = 'absent' | 'present' | 'indeterminate';
+
+function settlementSealLogState(
 	directory: string,
 	record: BackgroundDelegationRecord,
-): boolean {
+): SettlementSealLogState {
 	let lines: string[];
 	try {
 		lines = fs
 			.readFileSync(settlementSealLogPath(directory), 'utf8')
 			.split('\n');
-	} catch {
-		return false;
+	} catch (err) {
+		return (err as NodeJS.ErrnoException).code === 'ENOENT'
+			? 'absent'
+			: 'indeterminate';
 	}
-	return lines.some((line) => {
-		if (!line.trim()) return false;
+	let matched = false;
+	for (const line of lines) {
+		if (!line.trim()) continue;
 		try {
 			const entry = JSON.parse(line) as { correlationId: string };
-			return entry.correlationId === record.correlationId;
+			if (entry.correlationId === record.correlationId) matched = true;
 		} catch {
-			return false;
+			// A malformed line cannot be ruled out as this correlation's entry.
+			return 'indeterminate';
 		}
-	});
+	}
+	return matched ? 'present' : 'absent';
 }
 
 function commitBackgroundSettlementHead(
@@ -6802,21 +6812,21 @@ export async function updateCoderSettlement(
 					// re-signed (mirrors the ingestion policy at the re-seal site).
 					const priorBinding = backgroundSettlementBinding(directory, current);
 					if (!authenticatedHeadExists(priorBinding)) {
-						// #4240 R15/R17/R18/R19: re-seal only with durable proof the seal
-						// was intended for this exact authority — a seal-log entry whose
-						// digest is the LATEST for the correlation (a committed seal whose
-						// head was later lost) OR a live 'intent' marker matching the
-						// operationId in the append-to-log window (no log entry yet). A
-						// 'sealed' tombstone, a missing marker, a mismatched operation, or a
-						// surviving intent once any seal is logged all fail closed, so
-						// neither a legacy/altered headless terminal record nor a stale
-						// marker can mint or replay authority.
+						// #4240 R15/R17/R18/R19/R21: re-seal only with durable proof the
+						// seal was intended for this exact authority — a seal-log entry
+						// whose digest is the LATEST for the correlation (a committed seal
+						// whose head was later lost) OR a live 'intent' marker matching the
+						// operationId in the append-to-log window, proven by an ABSENT log.
+						// A 'sealed' tombstone, a missing marker, a mismatched operation, a
+						// surviving intent once any seal is logged, or an indeterminate log
+						// all fail closed, so neither a legacy/altered headless terminal
+						// record nor a stale marker can mint or replay authority.
 						const intent = readSettlementSealIntent(directory, current);
 						const intentProves =
 							intent !== null &&
 							intent.state === 'intent' &&
 							intent.operationId === existing.operationId &&
-							!hasAnySettlementSealLogEntry(directory, current);
+							settlementSealLogState(directory, current) === 'absent';
 						if (hasSettlementSealLog(directory, current) || intentProves) {
 							commitBackgroundSettlementHead(directory, current);
 							consumeSettlementSealIntent(directory, current);
