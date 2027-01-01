@@ -13,6 +13,7 @@ import {
 	buildBackgroundCompletionEventId,
 	claimDelegationIngestion,
 	claimTerminalResult,
+	compactBackgroundDelegations,
 	type DurableIngestionOutcome,
 	recordDelegationIngestionResult,
 	recordPendingDelegation,
@@ -338,6 +339,8 @@ describe('forceRecordRetrySoundingBoardApproval slot reconstruction', () => {
 			outcome: 'accepted',
 			text: REJECTED,
 		});
+		const ran = await compactBackgroundDelegations(directory, { force: true });
+		expect(ran.status).toBe('compacted');
 		await expectRefused('1.1');
 	});
 

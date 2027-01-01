@@ -494,16 +494,16 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			'src/hooks/pr-workflow-gate.ts',
 		],
 		writerCitations: [
-			'src/background/pending-delegations.ts:4774 appendRecord — SQLite coordination event+state transaction with post-commit JSON projection',
-			'src/background/pending-delegations.ts:2418 writeDurableFileSync — fsync+rename-with-retry for legacy checkpoint/manifest/rolled-tail compatibility',
+			'src/background/pending-delegations.ts:4818 appendRecord — SQLite coordination event+state transaction with post-commit JSON projection',
+			'src/background/pending-delegations.ts:2431 writeDurableFileSync — fsync+rename-with-retry for legacy checkpoint/manifest/rolled-tail compatibility',
 		],
 		readerCitations: [
-			'src/background/pending-delegations.ts:4658 readDelegations — SQLite authority with bounded legacy compatibility, sync',
-			'src/background/pending-delegations.ts:4673 scanDelegationsForRecovery — strict, fails closed',
+			'src/background/pending-delegations.ts:4702 readDelegations — SQLite authority with bounded legacy compatibility, sync',
+			'src/background/pending-delegations.ts:4717 scanDelegationsForRecovery — strict, fails closed',
 			'pr-workflow-session-resolver / pr-workflow-gate / init-orphan-recovery / delegation-gate worktree-collision-ownership — via readDelegations',
 		],
 		schemaVersion:
-			'RecordSchema schemaVersion 1|2|3|4; checkpoint/manifest literal 1 (:2270,:2291,:2301)',
+			'RecordSchema schemaVersion 1|2|3|4; checkpoint/manifest literal 1 (:2283,:2304,:2314)',
 		stateClass: 'authoritative',
 		privacyClass: 'mixed',
 		directFileExemption: {
@@ -519,11 +519,11 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			pattern: 'indexed (checkpoint+tail) with full-fold fallback',
 			bound: 'legacy/tail reads hard-bounded at 4 MiB (MAX_RECOVERY_LEDGER_BYTES); a marked projection of the rows without a manifest at 64 MiB (MAX_RECOVERY_PROJECTION_BYTES, #4204)',
 			sync: true,
-			citation: 'src/background/pending-delegations.ts:142-153,2895',
+			citation: 'src/background/pending-delegations.ts:142-153,2908',
 		},
 		lockModel: 'withEvidenceLock agent=background on every mutation (:221-224); reads lock-free',
 		crashBehavior:
-			'torn append tolerated by lenient fold, strict recovery fails closed; manifest-gated checkpoint publication — checkpoint without manifest ignored (:2613-2625); an over-budget pass (:4090) stages the full ledger under a temporary name, then removes the checkpoint, renames the ledger into place, and removes the manifest and the rows — a crash leaves every row in SQLite, and a manifest without checkpoint fails closed for file readers',
+			'torn append tolerated by lenient fold, strict recovery fails closed; manifest-gated checkpoint publication — checkpoint without manifest ignored (:2626-2638); an over-budget pass (:4134) stages the full ledger under a temporary name, then removes the checkpoint, renames the ledger into place, and removes the manifest and the rows — a crash leaves every row in SQLite, and a manifest without checkpoint fails closed for file readers',
 		closePolicy: 'archived-only — ARCHIVE_ARTIFACTS (src/commands/close/constants.ts:75-77); deliberately NOT cleaned (cross-session store; compaction is the bounded-retention mechanism, src/commands/close/constants.ts:70-78 docblock); the ledger is written from the rows, and checkpoint and manifest are removed, before swarm.db is unlinked; on a failure swarm.db is kept with a warning, and the closed plan and session state that the archive also has are removed from it, but if another session changed the plan after the archive, the plan and all session state stay and close warns (removeDatabaseAfterDelegationRefresh, clearKeptDatabase, #4204)',
 		closeArrayMembership: {
 			'background-delegations.jsonl': 'archive-only',
@@ -532,7 +532,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		},
 		resetPolicy: 'reset/reset-session do not delete',
 		legacyCompatibility:
-			'legacy checkpoint/ledger is validated and imported once into SQLite (:2091), then cold-archived with JSON retained as a compatibility projection (:2895)',
+			'legacy checkpoint/ledger is validated and imported once into SQLite (:2104), then cold-archived with JSON retained as a compatibility projection (:2908)',
 		issue2487Legacy: { path: '.swarm/background-delegations.jsonl (+ checkpoint and manifest)', sourceFile: 'src/background/pending-delegations.ts', tokens: ['BACKGROUND_DELEGATIONS_FILE', 'loadLegacyLedger', 'ensureDelegationCoordinationImported'], readers: ['src/background/pending-delegations.ts:loadLegacyLedger', 'src/background/pending-delegations.ts:ensureDelegationCoordinationImported'], writers: ['src/background/pending-delegations.ts:BACKGROUND_DELEGATIONS_FILE'] },
 		healthSignal: 'delegation-health artifact + #2034 recovery observations',
 		owner: '#2034 (merged)',
@@ -609,14 +609,14 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/background/pending-delegations.ts'],
 		writerCitations: [
-			'src/background/pending-delegations.ts:10375 writeDelegationFallback / :10426 removeDelegationFallback',
-			'src/background/pending-delegations.ts:11053 writeBackgroundCoderReservations',
+			'src/background/pending-delegations.ts:10461 writeDelegationFallback / :10512 removeDelegationFallback',
+			'src/background/pending-delegations.ts:11139 writeBackgroundCoderReservations',
 		],
 		readerCitations: [
-			'src/background/pending-delegations.ts:10230 readDelegationFallback / :10242 listDelegationFallbacks / :10276 scanDelegationFallbacksForRecovery',
-			'src/background/pending-delegations.ts:11031 scanBackgroundCoderReservationsForAdmission',
+			'src/background/pending-delegations.ts:10316 readDelegationFallback / :10328 listDelegationFallbacks / :10362 scanDelegationFallbacksForRecovery',
+			'src/background/pending-delegations.ts:11117 scanBackgroundCoderReservationsForAdmission',
 		],
-		schemaVersion: 'fallback schemaVersion 1 (:1725)',
+		schemaVersion: 'fallback schemaVersion 1 (:1738)',
 		stateClass: 'authoritative',
 		privacyClass: 'metadata',
 		directFileExemption: {
@@ -624,11 +624,11 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			reviewedIssue: 2034,
 		},
 		writeLimits: {
-			bound: 'MAX_LIVE_BACKGROUND_FALLBACKS 256 (:131); per-file 1 MiB (:153); reservations ≤256 entries / 2 MiB store (:132, :10771), enforced on write/scan (:1522, :10865)',
+			bound: 'MAX_LIVE_BACKGROUND_FALLBACKS 256 (:131); per-file 1 MiB (:153); reservations ≤256 entries / 2 MiB store (:132, :10857), enforced on write/scan (:1535, :10951)',
 			scope: 'global',
-			citation: 'src/background/pending-delegations.ts:131-153,10771',
+			citation: 'src/background/pending-delegations.ts:131-153,10857',
 		},
-		readBound: { pattern: 'directory-scan', bound: '≤256 files × 1 MiB', sync: false, citation: 'src/background/pending-delegations.ts:10276-10351' },
+		readBound: { pattern: 'directory-scan', bound: '≤256 files × 1 MiB', sync: false, citation: 'src/background/pending-delegations.ts:10362-10437' },
 		lockModel: 'separate lock tasks FALLBACK_LOCK_TASK / RESERVATION_LOCK_TASK (:224-225)',
 		crashBehavior: 'bunWrite single-file artifacts; strict recovery scans fail closed',
 		closePolicy: 'untouched (cross-session recovery state)',
@@ -640,7 +640,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		issue2487Legacy: { path: '.swarm/background-delegation-fallback/*.json + background-coder-reservations.json', sourceFile: 'src/background/pending-delegations.ts', tokens: ['BACKGROUND_DELEGATION_FALLBACK_DIR', 'BACKGROUND_CODER_RESERVATIONS_FILE', 'scanBackgroundCoderReservationsForAdmission', 'readFallbackDirectory'], readers: ['src/background/pending-delegations.ts:readFallbackDirectory', 'src/background/pending-delegations.ts:scanBackgroundCoderReservationsForAdmission'], writers: ['src/background/pending-delegations.ts:BACKGROUND_DELEGATION_FALLBACK_DIR', 'src/background/pending-delegations.ts:BACKGROUND_CODER_RESERVATIONS_FILE'] },
 		healthSignal: 'recovery scans report fallback promotion',
 		owner: '#2034 (merged)',
-		disposition: { kind: 'not-a-defect', proof: 'Hard capacity bounds: 256 fallback artifacts / 1 MiB each, 256 reservations / 2 MiB store, enforced on write and scan (src/background/pending-delegations.ts:131-153,10771).' },
+		disposition: { kind: 'not-a-defect', proof: 'Hard capacity bounds: 256 fallback artifacts / 1 MiB each, 256 reservations / 2 MiB store, enforced on write and scan (src/background/pending-delegations.ts:131-153,10857).' },
 	},
 	{
 		id: 'background-pending-completions',
