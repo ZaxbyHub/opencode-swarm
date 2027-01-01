@@ -129,12 +129,24 @@ export function stopAllHolders(): string[] {
 	return [...open.keys()];
 }
 
+const nativeFile = (pidFile: string) => `${pidFile}.native`;
+const nativeScript = (pidFile: string) => `${pidFile}.cjs`;
+
 function checkScript(
 	life: string,
 	escapes: readonly Escape[],
 	{ pidFile, readyFile }: Pick<Scene, 'pidFile' | 'readyFile'>,
 ): string[] {
-	const native = `${shellPath(process.execPath)} -e 'setTimeout(()=>{},${FIXTURE_LIFE_S}000)/*${life}*/'`;
+	// Each native program starts one more, detached so that it outlives its
+	// parent. Git Bash does not list that one. It writes one line when it runs.
+	fs.writeFileSync(
+		nativeScript(pidFile),
+		`if (process.argv[3] === 'child') require('node:fs').appendFileSync(${JSON.stringify(nativeFile(pidFile))}, 'up\\n');
+else require('node:child_process').spawn(process.execPath, [__filename, process.argv[2], 'child'], { detached: true, stdio: 'ignore' }).unref();
+setTimeout(() => {}, ${FIXTURE_LIFE_S}000);
+`,
+	);
+	const native = `${shellPath(process.execPath)} ${shellPath(nativeScript(pidFile))} ${life}`;
 	const start: Record<Escape | 'control', string> = {
 		control: `sleep ${life}`,
 		'set-m': `sleep ${life}`,
@@ -254,6 +266,12 @@ export async function runPastDeadline(
 				groups.get(name),
 				`${name} must be outside the group of the check`,
 			).not.toBe(groups.get('control'));
+		const natives = escapes.filter((name) => name.endsWith('-native')).length;
+		if (natives > 0)
+			expect(
+				fs.readFileSync(nativeFile(scene.pidFile), 'utf8'),
+				'each native program must have started its own child',
+			).toBe('up\n'.repeat(natives));
 		expect(fs.readFileSync(outFile, 'utf8')).toMatch(
 			/^- head: .* exit=124 result=TIMEOUT /m,
 		);
