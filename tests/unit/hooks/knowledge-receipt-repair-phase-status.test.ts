@@ -114,6 +114,11 @@ const flows: Flow[] = [
 		recallAs: DONE,
 	},
 	{ name: 'the repair names only the number', before: '1', stored: '1' },
+	{
+		name: 'the repair names the phase with spaces',
+		before: ' Phase 1 ',
+		stored: 'Phase 1',
+	},
 ];
 
 describe('a repair block and the status of the phase (#4364)', () => {
@@ -205,6 +210,35 @@ for (const label of [PHASE, 'Phase 1', '1']) {
 	});
 }
 
+for (const phase of [
+	'phase-1',
+	'Phase One',
+	'Receipts',
+	'1: Receipts',
+	'Phase 0',
+]) {
+	test(`a repair that names "${phase}" is refused and changes no file (#4364)`, async () => {
+		const directory = await damagedProject();
+		const swarm = receiptFile(directory, '.');
+		const files = () =>
+			fs
+				.readdirSync(swarm)
+				.filter((name) => name.startsWith('knowledge-receipts-v2'))
+				.map((name) => [name, fs.readFileSync(`${swarm}/${name}`, 'hex')]);
+		const before = files();
+		expect(await runRepair(directory, undefined, phase)).toMatchObject({
+			success: false,
+			code: 'receipt_policy_rejected',
+			errors: [expect.stringContaining('for example "Phase 2" or "2"')],
+		});
+		expect(files()).toEqual(before);
+		await finishTask(directory);
+		expect(await completePhase(directory, 'architect')).toMatchObject({
+			success: false,
+		});
+	});
+}
+
 describe('what a repair block matches (#4364)', () => {
 	async function blocked(phase: string): Promise<[string, string]> {
 		const directory = receiptProject('receipt-4364-block-');
@@ -245,6 +279,11 @@ describe('what a repair block matches (#4364)', () => {
 		unwrap(await query(directory, 'Phase 10: Receipts [IN PROGRESS]'));
 		unwrap(await query(directory, 'A label without a number'));
 		unwrap(await query(directory, DONE, 1, 'other'));
+		// A reader without a session matches only the stored label.
+		expect(
+			refusal(await queryLiveMemberships(directory, { phase: PHASE })),
+		).toContain(PENDING);
+		unwrap(await queryLiveMemberships(directory, { phase: DONE, phase_id: 1 }));
 
 		// The proof ends the block only for the same phase and session.
 		await endBlock(directory, repair_id, 'Phase 2: Receipts [IN PROGRESS]');
@@ -254,8 +293,39 @@ describe('what a repair block matches (#4364)', () => {
 		unwrap(await query(directory, PHASE, 1));
 	});
 
-	test('a label without a number matches only itself', async () => {
-		const [directory, repair_id] = await blocked('Bootstrap');
+	/** Write the record of a block as an older version did. */
+	function addOldBlock(directory: string, phase: string): string {
+		const repair_id = crypto.randomUUID();
+		const lines = readJournal(directory).toString('utf8').trimEnd().split('\n');
+		const last = JSON.parse(
+			lines.findLast((line) =>
+				line.includes('uncertainty_installed'),
+			) as string,
+		);
+		const tail = JSON.parse(lines.at(-1) as string);
+		const { hash: _hash, ...record } = {
+			...last,
+			seq: tail.seq + 1,
+			prev_hash: tail.hash,
+			event_id: crypto.randomUUID(),
+			payload: {
+				uncertainty: { ...last.payload.uncertainty, phase, repair_id },
+			},
+		};
+		fs.appendFileSync(
+			receiptFile(directory, JOURNAL),
+			`${JSON.stringify({ ...record, hash: receiptRecordHash(record) })}\n`,
+		);
+		return repair_id;
+	}
+
+	test('an old block with a label without a number matches only itself', async () => {
+		const [directory, first] = await blocked(PHASE);
+		await endBlock(directory, first, PHASE);
+		const repair_id = addOldBlock(directory, 'Bootstrap');
+		expect(refusal(await repair(directory, { phase: 'Bootstrap' }))).toContain(
+			'the phase number',
+		);
 		expect(refusal(await query(directory, 'Bootstrap', 1))).toContain(PENDING);
 		unwrap(await query(directory, 'Bootstrap [COMPLETE]'));
 		await endBlock(directory, repair_id, 'Bootstrap [COMPLETE]');
@@ -278,33 +348,7 @@ describe('what a repair block matches (#4364)', () => {
 
 	test('two blocks of one phase from an older version need a recall each', async () => {
 		const [directory, first] = await blocked(PHASE);
-		const second = crypto.randomUUID();
-		const last = JSON.parse(
-			readJournal(directory)
-				.toString('utf8')
-				.trimEnd()
-				.split('\n')
-				.findLast((line) => line.includes('uncertainty_installed')) as string,
-		);
-		const all = readJournal(directory).toString('utf8').trimEnd().split('\n');
-		const tail = JSON.parse(all.at(-1) as string);
-		const { hash: _hash, ...record } = {
-			...last,
-			seq: tail.seq + 1,
-			prev_hash: tail.hash,
-			event_id: crypto.randomUUID(),
-			payload: {
-				uncertainty: {
-					...last.payload.uncertainty,
-					phase: DONE,
-					repair_id: second,
-				},
-			},
-		};
-		fs.appendFileSync(
-			receiptFile(directory, JOURNAL),
-			`${JSON.stringify({ ...record, hash: receiptRecordHash(record) })}\n`,
-		);
+		const second = addOldBlock(directory, DONE);
 		await endBlock(directory, second, PHASE);
 		expect(unwrap(await repair(directory, { phase: DONE }))).toMatchObject({
 			status: 'pending_re_evaluation',

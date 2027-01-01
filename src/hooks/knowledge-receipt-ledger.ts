@@ -3058,7 +3058,8 @@ function rawSha256(value: Buffer | string): string {
 /**
  * The repair blocks that a phase and session meet. A label holds the status of
  * the phase, which changes when its last task ends, so one number is one phase.
- * A label without a number matches only itself.
+ * A label without a number, and a query without a session, match only the exact
+ * label: a block must not hide the directives of other sessions.
  */
 function overlappingRepairUncertainties(
 	state: LedgerState,
@@ -3068,7 +3069,9 @@ function overlappingRepairUncertainties(
 		session_id?: string;
 	},
 ): ReceiptRepairUncertainty[] {
-	const phaseId = filters.phase_id ?? receiptFilingPhaseId(filters.phase ?? '');
+	const phaseId = filters.session_id
+		? (filters.phase_id ?? receiptFilingPhaseId(filters.phase ?? ''))
+		: undefined;
 	return [...state.repairUncertainties.values()].filter((uncertainty) => {
 		if (
 			filters.phase &&
@@ -3658,15 +3661,16 @@ async function replaceCorruptJournal(
 
 export async function repairKnowledgeReceiptLedger(
 	directory: string,
-	input: RepairKnowledgeReceiptLedgerInput,
+	request: RepairKnowledgeReceiptLedgerInput,
 ): Promise<ReceiptLedgerResult<ReceiptRepairOutcome>> {
+	const input = { ...request, phase: request.phase.trim() };
 	const observations: KnowledgeReceiptTransitionObservation[] = [];
 	await warmArchives(directory);
 	try {
 		const result = await withReceiptLedgerLock(directory, async (paths) => {
 			const repairReason = input.reason.trim();
 			if (
-				!input.phase.trim() ||
+				!input.phase ||
 				!input.session_id.trim() ||
 				repairReason.length < 12 ||
 				/^(fix|repair|test|debug|unknown|n\/?a|none)$/i.test(repairReason)
@@ -3674,6 +3678,13 @@ export async function repairKnowledgeReceiptLedger(
 				throw new ReceiptStoreError(
 					'receipt_policy_rejected',
 					'receipt repair requires a phase, the exact session and a substantive reason',
+				);
+			}
+			// phase_complete asks with a number, so it never meets another label.
+			if (receiptFilingPhaseId(input.phase) === undefined) {
+				throw new ReceiptStoreError(
+					'receipt_policy_rejected',
+					'receipt repair requires the phase number (1 or higher), for example "Phase 2" or "2". Repair changed no receipt file',
 				);
 			}
 			let state: LedgerState;

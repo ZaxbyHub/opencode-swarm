@@ -46,7 +46,7 @@ async function seedMembership(directory: string): Promise<void> {
 		await commitDisplayedMembership(directory, {
 			trace_id: 'trace-a',
 			session_id: 'session-a',
-			phase: 'phase-a',
+			phase: 'Phase 1',
 			task_id: 'task-a',
 			entries: [{ entry_id: 'entry-a', critical: true }],
 		}),
@@ -65,7 +65,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 		fs.writeFileSync(snapshot, '{bad snapshot');
 
 		const result = await repairKnowledgeReceiptLedger(directory, {
-			phase: 'phase-a',
+			phase: 'Phase 1',
 			session_id: 'session-a',
 			task_id: 'task-a',
 			reason: 'rebuild derived projection',
@@ -94,7 +94,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 		fs.appendFileSync(journal, '{"schema_version":2,"seq":');
 
 		const repaired = await repairKnowledgeReceiptLedger(directory, {
-			phase: 'phase-a',
+			phase: 'Phase 1',
 			session_id: 'session-a',
 			task_id: 'task-a',
 			reason: 'repair corrupt tail',
@@ -125,7 +125,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 		).toContain('{"schema_version":2,"seq":');
 
 		const blocked = await queryLiveMemberships(directory, {
-			phase: 'phase-a',
+			phase: 'Phase 1',
 			session_id: 'session-a',
 			include_terminal: true,
 		});
@@ -137,7 +137,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 		expect(blocked.detail).toContain('pending re-evaluation');
 
 		const rerun = await repairKnowledgeReceiptLedger(directory, {
-			phase: 'phase-a',
+			phase: 'Phase 1',
 			session_id: 'session-a',
 			task_id: 'task-a',
 			reason: 'repeat repair must be idempotent',
@@ -165,7 +165,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 
 		const repaired = unwrap(
 			await repairKnowledgeReceiptLedger(directory, {
-				phase: 'phase-a',
+				phase: 'Phase 1',
 				session_id: 'session-a',
 				task_id: 'task-a',
 				reason: 'preserve invalid utf8 authority exactly',
@@ -209,7 +209,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 		fs.appendFileSync(journal, '{"schema_version":2,"seq":');
 		const repaired = unwrap(
 			await repairKnowledgeReceiptLedger(directory, {
-				phase: 'phase-a',
+				phase: 'Phase 1',
 				session_id: 'session-a',
 				task_id: 'task-a',
 				reason: 'repair before re-exposure',
@@ -221,7 +221,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 			await commitDisplayedMembership(directory, {
 				trace_id: 'trace-b',
 				session_id: 'session-a',
-				phase: 'phase-a',
+				phase: 'Phase 1',
 				task_id: 'task-a',
 				entries: [{ entry_id: 'entry-b', critical: false }],
 			}),
@@ -229,7 +229,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 		expect(
 			(
 				await queryLiveMemberships(directory, {
-					phase: 'phase-a',
+					phase: 'Phase 1',
 					session_id: 'session-a',
 					include_terminal: true,
 				})
@@ -240,7 +240,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 			await commitDisplayedMembership(directory, {
 				trace_id: 'trace-wrong-repair',
 				session_id: 'session-a',
-				phase: 'phase-a',
+				phase: 'Phase 1',
 				task_id: 'task-a',
 				repair_re_evaluation: {
 					repair_id: '00000000-0000-4000-8000-000000000000',
@@ -252,7 +252,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 		expect(
 			(
 				await queryLiveMemberships(directory, {
-					phase: 'phase-a',
+					phase: 'Phase 1',
 					session_id: 'session-a',
 				})
 			).ok,
@@ -262,7 +262,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 			await commitDisplayedMembership(directory, {
 				trace_id: 'trace-partial',
 				session_id: 'session-a',
-				phase: 'phase-a',
+				phase: 'Phase 1',
 				task_id: 'task-a',
 				repair_re_evaluation: {
 					repair_id: repaired.repair_id!,
@@ -274,7 +274,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 		expect(
 			(
 				await queryLiveMemberships(directory, {
-					phase: 'phase-a',
+					phase: 'Phase 1',
 					session_id: 'session-a',
 				})
 			).ok,
@@ -284,7 +284,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 			await commitDisplayedMembership(directory, {
 				trace_id: 'trace-complete',
 				session_id: 'session-a',
-				phase: 'phase-a',
+				phase: 'Phase 1',
 				task_id: 'task-a',
 				repair_re_evaluation: {
 					repair_id: repaired.repair_id!,
@@ -296,7 +296,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 
 		const live = unwrap(
 			await queryLiveMemberships(directory, {
-				phase: 'phase-a',
+				phase: 'Phase 1',
 				session_id: 'session-a',
 				include_terminal: true,
 			}),
@@ -323,7 +323,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 		fs.appendFileSync(journal, '{"schema_version":2,"seq":');
 		const repaired = unwrap(
 			await repairKnowledgeReceiptLedger(directory, {
-				phase: 'phase-a',
+				phase: 'Phase 1',
 				session_id: 'session-a',
 				task_id: 'task-a',
 				reason: 'repair before empty retrieval re-evaluation',
@@ -334,14 +334,14 @@ describe('repairKnowledgeReceiptLedger', () => {
 			await commitEmptyRetrieval(directory, {
 				trace_id: 'trace-empty-unrelated',
 				session_id: 'session-a',
-				phase: 'phase-a',
+				phase: 'Phase 1',
 				task_id: 'task-a',
 			}),
 		);
 		expect(
 			(
 				await queryLiveMemberships(directory, {
-					phase: 'phase-a',
+					phase: 'Phase 1',
 					session_id: 'session-a',
 				})
 			).ok,
@@ -351,7 +351,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 			await commitEmptyRetrieval(directory, {
 				trace_id: 'trace-empty-complete',
 				session_id: 'session-a',
-				phase: 'phase-a',
+				phase: 'Phase 1',
 				task_id: 'task-a',
 				repair_re_evaluation: {
 					repair_id: repaired.repair_id!,
@@ -362,7 +362,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 
 		const live = unwrap(
 			await queryLiveMemberships(directory, {
-				phase: 'phase-a',
+				phase: 'Phase 1',
 				session_id: 'session-a',
 				include_terminal: true,
 			}),
@@ -388,7 +388,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 		};
 
 		const result = await repairKnowledgeReceiptLedger(directory, {
-			phase: 'phase-a',
+			phase: 'Phase 1',
 			session_id: 'session-a',
 			task_id: 'task-a',
 			reason: 'permission failure path',
@@ -416,7 +416,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 			fs.appendFileSync(journal, `corrupt-tail-${index}`);
 			unwrap(
 				await repairKnowledgeReceiptLedger(directory, {
-					phase: 'phase-a',
+					phase: 'Phase 1',
 					session_id: 'session-a',
 					task_id: 'task-a',
 					reason: `preserve quarantine record number ${index}`,
@@ -424,7 +424,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 			);
 			const repaired = unwrap(
 				await repairKnowledgeReceiptLedger(directory, {
-					phase: 'phase-a',
+					phase: 'Phase 1',
 					session_id: 'session-a',
 					task_id: 'task-a',
 					reason: `read repair identity for record number ${index}`,
@@ -434,7 +434,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 				await commitEmptyRetrieval(directory, {
 					trace_id: `trace-clear-${index}`,
 					session_id: 'session-a',
-					phase: 'phase-a',
+					phase: 'Phase 1',
 					task_id: 'task-a',
 					repair_re_evaluation: {
 						repair_id: repaired.repair_id!,
@@ -451,7 +451,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 		fs.appendFileSync(journal, 'corrupt-tail-over-cap');
 		const corruptBefore = fs.readFileSync(journal, 'utf8');
 		const overCap = await repairKnowledgeReceiptLedger(directory, {
-			phase: 'phase-a',
+			phase: 'Phase 1',
 			session_id: 'session-a',
 			task_id: 'task-a',
 			reason: 'capacity exhaustion must preserve every prior record',
@@ -471,7 +471,7 @@ describe('repairKnowledgeReceiptLedger', () => {
 		fs.symlinkSync(escaped, path.join(directory, '.swarm'), 'junction');
 
 		const result = await repairKnowledgeReceiptLedger(directory, {
-			phase: 'phase-a',
+			phase: 'Phase 1',
 			session_id: 'session-a',
 			task_id: 'task-a',
 			reason: 'containment must fail closed',

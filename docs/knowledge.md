@@ -678,9 +678,15 @@ needs new damage to the journal. The texts about a full journal name no step for
 them.
 
 The block that a repair sets holds for the phase number and the session. It stays
-when the plan gives the phase a new status or name, until the recall ends it. The
-repair and the recall accept each label with that number. A label without a number
-matches only itself.
+when the plan gives the phase a new status or name, until the recall ends it. If a
+new plan gives the phase another number, the block stays on the old number.
+
+The phase that you give to the repair must contain its number, for example `Phase 2`
+or `2`. The repair refuses any other text and changes no receipt file. The recall
+accepts each label with that number. An older block without a number matches only its
+own label.
+
+`/swarm close` does not check directives, with or without a repair.
 
 An answer alone frees no space. `phase_complete` succeeds only for a phase of the
 current plan without unfinished tasks. If the phase is not in the current plan, no
@@ -762,6 +768,11 @@ bytes measured:
 If the first record is bad, no record can be kept. The repair then works only
 when no archive file exists. With archive files it refuses, because an empty
 journal would not match them. Restore the journal from a backup in that case.
+
+A repair keeps only the older blocks from before the damaged line. If the first
+record is damaged, it drops all of them. It sets a block only for the phase that you
+name, and a second repair of the now readable journal sets none. Check the critical
+directives of each other affected phase yourself before you complete that phase.
 
 The repaired phase/session remains explicitly uncertain and blocked until the
 architect performs a comprehensive `knowledge_recall` for the affected scope
