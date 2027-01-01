@@ -10,16 +10,17 @@
 - A refused critic answer changes no gate. Required gates, the proofs of the
   reviewer and the test engineer, the task state and the retry count stay as they
   are.
-- The parent notice and its replay name the critic, the verdict and the remedy, if
-  the task waits for the gate: a new run that returns `VERDICT: APPROVED`. Before,
-  the replay named the test gate.
+- The parent notice and its replay name the critic, and the verdict or why none was
+  read. They also name the remedy, if the task waits for the gate: a new run that
+  returns `VERDICT: APPROVED`. Before, the replay of an empty answer named the test
+  gate.
 - `approve_retry_sounding_board` no longer accepts an accepted sounding-board
   record whose answer text is gone or truncated. It refuses with
   `APPROVE_RETRY_CONSULTATION_REQUIRED`.
 - A sounding-board run without a task id is bound to the task of the background
   coder run that was dispatched last. If that run has no task, or two tasks have
-  the same dispatch time, the run stays unbound: name the task on a `TASK:` line.
-  Before, a late notice of an older coder run could change the binding.
+  the same dispatch time, the run stays unbound: name the task on a line with
+  only `TASK: <task id>`. Before, a late notice of an older coder run could change the binding.
 - The repair of a background coder round in `pre_check_batch` is refused when
   another run of the task was dispatched at the same time or later, is still open,
   or ended later. A late notice of an older, finished run no longer refuses it.

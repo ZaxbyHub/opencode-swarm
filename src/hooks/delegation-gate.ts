@@ -7310,10 +7310,10 @@ export function createDelegationGateHook(
 								// then a no-op by definition (taskId null → no Stage-B
 								// evidence side effects) and the SB gate receipt can never
 								// land. Durable substitute for the lost session context:
-								// the LATEST coder delegation of the SAME parent session —
-								// the SB context is the retry escalation of exactly that
-								// coder chain. Fail-closed: an uncertain store or no coder
-								// delegation keeps null.
+								// the LATEST coder delegation of the SAME parent session
+								// (the coder chain that the SB escalates). Fail-closed: an
+								// uncertain store, no coder delegation, a newest round
+								// without a task, or a tie of tasks keeps null.
 								const durableTask =
 									await _internals.findLatestCoderTaskForParentSession(
 										directory,
