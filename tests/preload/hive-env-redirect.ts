@@ -24,6 +24,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { removeAfterTests } from '../helpers/temp-cleanup';
 
 const REDIRECT_KEYS = [
 	'XDG_CONFIG_HOME',
@@ -43,13 +44,9 @@ for (const key of REDIRECT_KEYS) {
 	process.env[key] = scratch;
 }
 
-// #4240 FC-7: the redirected scratch dir is per-process; remove it on exit so
-// repeated test runs do not leak swarm-hive-env-* directories under tmpdir.
-// Best-effort: a failure here must never fail the test process.
-process.on('exit', () => {
-	try {
-		fs.rmSync(scratch, { recursive: true, force: true });
-	} catch {
-		// ignore — the dir is scratch, not authoritative state
-	}
-});
+// #4240 FC-7: the redirected scratch dir is per-process; register it for removal
+// so repeated test runs do not leak swarm-hive-env-* directories under tmpdir.
+// process.on('exit') does NOT fire under `bun test` (see tests/helpers/temp-cleanup.ts),
+// so this uses the same removeAfterTests queue that the project-db-cleanup preload
+// drains in a global afterAll. Removal is best-effort and never fails the run.
+removeAfterTests(scratch);
