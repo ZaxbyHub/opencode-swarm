@@ -88,16 +88,24 @@ unless you opt in to one or both of the cache retention caps:
 | `evidence.cache_max_records` | _unset_ (append-only) | 10–100 000 | Prune oldest rows (by `capturedAt`) until the surviving record count is at or below this number |
 
 When either cap is set, `/swarm archive` and `/swarm finalize` also sweep the
-documents cache (in addition to evidence bundles) and the command report includes
-a **Documents cache** section showing inventory, pruned count, and byte size
-before/after. The prune is:
+documents cache (in addition to evidence bundles). The `/swarm archive` report
+shows a **Documents cache** section with inventory, pruned count, and byte size
+before/after when it is a dry run, when bundles were archived, or when the prune
+removed rows, stopped or failed. `/swarm finalize` shows only a warning when the
+prune stopped or failed. The prune is:
 
-- **Bounded:** the cache is streamed line-by-line with a hard 100 MiB read cap;
-  on breach the prune aborts and leaves the file byte-identical.
+- **Bounded in memory, not in file size:** the prune reads the file in 256 KiB
+  parts and keeps only a small index entry per row (sort key, position, and
+  length), then copies the surviving rows in file order. A line above 16 MiB is
+  dropped as corrupt.
+- **Aborted only at the index limit:** when more than 500 000 rows fit the byte
+  cap, the prune aborts and leaves the file byte-identical. `/swarm archive` and
+  `/swarm finalize` report this. Set `evidence.cache_max_records` to resolve it.
 - **Atomic:** surviving rows are written to a temp file, fsynced, then renamed
   over the target with Windows-safe retry (`EPERM`/`EBUSY`/`ENOTEMPTY`/`EACCES`,
   5× / 10 ms backoff). On any rewrite failure the temp file is removed and the
-  original is left untouched (fail-safe: no-change over partial-change).
+  original is left untouched (fail-safe: no-change over partial-change), and both
+  commands report the error.
 - **Corrupt-row tolerant:** lines that fail `JSON.parse` are dropped from the
   rewrite and reported in the `corrupt` count. They are not relocated to a
   sidecar — the bounded-growth contract requires that corrupt rows stop counting
@@ -106,11 +114,10 @@ before/after. The prune is:
   scan outside `.swarm/`.
 
 > **Append-vs-rewrite race (known, accepted):** the cache is NOT locked during
-> a prune. A concurrent `web_search`/`web_fetch` whose `appendFile` write is in
-> flight when the prune renames the temp file over the target will, on POSIX,
-> complete against the now-unlinked old inode — the appended row is silently
-> lost from the cache. On Windows the rename may contend (handled by retry) or
-> the appender may write into the replacement file. This data-loss window is
+> a prune. Rows that a `web_search`/`web_fetch` capture adds during the prune are
+> copied directly before the rename; the next prune applies the caps to them, so
+> the file can be a little above a cap until then. A row that is added between
+> that copy and the rename is silently lost from the cache. A rename that contends on Windows is retried. This window is
 > accepted because (a) evidence refs are content-addressed
 > (`evd_<sha256[:16]>`), so a lost row's ref re-materializes on the next capture
 > of the same content, and (b) the prune runs only via explicit `/swarm archive`

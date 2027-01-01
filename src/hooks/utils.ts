@@ -420,7 +420,7 @@ export async function readSwarmFileAsync(
 	// (src/hooks/delegation-gate.ts:1742-1747, v6.33.7) by swallowing the
 	// error and returning null; this is the source-level retry that prevents
 	// the swallow from being reached. Retry-set precedent: `RETRYABLE_RENAME_CODES`
-	// at src/evidence/documents-retention.ts:67-70 (deliberately omits
+	// at src/evidence/documents-retention.ts:70-73 (deliberately omits
 	// `ENOTEMPTY`, which is a rename-specific code not applicable to reads).
 	//
 	// THREE-WAY POLICY (issue #1782 split policy, amended by issue #2472 W3 /
