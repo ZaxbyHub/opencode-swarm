@@ -2786,13 +2786,13 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			reviewedIssue: 2031,
 		},
 		writeLimits: {
-			bound: 'Journal: hard 32 MiB write and read limit, new receipts refused above 28 MiB; compaction starts above MAX_JOURNAL_RECORDS 2000 or 3 MiB and moves rows to the archive by age, or oldest first down to 1.5 MiB; rows that can still block a gate stay live. Archive: MAX_ARCHIVE_RECORDS 10000 / 16 MiB for EACH file. Quarantine: 8 captures of at most 128 MiB each, index 10 MiB; a repair refuses above that and deletes none. The NUMBER of archive files grows with use and has no cap, by owner decision (#4328): keep every receipt, drop and summarize nothing',
+			bound: 'Journal: hard 32 MiB write and read limit, new receipts refused above 28 MiB; compaction starts above MAX_JOURNAL_RECORDS 2000 or 3 MiB and moves rows to the archive by age, or oldest first down to 1.5 MiB; rows that can still block a gate stay live; the repair of a corrupt journal can first write up to 128 MiB. Archive: MAX_ARCHIVE_RECORDS 10000 / 16 MiB for EACH file. Quarantine: 8 captures of at most 128 MiB each, index 10 MiB; a repair refuses above that and deletes none. The NUMBER of archive files grows with use and has no cap, by owner decision (#4328): keep every receipt, drop and summarize nothing',
 			scope: 'global',
 			citation: 'src/hooks/knowledge-receipt-ledger.ts:419-446; src/hooks/knowledge-receipt-quarantine.ts:27-28; src/hooks/knowledge-receipt-retention.ts:120 planRetention',
 		},
 		readBound: { pattern: 'indexed', bound: 'journal ≤32 MiB; each archive file ≤10000 records / 16 MiB, full files parsed once per process; repair reads a journal ≤128 MiB', sync: true, citation: 'src/hooks/knowledge-receipt-ledger.ts:419-446' },
 		lockModel: 'custom receipt lock with stale-owner recovery (LOCK_TIMEOUT 500 ms, uninitialized-lock reclamation 30 s)',
-		crashBehavior: 'fsynced append + identity checks; partial tail quarantined + truncated; snapshot failure never fails the commit; a killed write can leave one <target>.<pid>.<uuid>.tmp file, up to 128 MiB for a capture, which the capture limit does not count and /swarm close moves to .swarm/quarantine/ when it is stale',
+		crashBehavior: 'fsynced append + identity checks; partial tail quarantined + truncated; snapshot failure never fails the commit; a killed write can leave one <target>.<pid>.<uuid>.tmp file, up to 128 MiB for a capture, which the capture limit does not count and /swarm close moves to .swarm/quarantine/ only when it is stale, its target file exists and git confirms that it is not tracked; otherwise it stays and is reported',
 		closePolicy: 'close may copy for forensics but NEVER deletes live or archived receipts, numbered archive files included (#2031, #4328)',
 		closeArrayMembership: {
 			'knowledge-receipts-v2.jsonl': 'archive-only',

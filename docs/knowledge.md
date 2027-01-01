@@ -620,8 +620,9 @@ when the child has gates of its own. A parent that is recorded later does not
 release an open critical row that was written without one; that counts as two
 different parents. The same holds when a parent is known and the child later gives a
 directive to a delegate of its own, as an architect does. A child has gates of its
-own when it was shown architect directives or closed a phase itself, also when only
-an archive file still shows that. Rows of a grandchild stay too. A row that the child
+own when it was shown architect directives, ended a repair with a recall, or started
+to close a phase itself, also when only an archive file still shows that. A row of an
+older version with an unknown kind counts too. Rows of a grandchild stay too. A row that the child
 gets after the close stays until the parent closes the phase again.
 
 A parent is kept while the child has a critical row that can block a gate. While
@@ -665,17 +666,17 @@ step: the session and the phase to close. In that session, answer the open
 critical directives of that phase and of the current plan phase, run
 `phase_complete` for the phase, and then run the repair.
 If a repair of that session, in any phase, still waits for its re-evaluation, the
-first step is the `knowledge_recall` that ends it. Only that one recall may use the
-space between 28 MiB and 32 MiB, once for each repair.
+first step is the `knowledge_recall` that ends it. Of all new receipts, only those of
+that recall may use the space between 28 MiB and 32 MiB, once for each repair.
 
 That recall is also accepted for a phase that the session already closed, in whole
 or for some tasks. Its receipts belong to the whole phase and name no task, so do
 not give `task_id` in the answer. The critical directives among them need an answer
 before `phase_complete` can succeed for that phase again, unless an earlier receipt
-of the same directive in this phase already has an answer. The phase stays closed for
-all other new receipts. When the whole phase was closed before, a later close does
-not move the critical receipts of that recall: they stay in the journal, also after
-the answer. These are at most 20 small receipts for each repair, and each repair
+of the same directive in this phase already has an answer that the gate accepts. The
+phase stays closed for all other new receipts. When the whole phase was closed
+before, a later close does not move the critical receipts of that recall: they stay
+in the journal, also after the answer. These are at most 20 small receipts for each repair, and each repair
 needs new damage to the journal. The texts about a full journal name no step for
 these receipts.
 
@@ -745,8 +746,8 @@ copy, and the same `repair_id` when you give the same phase label.
 
 Receipts on or after the damaged line, also those of other sessions, are then only
 in the copy. **Open critical directives of other sessions on or after that line no
-longer block their phase close.** Only the phase and session of the repair stay
-blocked. The result says so in `salvage_note`. `dropped_scopes` lists up to 20
+longer block their phase close.** The repair blocks only its own phase and session.
+The result says so in `salvage_note`. `dropped_scopes` lists up to 20
 sessions and phases with critical receipts in the dropped lines. It takes them only
 from lines with a valid hash and payload of their own, so the list can be
 incomplete. An intact line that only follows a lost one is listed too. Receipts that

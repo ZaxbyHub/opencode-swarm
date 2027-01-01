@@ -18,15 +18,15 @@
   a phase that the session already closed. Its receipts belong to the whole phase:
   answer them without `task_id`. The critical ones need an answer before
   `phase_complete` can succeed for that phase again, unless an earlier receipt of the
-  same directive in this phase already has an answer.
+  same directive in this phase already has an answer that the gate accepts.
 - **Repair block after the last task**: the block that a repair sets until its recall
   now stays when the last task of the phase ends. Before this change the new status in
   the phase label hid the block, and `phase_complete` passed without the recall.
 - **The repair needs the phase number**: give `repair_knowledge_receipt_ledger` the
   number, or a label that starts with `Phase` and the number, for example `2` or
   `Phase 2`. It refuses other text and changes no receipt file. The one exception is
-  the exact label of an older repair block without a number, in a readable journal:
-  the repair then returns its `repair_id`.
+  the exact label (up to 256 characters) of an older repair block without a number,
+  in a readable journal: the repair then returns its `repair_id`.
 - **Recall for a closed phase with an old label**: a phase that was closed under
   another status label is now found as closed, so such a recall adds no new receipt.
 - **Journals full of critical receipts**: the refusal and the repair result now

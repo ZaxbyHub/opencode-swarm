@@ -21,8 +21,8 @@ import {
 } from './knowledge-receipt-ledger-storage.js';
 
 /**
- * Two of the largest version 1 entries fit: older versions read an index of up
- * to 4 MiB and could then add one base64 copy of a 4 MiB journal.
+ * The largest index of an older version fits: those read an index of up to
+ * 4 MiB and could then add one base64 copy of a 4 MiB journal.
  */
 const MAX_INDEX_BYTES = 10 * 1024 * 1024;
 const MAX_CAPTURES = 8;

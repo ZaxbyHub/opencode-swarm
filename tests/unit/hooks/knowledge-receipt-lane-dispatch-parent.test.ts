@@ -124,6 +124,8 @@ for (const [name, turn] of [
 
 test('a dispatch without a critical directive shuts the same way', async () => {
 	await step('coder', 'Apply the receipt repair lesson');
+	// The injector also writes this file, in the background.
+	await drainKnowledgeInjectionWrites(directory);
 	const file = receiptFile(directory, 'knowledge.jsonl');
 	const lesson = fs.readFileSync(file, 'utf8');
 	fs.writeFileSync(file, lesson.replace('"critical"', '"high"'));

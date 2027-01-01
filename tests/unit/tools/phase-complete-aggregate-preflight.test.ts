@@ -251,21 +251,25 @@ describe('phase_complete aggregate observational preflight', () => {
 				expect((intent ? output.warnings : output.errors) ?? []).not.toContain(
 					detail,
 				);
+				const reasons =
+					full || code === 'receipt_policy_rejected'
+						? [
+								'PHASE_CLOSE_INTENT_POLICY_REJECTED',
+								'PHASE_RECEIPT_CLOSE_POLICY_REJECTED',
+							]
+						: ['PHASE_CLOSE_INTENT_FAILED', 'PHASE_RECEIPT_CLOSE_PENDING'];
+				expect(output.reason).toBe(reasons[intent ? 0 : 1] as string);
 				if (full) {
 					expect(output.message).toBe(
 						intent
 							? 'Phase completion blocked: the receipt journal is full and cannot record the close intent.'
 							: 'Plan phase closed, but the receipt journal is full and cannot record the receipt closure.',
 					);
-					expect(output.recovery.action).toBe(
-						`The phase label is correct. Follow the step in ${intent ? 'errors' : 'warnings'}, then run phase_complete again.`,
-					);
+					expect(output.recovery).toEqual({
+						kind: 'user_action',
+						action: `The phase label is correct. Follow the step in ${intent ? 'errors' : 'warnings'}, then run phase_complete again.`,
+					});
 				} else if (code === 'receipt_policy_rejected') {
-					expect(output.reason).toBe(
-						intent
-							? 'PHASE_CLOSE_INTENT_POLICY_REJECTED'
-							: 'PHASE_RECEIPT_CLOSE_POLICY_REJECTED',
-					);
 					expect(output.message).toBe(
 						intent
 							? 'Phase completion blocked: receipt close intent rejected by policy.'
@@ -277,11 +281,6 @@ describe('phase_complete aggregate observational preflight', () => {
 							'Check the phase label, identify the exact owning session and reconcile its receipt lifecycle scope.',
 					});
 				} else {
-					expect(output.reason).toBe(
-						intent
-							? 'PHASE_CLOSE_INTENT_FAILED'
-							: 'PHASE_RECEIPT_CLOSE_PENDING',
-					);
 					expect(output.message).toBe(
 						intent
 							? 'Phase completion blocked: could not persist receipt phase-close intent.'

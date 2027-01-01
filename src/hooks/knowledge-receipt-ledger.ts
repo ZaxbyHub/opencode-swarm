@@ -217,7 +217,7 @@ export interface ReceiptMembership {
 	entry_id: string;
 	session_id: string;
 	phase?: string;
-	/** Stable numeric phase id (#2947); explicit-only at commit. Legacy rows are undefined until backfilled. */
+	/** Stable numeric phase id (#2947); explicit-only at commit, except for the recall that ends a repair. Legacy rows are undefined until backfilled. */
 	phase_id?: number;
 	task_id?: string;
 	agent?: string;
@@ -1563,7 +1563,7 @@ function isArchitectRow(row: ReceiptMembership): boolean {
 
 /**
  * Every session that can have gates of its own, live or archived: it was shown
- * architect directives, or it closed a phase itself.
+ * architect directives, or it started to close a phase itself.
  */
 function architectSessions(state: LedgerState): Set<string> {
 	const sessions = new Set<string>();
@@ -3885,7 +3885,7 @@ export interface CommitDisplayedMembershipInput {
 	trace_id: string;
 	session_id: string;
 	phase?: string;
-	/** Stable numeric phase id (#2947); explicit-only — never derived from the label here. */
+	/** Stable numeric phase id (#2947); explicit-only, except that a recall that ends a repair gets it from its label. */
 	phase_id?: number;
 	task_id?: string;
 	agent?: string;
