@@ -24,7 +24,7 @@ test('executeRepairKnowledgeReceiptLedger validates a readable projection from t
 	const committed = await commitDisplayedMembership(directory, {
 		trace_id: 'trace-a',
 		session_id: 'session-a',
-		phase: 'phase-a',
+		phase: 'Phase 1',
 		task_id: 'task-a',
 		entries: [{ entry_id: 'entry-a', critical: true }],
 	});
@@ -32,7 +32,7 @@ test('executeRepairKnowledgeReceiptLedger validates a readable projection from t
 
 	const result = await executeRepairKnowledgeReceiptLedger(
 		{
-			phase: 'phase-a',
+			phase: 'Phase 1',
 			session_id: 'session-a',
 			task_id: 'task-a',
 			reason: 'tool validation path',
@@ -52,7 +52,7 @@ test('executeRepairKnowledgeReceiptLedger rejects a different invoking session',
 	const directory = project('repair-knowledge-receipt-ledger-session-');
 	const result = await executeRepairKnowledgeReceiptLedger(
 		{
-			phase: 'phase-a',
+			phase: 'Phase 1',
 			session_id: 'session-a',
 			reason: 'validate the exact repaired scope',
 			working_directory: directory,
@@ -72,7 +72,7 @@ test('executeRepairKnowledgeReceiptLedger rejects a generic repair reason withou
 	const directory = project('repair-knowledge-receipt-ledger-reason-');
 	const result = await executeRepairKnowledgeReceiptLedger(
 		{
-			phase: 'phase-a',
+			phase: 'Phase 1',
 			session_id: 'session-a',
 			reason: 'repair',
 			working_directory: directory,
@@ -92,7 +92,7 @@ test('executeRepairKnowledgeReceiptLedger rejects a non-architect runtime caller
 	const directory = project('repair-knowledge-receipt-ledger-agent-');
 	const result = await executeRepairKnowledgeReceiptLedger(
 		{
-			phase: 'phase-a',
+			phase: 'Phase 1',
 			session_id: 'session-a',
 			reason: 'validate ledger authority safely',
 		},

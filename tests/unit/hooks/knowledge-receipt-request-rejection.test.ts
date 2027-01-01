@@ -239,7 +239,7 @@ describe('knowledge receipt ledger request-rejection codes (#3767 census)', () =
 			await commitDisplayedMembership(directory, {
 				trace_id: 'trace-a',
 				session_id: 'session-a',
-				phase: 'phase-a',
+				phase: 'Phase 1',
 				entries: [{ entry_id: 'entry-a', critical: true }],
 			}),
 		);
@@ -250,7 +250,7 @@ describe('knowledge receipt ledger request-rejection codes (#3767 census)', () =
 		);
 		fs.appendFileSync(journal, '{"schema_version":2,"seq":');
 		const repaired = await repairKnowledgeReceiptLedger(directory, {
-			phase: 'phase-a',
+			phase: 'Phase 1',
 			session_id: 'session-a',
 			reason: 'repair corrupt tail',
 		});
@@ -258,7 +258,7 @@ describe('knowledge receipt ledger request-rejection codes (#3767 census)', () =
 
 		expectUnavailable(
 			await queryLiveMemberships(directory, {
-				phase: 'phase-a',
+				phase: 'Phase 1',
 				session_id: 'session-a',
 				include_terminal: true,
 			}),
@@ -271,7 +271,7 @@ describe('knowledge receipt ledger request-rejection codes (#3767 census)', () =
 		// with repair-tool recovery — never the retry-inviting store buckets.
 		const gate = await evaluatePhaseCriticalDirectives({
 			directory,
-			phaseLabel: 'phase-a',
+			phaseLabel: 'Phase 1',
 			sessionId: 'session-a',
 		});
 		expect(gate.blocked).toBe(true);

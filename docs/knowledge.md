@@ -603,14 +603,50 @@ The journal must stay readable, so rows leave it by these rules. Grace is
 
 | Row | Leaves the journal |
 |---|---|
-| Critical, with a phase that the row's own session did not close | Never. It can still block a gate. |
+| Critical, with a phase that the row's own session did not close | Never. It can still block a gate. The next row is the one exception. |
+| Critical, in a lane child session whose parent closed the phase | After grace |
 | Critical architect directive, not closed | Never. It can still block a gate. |
 | Phase closed for the row | After grace |
 | Not critical, phase closed by another session after the row was written (for example, a lane row of a child session) | After grace |
 | No phase, any other row | After grace, at least 7 days |
 | Not critical, phase never closed | After grace, at least 30 days |
 
-One exception: while a session holds an open critical architect directive, the
+A lane child never closes a phase itself. Its parent does that for it, and only
+when the parent is proven: the record of a critical row names the direct parent
+of the session. The plugin takes it from the host events, then from the
+delegation record, then from the host (one second at most). The row stays in the
+journal when no parent is recorded, when two different parents are recorded, or
+when the child has gates of its own. A parent that is recorded later does not
+release an open critical row that was written without one; that counts as two
+different parents. The same holds when a parent is known and the child later gives a
+directive to a delegate of its own, as an architect does. A child has gates of its
+own when it was shown architect directives, also by the recall that ended a repair,
+or started to close a phase itself, also when only an archive file still shows that.
+A row of an older version with an unknown kind counts too. Rows of a grandchild stay
+until its own direct parent closes the phase. A row that the child gets after the
+close stays until the parent closes the phase again.
+
+A parent is kept while the child has a critical row that can block a gate. While
+the child has only other rows in the journal, its parent is normally kept too (the
+newest 500 at most). After that the parent is forgotten, and a different parent
+that is recorded later does not count as a second one. A contradiction is never
+forgotten, except when a repair drops its record. The journal holds 1,000 parents.
+A new child above that replaces the oldest child without such a critical row. If
+there is none, no parent is recorded for the new child, and its critical rows stay.
+
+The close of the parent and the closes of its children are one write. If not all
+child closes fit at the 32 MiB limit, the parent's own close is still recorded and
+`phase_complete` warns with the number of closes that are missing. Run the repair
+and then `phase_complete` for the same phase again. `/swarm close` warns too, but
+it has removed the plan, so `phase_complete` cannot run for it again. The repair
+then makes room but does not move those rows. They stay until the same session
+closes that phase number again, in a later plan.
+
+Reviewer lists contain the directives of all sessions in a phase. After parent A
+closes the phase, the critical rows of its children are closed, so they also leave
+the lists that reviewers of other architects get for that phase.
+
+While a session holds an open critical architect directive, the
 architect directives of its newest phase and task stay too, critical or not. The
 application gate needs them to select the current scope.
 
@@ -623,9 +659,49 @@ limit.
 An answer can arrive after its row was archived. The ledger finds the row in the
 archive files, validates it as usual, and brings it back to the journal with the
 answer. New receipts are refused at 28 MiB, which keeps 4 MiB free for answers
-and phase closes. Everything is refused at the 32 MiB read limit. If rows that
-can still block a gate fill the journal to 28 MiB on their own, repair cannot
-free space.
+and phase closes. Everything is refused at the 32 MiB read limit.
+
+Rows that can still block a gate can fill the journal to 28 MiB on their own.
+Repair cannot move those. The refusal and the repair result then name the next
+step: the session and the phase to close. In that session, answer the open
+critical directives of that phase and of the current plan phase, run
+`phase_complete` for the phase, and then run the repair.
+If a repair of that session, in any phase, still waits for its re-evaluation, the
+first step is the `knowledge_recall` that ends it. Of all new receipts, only those of
+that recall may use the space between 28 MiB and 32 MiB, once for each repair.
+
+That recall is also accepted for a phase that the session already closed, in whole
+or for some tasks. Its receipts belong to the whole phase and name no task, so do
+not give `task_id` in the answer. The critical directives among them need an answer
+before `phase_complete` can succeed for that phase again, unless an earlier receipt
+of the same directive in this phase already has an answer that the gate accepts. The
+phase stays closed for all other new receipts. When the whole phase was closed
+before, a later close does not move the critical receipts of that recall: they stay
+in the journal, also after the answer. These are at most 20 small receipts for each
+repair, and each repair needs new damage to the journal. The texts about a full
+journal name no step for these receipts.
+
+The block that a repair sets holds for the phase number and the session. It stays
+when the plan gives the phase a new status or name, until the recall ends it. If a
+new plan gives the phase another number, the block stays on the old number.
+
+The phase that you give to the repair is the number, or a label that starts with
+`Phase` and the number, for example `2` or `Phase 2: Billing`. The repair refuses any
+other text and changes no receipt file. The recall accepts each label with that
+number. An older block without a number matches only its own label. Give the repair
+exactly that label to get its `repair_id`. This works for labels of up to 256
+characters, and only when the journal is readable, because a repair of a corrupt
+journal needs the phase number.
+
+`/swarm close` does not check directives, with or without a repair.
+
+An answer alone frees no space. `phase_complete` succeeds only for a phase of the
+current plan without unfinished tasks. If the phase is not in the current plan, no
+supported step exists until a plan has this phase again. If no phase close can free
+enough space, the text says that no supported step exists. In both cases, another
+repair does not help. A refused receipt does not always show which session must close
+the phase. Its text then tells the architect to run the repair once for an exact
+answer.
 
 Each process reads the archive files once, before it takes the receipt lock, and
 keeps an index of them in memory. The first receipt call takes longer as the
@@ -633,7 +709,12 @@ history grows. A test with 195,000 archived rows needed about 16 seconds and
 220 MB. Later calls in that process took about 0.2 seconds.
 
 Never delete or edit an archive file. If one is missing or damaged, every receipt
-write fails and repair cannot rebuild it. Restore the file from a backup.
+write fails and repair cannot rebuild it. Repair names the file and changes no
+receipt file. Restore a copy that holds every row committed so far, then run the
+repair again. The newest archive file still grows, so an older copy of it matches only
+if it holds every committed row. Only a full file never changes. If no record of the
+journal is readable either, restore the journal and all archive files together from
+one backup.
 
 Do not downgrade the plugin after this version has written to a project. Older
 versions can report the receipt store as corrupt. Do not keep an older version
@@ -644,25 +725,84 @@ open on the same project.
 Receipt reads never repair authority as a side effect. An unterminated final
 line, interior corruption, hash mismatch, unsupported schema, permission error,
 or unavailable store fails receipt gates closed with a typed recovery action.
-The architect may then call `repair_knowledge_receipt_ledger` for the exact
-phase and session with a substantive reason. Repair of readable authority
+The architect may then call `repair_knowledge_receipt_ledger` for the phase (by
+its label or number) and the exact session with a substantive reason. Repair of readable authority
 rebuilds the derived snapshot. If the journal is larger than 3 MiB, also above
 the 32 MiB read limit, repair moves its history to the archive files too. It
 reports `recovered_oversized` when it moved receipts. The tool replaces the
-journal only after it verified that no receipt changed. Corrupt authority is captured byte-for-byte in a bounded
-append-only quarantine, and only its validated hash-chain prefix is installed.
+journal only after it verified that no receipt changed.
+
+Repair of a corrupt journal, up to 128 MiB, runs in this order:
+
+1. Validate the hash chain. Only the records before the first bad one are kept.
+2. Check the archive files. If one is missing or damaged, stop and change
+   nothing.
+3. Copy the exact bytes of the journal to
+   `.swarm/knowledge-receipts-v2-quarantine.<sha256>.jsonl`, and add the file
+   name, size, and hash to the index `knowledge-receipts-v2-quarantine.json`.
+4. Replace the journal with the valid records.
+
+If the process stops between two steps, run the repair again. It uses the same
+copy, and the same `repair_id` when you give the same phase label.
+
+Receipts on or after the damaged line, also those of other sessions, are then only
+in the copy. **Open critical directives of other sessions on or after that line no
+longer block their phase close.** The result says so in `salvage_note`.
+
+The repair blocks the phase close only for its own phase and session. Until the
+recall ends it, the knowledge application gate in `enforce` mode also refuses the
+high-risk tools of that session in every phase. Reviewers of a phase with exactly the
+same label get no directive list in that time, also in other sessions.
+
+`dropped_scopes` lists up to 20
+sessions and phases with critical receipts in the dropped lines. It takes them only
+from lines with a valid hash and payload of their own, so the list can be
+incomplete. An intact line that only follows a lost one is listed too. Receipts that
+are still in the journal are not listed. Some of the receipts may already be answered
+or closed. The list blocks nobody: tell those sessions to check their directives
+again.
+
+If the process is killed after the journal was replaced, nobody gets this warning
+or the list, and the next repair does not repeat them. The dropped records are then
+only in the newest `knowledge-receipts-v2-quarantine.<sha256>.jsonl` file. Look
+there for critical receipts of other sessions.
+
+The cost of this repair grows with the size of the journal. The process does no
+other work for part of that time, and the receipt lock is held until the end.
+Other processes get `lock_timeout` after 0.5 seconds, and their delegates get no
+directives meanwhile. One Windows 11 computer with journal records of about 700
+bytes measured:
+
+| Corrupt journal | Time | Longest block of the event loop | Peak process memory |
+|---|---|---|---|
+| 17.5 MiB | 5.5 s | 1.6 s | 0.6 GB |
+| 64 MiB | 19 s | 5.2 s | 1.4 GB |
+| 127 MiB | 41 s | 11 s | 2.5 GB |
+
+If the first record is bad, no record can be kept. The repair then works only
+when no archive file exists. With archive files it refuses, because an empty
+journal would not match them. Restore the journal from a backup in that case, and
+also when it is larger than 128 MiB.
+
+A repair keeps only the older blocks from before the damaged line. If the first
+record is damaged, it drops all of them. It sets a block only for the phase that you
+name, and a second repair of the now readable journal sets none. Check the critical
+directives of each other affected phase yourself before you complete that phase.
+
 The repaired phase/session remains explicitly uncertain and blocked until the
 architect performs a comprehensive `knowledge_recall` for the affected scope
-and supplies the exact `repair_id`, phase, optional task, and
-`scope_complete: true` in `repair_re_evaluation`. Ordinary recall, automatic
+and supplies the exact `repair_id`, the phase (same label or same phase number),
+the task if the repair named one, and `scope_complete: true` in
+`repair_re_evaluation`. Ordinary recall, automatic
 injection, partial searches, wrong repair IDs, and unrelated empty retrievals
 remain untagged and cannot clear the uncertainty.
 
 Do not hand-edit or truncate the authoritative journal or its quarantine.
 Free disk space or correct permissions when writes fail, then retry the typed
-recovery action. When immutable quarantine capacity is exhausted, archive it
-out of band before retrying; the repair tool never discards an older record to
-make room. The snapshot is explicitly rebuildable and is never a substitute for
+recovery action. The quarantine holds eight different journals. When it is full,
+move the index and its `knowledge-receipts-v2-quarantine.<sha256>.jsonl` files
+together to another folder, then run the repair again. The repair tool never
+discards an older copy to make room. The snapshot is explicitly rebuildable and is never a substitute for
 the journal or archive.
 
 Operational knowledge observations continue to be appended to:

@@ -154,6 +154,69 @@ function corrupt(message: string): ReceiptStoreError {
 	return new ReceiptStoreError('store_corrupt', message);
 }
 
+/**
+ * A missing or damaged archive file. The message stays as it is for every
+ * reader; repair uses `filePath` to tell the operator which file to restore.
+ */
+export class ReceiptArchiveFileError extends ReceiptStoreError {
+	constructor(
+		message: string,
+		readonly filePath: string,
+	) {
+		super('store_corrupt', message);
+	}
+}
+
+/** The step when the journal and its archive files no longer fit together. */
+export const restoreAllStep = ({ journal }: ReceiptLedgerPaths): string =>
+	`Next step: an operator keeps a copy of the present receipt files, restores ${path.basename(journal)} and all archive files together from one backup, then runs the repair again`;
+
+/**
+ * What an operator must do about an archive error that stopped a repair. A
+ * repair cannot rebuild an archive file, and it checks them before any write.
+ * Without a readable journal record (`journalReadable` false) nothing shows
+ * which copy of an archive file matches.
+ */
+export function describeArchiveFault(
+	paths: ReceiptLedgerPaths,
+	commitments: ArchiveCommitments,
+	journalReadable: boolean,
+	error: ReceiptStoreError,
+): string {
+	const unchanged = 'Repair changed no receipt file';
+	const journal = path.basename(paths.journal);
+	const restoreAll = restoreAllStep(paths);
+	if (!(error instanceof ReceiptArchiveFileError)) {
+		return `${error.message}. The journal ${journal} is damaged or does not match the archive files. ${unchanged}. ${restoreAll}`;
+	}
+	const file = path.basename(error.filePath);
+	if (!journalReadable) {
+		return `archive file ${file} is missing or damaged (${error.message}), and no record of the journal ${journal} is readable. ${unchanged}. ${restoreAll}`;
+	}
+	const sealed = commitments.segments.some(
+		(_, index) => archiveFilePath(paths, index + 1) === error.filePath,
+	);
+	const copy = sealed
+		? 'This file was full and never changes, so any undamaged copy of it matches'
+		: 'This file still grows, so an older copy matches only if it holds every committed row';
+	return `archive file ${file} is missing or damaged (${error.message}). ${unchanged} and cannot rebuild an archive file. Next step: an operator restores a copy of ${file} that holds every row committed so far, then runs the repair again. ${copy}`;
+}
+
+/** Name the file in a corruption that was found while `read` used that file. */
+async function inArchiveFile<T>(
+	filePath: string,
+	read: () => Promise<T>,
+): Promise<T> {
+	try {
+		return await read();
+	} catch (error) {
+		if (error instanceof ReceiptStoreError && error.code === 'store_corrupt') {
+			throw new ReceiptArchiveFileError(error.message, filePath);
+		}
+		throw error;
+	}
+}
+
 export function archiveFilePath(
 	paths: ReceiptLedgerPaths,
 	fileNumber: number,
@@ -172,8 +235,10 @@ function listArchiveFiles(paths: ReceiptLedgerPaths): string[] {
 	);
 	for (let index = 0; index < files.length; index++) {
 		if (files[index] !== archiveFilePath(paths, index + 1)) {
-			throw corrupt(
-				`receipt archive file is missing: ${path.basename(archiveFilePath(paths, index + 1))}`,
+			const missing = archiveFilePath(paths, index + 1);
+			throw new ReceiptArchiveFileError(
+				`receipt archive file is missing: ${path.basename(missing)}`,
+				missing,
 			);
 		}
 	}
@@ -404,12 +469,18 @@ export async function loadArchives<Row, Derived>(
 ): Promise<LoadedArchives<Row, Derived>> {
 	const views: Array<ArchiveView<Derived>> = [];
 	for (const filePath of listArchiveFiles(paths)) {
-		views.push(await loadView(filePath, codec, limits));
+		views.push(
+			await inArchiveFile(filePath, () => loadView(filePath, codec, limits)),
+		);
 	}
 	// Empty files at the end hold nothing; the next write replaces them.
 	while (views.length > 1 && views.at(-1)?.count === 0) views.pop();
-	if (views.slice(0, -1).some((view) => view.count === 0)) {
-		throw corrupt('receipt archive has an empty file before a later file');
+	const emptied = views.slice(0, -1).find((view) => view.count === 0);
+	if (emptied) {
+		throw new ReceiptArchiveFileError(
+			'receipt archive has an empty file before a later file',
+			emptied.filePath,
+		);
 	}
 	if (live.recordCount === 0 && views.some((view) => view.count > 0)) {
 		throw corrupt('receipt archive exists without journal authority');
@@ -417,7 +488,10 @@ export async function loadArchives<Row, Derived>(
 	const { segments, prefix } = live.commitments;
 	const committed = prefix ? [...segments, prefix] : segments;
 	if (views.length < committed.length) {
-		throw corrupt('receipt archive is shorter than its committed prefix');
+		throw new ReceiptArchiveFileError(
+			'receipt archive is shorter than its committed prefix',
+			archiveFilePath(paths, views.length + 1),
+		);
 	}
 
 	// Rows present both live and archived at the same version.
@@ -455,11 +529,17 @@ export async function loadArchives<Row, Derived>(
 			continue;
 		}
 		if (view.count < commitment.count) {
-			throw corrupt('receipt archive is shorter than its committed prefix');
+			throw new ReceiptArchiveFileError(
+				'receipt archive is shorter than its committed prefix',
+				view.filePath,
+			);
 		}
 		if (view.count === commitment.count) {
 			if (view.canonical.copy().digest('hex') !== commitment.digest) {
-				throw corrupt('receipt archive does not match its committed prefix');
+				throw new ReceiptArchiveFileError(
+					'receipt archive does not match its committed prefix',
+					view.filePath,
+				);
 			}
 			continue;
 		}
@@ -469,7 +549,10 @@ export async function loadArchives<Row, Derived>(
 			addCanonicalRecord(digest, row);
 		}
 		if (digest.digest('hex') !== commitment.digest) {
-			throw corrupt('receipt archive does not match its committed prefix');
+			throw new ReceiptArchiveFileError(
+				'receipt archive does not match its committed prefix',
+				view.filePath,
+			);
 		}
 		assertStillLive(rows.slice(commitment.count), stillLive, codec);
 	}

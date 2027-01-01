@@ -132,10 +132,24 @@ import { computePhaseEvidenceSnapshotWithReceipt } from './phase-complete/snapsh
 import { resolveWorkingDirectory } from './resolve-working-directory';
 
 function receiptClosureFailure(
-	code: ReceiptUnavailable['code'],
+	{ code, journal_full }: ReceiptUnavailable,
 	stage: 'intent' | 'closed',
 ) {
 	const intent = stage === 'intent';
+	if (journal_full) {
+		return {
+			reason: intent
+				? 'PHASE_CLOSE_INTENT_POLICY_REJECTED'
+				: 'PHASE_RECEIPT_CLOSE_POLICY_REJECTED',
+			message: intent
+				? 'Phase completion blocked: the receipt journal is full and cannot record the close intent.'
+				: 'Plan phase closed, but the receipt journal is full and cannot record the receipt closure.',
+			recovery: {
+				kind: 'user_action' as const,
+				action: `The phase label is correct. Follow the step in ${intent ? 'errors' : 'warnings'}, then run phase_complete again.`,
+			},
+		};
+	}
 	if (code === 'receipt_policy_rejected') {
 		return {
 			reason: intent
@@ -1704,7 +1718,7 @@ export async function executePhaseComplete(
 					success: false,
 					phase,
 					status: 'incomplete' as const,
-					...receiptClosureFailure(closeIntent.code, 'intent'),
+					...receiptClosureFailure(closeIntent, 'intent'),
 					agentsDispatched,
 					agentsMissing: [],
 					warnings,
@@ -2018,12 +2032,17 @@ export async function executePhaseComplete(
 				success: false,
 				phase,
 				status: 'incomplete' as const,
-				...receiptClosureFailure(receiptClose.code, 'closed'),
+				...receiptClosureFailure(receiptClose, 'closed'),
 				agentsDispatched,
 				agentsMissing: [],
 				warnings: [...warnings, receiptClose.detail],
 				gate_report: preflightReport,
 			});
+		}
+		if (receiptClose.skipped_child_closes) {
+			warnings.push(
+				`The receipt journal is full: ${receiptClose.skipped_child_closes} phase close(s) for delegated child sessions were not recorded, so their critical receipts stay in the journal. Run repair_knowledge_receipt_ledger, then run phase_complete for phase ${phase} again. Repeat both steps if the warning stays.`,
+			);
 		}
 	}
 	const requiredAgentsEntry = preflightReport.entries.find(

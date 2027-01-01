@@ -15,6 +15,7 @@ import {
 	addCanonicalRecord,
 	addIdentity,
 	commitViews,
+	describeArchiveFault,
 	isPlainRecord,
 	type LoadedArchives,
 	loadArchives,
@@ -22,11 +23,17 @@ import {
 	readArchivedTraces,
 	readArchiveRows,
 	removeIdentity,
+	restoreAllStep,
 	stableReceiptJson,
 	startCanonicalDigest,
 	warmArchiveViews,
 	writeArchivePlan,
 } from './knowledge-receipt-archive.js';
+import {
+	describeFullJournal,
+	scopeText,
+	truncateCodePoints,
+} from './knowledge-receipt-capacity.js';
 import {
 	appendFsynced,
 	atomicWriteFsynced,
@@ -46,7 +53,9 @@ import {
 	type KnowledgeReceiptObservationReasonCode,
 	type KnowledgeReceiptTransitionObservation,
 } from './knowledge-receipt-observability.js';
+import { captureCorruptJournal } from './knowledge-receipt-quarantine.js';
 import {
+	isGateRow,
 	planRetention,
 	selectArchivableLifecycles,
 } from './knowledge-receipt-retention.js';
@@ -208,7 +217,7 @@ export interface ReceiptMembership {
 	entry_id: string;
 	session_id: string;
 	phase?: string;
-	/** Stable numeric phase id (#2947); explicit-only at commit. Legacy rows are undefined until backfilled. */
+	/** Stable numeric phase id (#2947); explicit-only at commit, except for the recall that ends a repair. Legacy rows are undefined until backfilled. */
 	phase_id?: number;
 	task_id?: string;
 	agent?: string;
@@ -318,7 +327,21 @@ interface JournalRecord {
 	timestamp: string;
 	kind: ReceiptTransitionKind;
 	payload: Record<string, unknown>;
+	/**
+	 * Parent of each child session that has critical rows (#4364); null when two
+	 * sources disagree. It is on the envelope, not in the payload, because
+	 * released versions accept an unknown envelope key and refuse an unknown
+	 * payload key as corruption.
+	 */
+	session_parents?: Record<string, string | null>;
 	hash: string;
+}
+
+interface ParentIndex {
+	/** Sessions with an open gate row. */
+	gated: Set<string>;
+	/** Children with a recorded parent not checked for replacement, oldest first. */
+	candidates: string[];
 }
 
 interface LedgerState {
@@ -331,6 +354,10 @@ interface LedgerState {
 	legacyUnverifiableTraceIds: Set<string>;
 	phaseLifecycle: Map<string, PhaseLifecycle>;
 	repairUncertainties: Map<string, ReceiptRepairUncertainty>;
+	/** See `JournalRecord.session_parents`. */
+	sessionParents: Map<string, string | null>;
+	/** Built when a new child needs it; undefined after a row can have closed. */
+	parentIndex?: ParentIndex;
 	auditTail: ReceiptAuditSummary[];
 	archiveCommitments: ArchiveCommitments;
 	/** Loaded and checked archive files; undefined until a caller needs them. */
@@ -353,7 +380,15 @@ export type ReceiptUnavailable = {
 	detail: string;
 	/** Compatibility alias for hook responses that surface typed uncertainty. */
 	uncertainty: string;
+	/** The journal is at a size limit; `detail` names the step that frees space. */
+	journal_full?: true;
 };
+
+class ReceiptJournalFullError extends ReceiptStoreError {
+	constructor(message: string) {
+		super('receipt_policy_rejected', message);
+	}
+}
 
 export type ReceiptLedgerResult<T> = ({ ok: true } & T) | ReceiptUnavailable;
 
@@ -389,6 +424,8 @@ const MAX_JOURNAL_BYTES = 32 * 1024 * 1024;
  * closes, so a full journal can never block the work that empties it.
  */
 const EXPOSURE_JOURNAL_BYTES = 28 * 1024 * 1024;
+/** A repair that leaves less room than this for new receipts says what is next. */
+const NEW_RECEIPT_RESERVE_BYTES = 256 * 1024;
 /** Size pressure starts at the high mark and stops at the low mark. */
 const JOURNAL_HIGH_BYTES = 3 * 1024 * 1024;
 const JOURNAL_LOW_BYTES = 1.5 * 1024 * 1024;
@@ -402,10 +439,13 @@ const MAX_LIVE_CLOSED_LIFECYCLES = 1_000;
 const MAX_ARCHIVE_RECORDS = 10_000;
 const MAX_ARCHIVE_BYTES = 16 * 1024 * 1024;
 const MAX_LEGACY_BYTES = 32 * 1024 * 1024;
-const MAX_REPAIR_CAPTURE_BYTES = 4 * 1024 * 1024;
-const MAX_REPAIR_QUARANTINE_RECORDS = 8;
-const REPAIR_QUARANTINE_SCHEMA_VERSION = 1;
 const DEFAULT_RECEIPT_GRACE_DAYS = 7;
+/** Longest list of dropped scopes that a repair reports. */
+const MAX_DROPPED_SCOPES = 20;
+/** Children beyond this get no parent, so their critical rows stay live. */
+const MAX_SESSION_PARENTS = 1_000;
+/** Event id prefix of a phase close that a parent session made for a child. */
+const PARENT_CLOSE_PREFIX = 'parent-close:';
 const keyOf = (traceId: string, entryId: string): string =>
 	`${traceId.length}:${traceId}${entryId}`;
 const emptyKeyOf = (traceId: string, sessionId: string): string =>
@@ -420,12 +460,6 @@ const emptyKeyOf = (traceId: string, sessionId: string): string =>
 // emitted in full (no tail slice exists to elide it).
 const MAX_CONFLICT_ID_CHARS = 40;
 const MAX_CONFLICT_FIELD_CHARS = 64;
-const truncateCodePoints = (value: string, max: number): string => {
-	const codePoints = Array.from(value);
-	return codePoints.length > max
-		? `${codePoints.slice(0, max).join('')}…`
-		: value;
-};
 // Quote doubling via split/join — never a quote-bearing regex literal, which
 // desyncs the naive string/comment lexers used by the repo's source scanners.
 const doubleSingleQuotes = (value: string): string =>
@@ -569,6 +603,24 @@ function findClosedLifecycleForPhase(
 	return undefined;
 }
 
+/** True when only a parent session closed this phase for the session. */
+function isClosedByParent(lifecycle: PhaseLifecycle): boolean {
+	return lifecycle.closed_event_id?.startsWith(PARENT_CLOSE_PREFIX) === true;
+}
+
+/**
+ * The close that the session made itself. A close by its parent releases old
+ * rows, but it must not refuse the session's new rows or its own close: a gate
+ * of the session would then open without an answer.
+ */
+function ownCloseEventId(
+	lifecycle: PhaseLifecycle | undefined,
+): string | undefined {
+	return lifecycle && !isClosedByParent(lifecycle)
+		? lifecycle.closed_event_id
+		: undefined;
+}
+
 /** Closed phases beyond the newest ones live in the archive files (#4328). */
 function findArchivedLifecycleForPhase(
 	state: LedgerState,
@@ -577,6 +629,7 @@ function findArchivedLifecycleForPhase(
 	// One label can be archived several times under different phase ids, so look
 	// at each record, newest first.
 	for (const lifecycle of archivedLifecycles(state).reverse()) {
+		if (isClosedByParent(lifecycle)) continue;
 		const found = findClosedLifecycleForPhase(
 			{
 				phaseLifecycle: new Map([
@@ -596,6 +649,14 @@ function findArchivedLifecycleForPhase(
 	}
 	return undefined;
 }
+
+/** The lifecycle of one scope, from the journal, else from the archive files. */
+const findLifecycle = (
+	state: LedgerState,
+	scope: Parameters<typeof findClosedLifecycleForPhase>[1],
+): PhaseLifecycle | undefined =>
+	findClosedLifecycleForPhase(state, scope) ??
+	findArchivedLifecycleForPhase(state, scope);
 
 /**
  * An archived row as it would be now if it had stayed live: a phase that was
@@ -650,6 +711,7 @@ function emptyState(
 		legacyUnverifiableTraceIds: new Set(),
 		phaseLifecycle: new Map(),
 		repairUncertainties: new Map(),
+		sessionParents: new Map(),
 		auditTail: [],
 		archiveCommitments: { segments: [] },
 		journalBytes: 0,
@@ -1056,6 +1118,8 @@ interface ArchiveDerived {
 		}
 	>;
 	lifecycles: PhaseLifecycle[];
+	/** Sessions with a row that only an architect session gets. */
+	architectSessions: Set<string>;
 }
 
 type ReceiptArchives = LoadedArchives<ArchiveSummary, ArchiveDerived>;
@@ -1346,6 +1410,7 @@ const archiveCodec: ArchiveCodec<ArchiveSummary, ArchiveDerived> = {
 		lifecycles: [],
 		hasV2Rows: false,
 		unansweredTraces: new Map(),
+		architectSessions: new Set(),
 	}),
 	derive: (derived, summary) => {
 		if (!isMembershipSummary(summary)) {
@@ -1359,6 +1424,9 @@ const archiveCodec: ArchiveCodec<ArchiveSummary, ArchiveDerived> = {
 				derived.legacyTraceIds.add(summary.trace_id);
 			} else {
 				derived.hasV2Rows = true;
+			}
+			if (isArchitectRow(summary)) {
+				derived.architectSessions.add(summary.session_id);
 			}
 			if (summary.archive_revision === undefined) {
 				derived.shownCounts.set(
@@ -1481,6 +1549,130 @@ function archivedLifecycles(state: LedgerState): PhaseLifecycle[] {
 }
 
 /**
+ * True for a row that an architect session can have and a lane child cannot. A
+ * row of unknown kind can be an architect's. Only the architect can name a phase
+ * in a manual recall (repair re-evaluation).
+ */
+function isArchitectRow(row: ReceiptMembership): boolean {
+	return (
+		row.exposure_kind === 'architect_directive' ||
+		row.exposure_kind === 'legacy_unknown' ||
+		(row.exposure_kind === 'manual_recall' && row.phase !== undefined)
+	);
+}
+
+/**
+ * Every session that can have gates of its own, live or archived: it was shown
+ * architect directives, or it started to close a phase itself.
+ */
+function architectSessions(state: LedgerState): Set<string> {
+	const sessions = new Set<string>();
+	for (const row of state.memberships.values()) {
+		if (isArchitectRow(row)) sessions.add(row.session_id);
+	}
+	for (const lifecycle of [
+		...state.phaseLifecycle.values(),
+		...archivedLifecycles(state),
+	]) {
+		if (lifecycle.intent_event_id || !isClosedByParent(lifecycle)) {
+			sessions.add(lifecycle.session_id);
+		}
+	}
+	for (const view of state.archives?.views ?? []) {
+		for (const session of view.derived.architectSessions) sessions.add(session);
+	}
+	return sessions;
+}
+
+/**
+ * The parent of a lane child. Undefined, so that the rows stay live, when the
+ * parent is unknown or contradictory, when the session has gates of its own, or
+ * when the archive files were not read.
+ */
+function provenParent(
+	state: LedgerState,
+	architects: ReadonlySet<string>,
+	session: string,
+): string | undefined {
+	if (!state.archives || architects.has(session)) return undefined;
+	return state.sessionParents.get(session) ?? undefined;
+}
+
+function buildParentIndex(
+	state: Pick<LedgerState, 'memberships' | 'sessionParents'>,
+): ParentIndex {
+	const gated = new Set<string>();
+	for (const row of state.memberships.values()) {
+		if (isGateRow(row)) gated.add(row.session_id);
+	}
+	return { gated, candidates: [...state.sessionParents.keys()] };
+}
+
+/**
+ * Record the parent that a new row names, before the row is applied. A full map
+ * gives up the oldest parent that no gate row needs, but never a contradiction.
+ */
+function rememberSessionParent(
+	state: LedgerState,
+	child: string,
+	parent: string | null,
+): void {
+	const parents = state.sessionParents;
+	const known = parents.get(child);
+	if (known !== undefined) {
+		if (known !== parent) parents.set(child, null);
+		return;
+	}
+	state.parentIndex ??= _internals.buildParentIndex(state);
+	const { gated, candidates } = state.parentIndex;
+	while (parents.size >= _internals.maxSessionParents) {
+		const oldest = candidates.shift();
+		if (oldest === undefined) return;
+		if (parents.get(oldest) !== null && !gated.has(oldest)) {
+			parents.delete(oldest);
+		}
+	}
+	// An open gate row without a recorded parent can have another parent, which
+	// a full map refused. This parent must not close it.
+	parents.set(child, gated.has(child) ? null : parent);
+	candidates.push(child);
+}
+
+/**
+ * The parents that a rewrite keeps: every contradiction, and the parent of each
+ * child with a row that can block a gate. A child with other live rows keeps its
+ * parent too, so that a second parent shows up as a contradiction. Those use at
+ * most half of the space, the newest first, because a child without space gets
+ * no parent at all.
+ */
+function parentsToKeep(
+	parents: ReadonlyMap<string, string | null>,
+	memberships: ReadonlyMap<string, ReceiptMembership>,
+): Map<string, string | null> {
+	const live = new Set<string>();
+	const gated = new Set<string>();
+	for (const row of memberships.values()) {
+		live.add(row.session_id);
+		if (isGateRow(row)) gated.add(row.session_id);
+	}
+	const needed: Array<[string, string | null]> = [];
+	const recent: Array<[string, string | null]> = [];
+	for (const entry of parents) {
+		const [child, parent] = entry;
+		if (parent === null || gated.has(child)) needed.push(entry);
+		else if (live.has(child)) recent.push(entry);
+	}
+	const space = Math.max(
+		0,
+		Math.floor(_internals.maxSessionParents / 2) - needed.length,
+	);
+	return new Map([
+		...recent.slice(Math.max(0, recent.length - space)),
+		...needed,
+	]);
+}
+
+/**
  * One digest over live and archived authority. Rows enter as a sum, so moving a
  * row between the journal and any archive file does not change the result.
  */
@@ -1522,6 +1714,27 @@ function receiptIdentity(
 }
 
 function applyRecord(state: LedgerState, record: JournalRecord): void {
+	const parents = Object.entries(
+		isPlainRecord(record.session_parents) ? record.session_parents : {},
+	).map(
+		([child, parent]) =>
+			[child, typeof parent === 'string' && parent ? parent : null] as const,
+	);
+	if (record.kind === 'checkpoint') {
+		applyRecordPayload(state, record);
+		state.sessionParents = new Map(
+			parents.slice(0, _internals.maxSessionParents),
+		);
+	} else {
+		for (const [child, parent] of parents) {
+			rememberSessionParent(state, child, parent);
+		}
+		applyRecordPayload(state, record);
+	}
+	if (record.kind === 'phase_closed') state.parentIndex = undefined;
+}
+
+function applyRecordPayload(state: LedgerState, record: JournalRecord): void {
 	const memberships = record.payload.memberships;
 	if (record.kind === 'checkpoint') {
 		state.memberships.clear();
@@ -1624,6 +1837,9 @@ function applyRecord(state: LedgerState, record: JournalRecord): void {
 						keyOf(membership.trace_id, membership.entry_id),
 						membership,
 					);
+					if (isGateRow(membership)) {
+						state.parentIndex?.gated.add(membership.session_id);
+					}
 					if (record.kind === 'legacy_imported') {
 						state.legacyTraceRegistry.add(membership.trace_id);
 					}
@@ -1790,7 +2006,10 @@ function applyRecord(state: LedgerState, record: JournalRecord): void {
 			if (record.kind === 'phase_close_intent' && !lifecycle.intent_event_id) {
 				lifecycle.intent_event_id = record.event_id;
 				lifecycle.intent_at = record.timestamp;
-			} else if (record.kind === 'phase_closed' && !lifecycle.closed_event_id) {
+			} else if (
+				record.kind === 'phase_closed' &&
+				(!lifecycle.closed_event_id || isClosedByParent(lifecycle))
+			) {
 				lifecycle.closed_event_id = record.event_id;
 				lifecycle.closed_at = record.timestamp;
 			}
@@ -2204,7 +2423,7 @@ function validateRecordPayload(row: JournalRecord): boolean {
 	}
 }
 
-function validateRecord(value: unknown, state: LedgerState): JournalRecord {
+function validateRecord(value: unknown, state: ChainHead): JournalRecord {
 	if (!value || typeof value !== 'object')
 		throw new Error('record is not an object');
 	const row = value as JournalRecord;
@@ -2249,6 +2468,12 @@ function validateRecord(value: unknown, state: LedgerState): JournalRecord {
 	return row;
 }
 
+/** Some editors add one mark when they save a file. It is not journal content. */
+const withoutByteOrderMark = (bytes: Buffer): Buffer =>
+	bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+		? bytes.subarray(3)
+		: bytes;
+
 async function loadState(
 	paths: ReceiptLedgerPaths,
 	observations: KnowledgeReceiptTransitionObservation[] = [],
@@ -2262,15 +2487,15 @@ async function loadState(
 		if (error instanceof ReceiptStoreError && error.code === 'store_corrupt') {
 			throw new ReceiptStoreError(
 				'store_corrupt',
-				`receipt journal exceeds ${maxBytes} bytes; the architect can recover it without losing receipts by running repair_knowledge_receipt_ledger`,
+				`receipt journal exceeds ${maxBytes} bytes; the architect must run repair_knowledge_receipt_ledger. It moves history to the archive files and loses no receipt. It cannot move critical receipts that can still block a gate: when those alone exceed the limit, it says so and no supported step can free enough space`,
 			);
 		}
 		throw error;
 	}
-	const raw = bytes?.toString('utf8');
 	const state = emptyState(observations);
-	if (!raw) return state;
-	state.journalBytes = bytes?.byteLength ?? 0;
+	if (!bytes) return state;
+	state.journalBytes = bytes.byteLength;
+	const raw = withoutByteOrderMark(bytes).toString('utf8');
 	const lines = raw.split('\n');
 	const endedWithNewline = raw.endsWith('\n');
 	for (let i = 0; i < lines.length; i++) {
@@ -2296,23 +2521,72 @@ async function loadState(
 	return state;
 }
 
+/** The end of the hash chain: the next record continues from here. */
+type ChainHead = Pick<LedgerState, 'lastSeq' | 'lastHash'>;
+
+const headAfter = (row: JournalRecord): ChainHead => ({
+	lastSeq: row.seq,
+	lastHash: row.hash,
+});
+
 function makeRecord(
-	state: LedgerState,
+	head: ChainHead,
 	kind: ReceiptTransitionKind,
 	payload: Record<string, unknown>,
-	eventId = randomUUID(),
+	eventId: string = randomUUID(),
+	sessionParents: ReadonlyMap<string, string | null> = new Map(),
 ): JournalRecord {
 	const withoutHash = {
 		schema_version: RECEIPT_SCHEMA_VERSION as 2,
 		cutover_version: RECEIPT_CUTOVER_VERSION as 1,
-		seq: state.lastSeq + 1,
-		prev_hash: state.lastHash,
+		seq: head.lastSeq + 1,
+		prev_hash: head.lastHash,
 		event_id: eventId,
 		timestamp: nowIso(),
 		kind,
 		payload,
+		...(sessionParents.size > 0
+			? { session_parents: Object.fromEntries(sessionParents) }
+			: {}),
 	};
 	return { ...withoutHash, hash: receiptRecordHash(withoutHash) };
+}
+
+/**
+ * Append a chain of records with one write and one sync. The first `required`
+ * records must all fit, else nothing is written. Of the others, those that fit
+ * are written. Returns the number of records written.
+ */
+async function appendRecords(
+	paths: ReceiptLedgerPaths,
+	state: LedgerState,
+	rows: readonly JournalRecord[],
+	required = rows.length,
+	limit = state.journalLimit,
+): Promise<number> {
+	let text = '';
+	let bytes = 0;
+	let count = 0;
+	for (const row of rows) {
+		const line = `${JSON.stringify(row)}\n`;
+		const lineBytes = Buffer.byteLength(line, 'utf8');
+		if (count >= required && state.journalBytes + bytes + lineBytes > limit)
+			break;
+		text += line;
+		bytes += lineBytes;
+		count++;
+	}
+	if (count === 0) return 0;
+	if (state.journalBytes + bytes > limit) {
+		throw new ReceiptJournalFullError(explainFullJournal(state, limit, bytes));
+	}
+	await _internals.appendFsynced(paths.journal, text);
+	state.journalBytes += bytes;
+	for (const row of rows.slice(0, count)) {
+		applyRecord(state, row);
+		queueRecordObservations(state, row);
+	}
+	return count;
 }
 
 async function appendRecord(
@@ -2320,24 +2594,7 @@ async function appendRecord(
 	state: LedgerState,
 	row: JournalRecord,
 ): Promise<void> {
-	const line = `${JSON.stringify(row)}\n`;
-	const lineBytes = Buffer.byteLength(line, 'utf8');
-	const isExposure =
-		row.kind === 'membership_committed' ||
-		row.kind === 'empty_retrieval_committed';
-	const limit = isExposure
-		? Math.min(state.journalLimit, _internals.exposureJournalBytes)
-		: state.journalLimit;
-	if (state.journalBytes + lineBytes > limit) {
-		throw new ReceiptStoreError(
-			'receipt_policy_rejected',
-			`receipt journal is at its size limit (${limit} bytes); the architect can free space without losing receipts by running repair_knowledge_receipt_ledger`,
-		);
-	}
-	await appendFsynced(paths.journal, line);
-	state.journalBytes += lineBytes;
-	applyRecord(state, row);
-	queueRecordObservations(state, row);
+	await appendRecords(paths, state, [row]);
 }
 
 function rejectionReasonCode(
@@ -2545,6 +2802,9 @@ function unavailable(error: unknown): ReceiptUnavailable {
 			code: error.code,
 			detail: error.message,
 			uncertainty: error.message,
+			...(error instanceof ReceiptJournalFullError
+				? { journal_full: true as const }
+				: {}),
 		};
 	const detail = error instanceof Error ? error.message : String(error);
 	return { ok: false, code: 'store_unavailable', detail, uncertainty: detail };
@@ -2793,15 +3053,32 @@ function rawSha256(value: Buffer | string): string {
 	return createHash('sha256').update(value).digest('hex');
 }
 
+/**
+ * The repair blocks that a phase and session meet. A label holds the status of
+ * the phase, which changes when its last task ends, so one number is one phase.
+ * A label without a number, and a query without a session, match only the exact
+ * label: a block must not hide the directives of other sessions.
+ */
 function overlappingRepairUncertainties(
 	state: LedgerState,
 	filters: {
 		phase?: string;
+		phase_id?: number;
 		session_id?: string;
 	},
 ): ReceiptRepairUncertainty[] {
+	const phaseId = filters.session_id
+		? (filters.phase_id ?? receiptFilingPhaseId(filters.phase ?? ''))
+		: undefined;
 	return [...state.repairUncertainties.values()].filter((uncertainty) => {
-		if (filters.phase && filters.phase !== uncertainty.phase) return false;
+		if (
+			filters.phase &&
+			filters.phase !== uncertainty.phase &&
+			(phaseId === undefined ||
+				receiptFilingPhaseId(uncertainty.phase) !== phaseId)
+		) {
+			return false;
+		}
 		if (filters.session_id && filters.session_id !== uncertainty.session_id) {
 			return false;
 		}
@@ -2823,84 +3100,6 @@ function repairUncertaintyUnavailable(
 		code: 'receipt_policy_rejected',
 		detail,
 		uncertainty: detail,
-	};
-}
-
-interface ReceiptRepairQuarantineEntry {
-	schema_version: 1;
-	repair_id: string;
-	created_at: string;
-	phase: string;
-	session_id: string;
-	task_id?: string;
-	reason: string;
-	corruption_detail: string;
-	original_journal_sha256: string;
-	original_journal_bytes: number;
-	original_journal_base64: string;
-	salvage_through_seq: number;
-	salvage_through_hash: string;
-}
-
-function parseRepairQuarantineEntry(
-	value: unknown,
-): ReceiptRepairQuarantineEntry | null {
-	if (!isPlainRecord(value)) return null;
-	if (
-		!hasOnlyKeys(value, [
-			'schema_version',
-			'repair_id',
-			'created_at',
-			'phase',
-			'session_id',
-			'task_id',
-			'reason',
-			'corruption_detail',
-			'original_journal_sha256',
-			'original_journal_bytes',
-			'original_journal_base64',
-			'salvage_through_seq',
-			'salvage_through_hash',
-		]) ||
-		value.schema_version !== REPAIR_QUARANTINE_SCHEMA_VERSION ||
-		typeof value.repair_id !== 'string' ||
-		!value.repair_id ||
-		!isValidTimestamp(value.created_at) ||
-		typeof value.phase !== 'string' ||
-		!value.phase ||
-		typeof value.session_id !== 'string' ||
-		!value.session_id ||
-		!isOptionalString(value.task_id) ||
-		typeof value.reason !== 'string' ||
-		!value.reason ||
-		typeof value.corruption_detail !== 'string' ||
-		!value.corruption_detail ||
-		typeof value.original_journal_sha256 !== 'string' ||
-		!/^[a-f0-9]{64}$/.test(value.original_journal_sha256) ||
-		!Number.isInteger(value.original_journal_bytes) ||
-		(value.original_journal_bytes as number) < 0 ||
-		typeof value.original_journal_base64 !== 'string' ||
-		!Number.isInteger(value.salvage_through_seq) ||
-		(value.salvage_through_seq as number) < 0 ||
-		typeof value.salvage_through_hash !== 'string' ||
-		!value.salvage_through_hash
-	) {
-		return null;
-	}
-	return {
-		schema_version: REPAIR_QUARANTINE_SCHEMA_VERSION,
-		repair_id: value.repair_id,
-		created_at: value.created_at,
-		phase: value.phase,
-		session_id: value.session_id,
-		task_id: value.task_id,
-		reason: value.reason,
-		corruption_detail: value.corruption_detail,
-		original_journal_sha256: value.original_journal_sha256,
-		original_journal_bytes: value.original_journal_bytes as number,
-		original_journal_base64: value.original_journal_base64,
-		salvage_through_seq: value.salvage_through_seq as number,
-		salvage_through_hash: value.salvage_through_hash,
 	};
 }
 
@@ -3047,60 +3246,148 @@ function buildCheckpointPayload(
 	};
 }
 
-async function clearRepairUncertaintyIfFresh(
+function makeCheckpoint(
+	base: LedgerState,
+	state: LedgerState,
+	commitments: ArchiveCommitments,
+): JournalRecord {
+	return makeRecord(
+		base,
+		'checkpoint',
+		buildCheckpointPayload(state, commitments),
+		undefined,
+		state.sessionParents,
+	);
+}
+
+interface ExposureInput {
+	trace_id: string;
+	phase?: string;
+	session_id: string;
+	task_id?: string;
+	repair_re_evaluation?: ReceiptRepairReevaluationProof;
+}
+
+/** The repair that a retrieval re-evaluates, only with a proof that names it. */
+function repairAnsweredBy(
+	state: LedgerState,
+	input: ExposureInput,
+): ReceiptRepairUncertainty | undefined {
+	const proof = input.repair_re_evaluation;
+	if (!input.phase || !proof?.scope_complete) return undefined;
+	// A journal of an older version can hold two blocks of one phase.
+	return overlappingRepairUncertainties(state, {
+		phase: input.phase,
+		session_id: input.session_id,
+	}).find(
+		(active) =>
+			proof.repair_id === active.repair_id &&
+			(active.task_id === undefined || input.task_id === active.task_id),
+	);
+}
+
+/**
+ * Commit the records of one new exposure. New exposures stop below the hard
+ * limit, with one exception: the re-evaluation that an active repair waits for.
+ * A gate of the phase stays shut until then, so a journal above that limit could
+ * never be emptied (#4364). The record that ends the repair is in the same
+ * write, so each repair gets this space once.
+ */
+async function commitExposure(
 	paths: ReceiptLedgerPaths,
 	state: LedgerState,
-	input: {
-		phase?: string;
-		session_id: string;
-		task_id?: string;
-		repair_re_evaluation?: ReceiptRepairReevaluationProof;
-	},
-	clearedBy: {
-		event_id: string;
-		trace_id: string;
-		kind: 'membership_committed' | 'empty_retrieval_committed';
-	},
+	input: ExposureInput,
+	rows: [JournalRecord, ...JournalRecord[]],
 ): Promise<void> {
-	if (!input.phase) return;
-	const key = repairUncertaintyKey(input.phase, input.session_id);
-	const active = state.repairUncertainties.get(key);
-	if (!active) return;
-	const proof = input.repair_re_evaluation;
-	if (
-		!proof?.scope_complete ||
-		proof.repair_id !== active.repair_id ||
-		(active.task_id !== undefined && input.task_id !== active.task_id)
-	) {
+	const repair = repairAnsweredBy(state, input);
+	if (!repair) {
+		const limit = Math.min(state.journalLimit, _internals.exposureJournalBytes);
+		await appendRecords(paths, state, rows, rows.length, limit);
 		return;
 	}
-	await appendRecord(
-		paths,
-		state,
-		makeRecord(state, 'repair_uncertainty_cleared', {
-			phase: input.phase,
+	const cleared = makeRecord(
+		headAfter(rows.at(-1) as JournalRecord),
+		'repair_uncertainty_cleared',
+		{
+			phase: repair.phase,
 			session_id: input.session_id,
 			task_id: input.task_id,
-			repair_id: active.repair_id,
-			cleared_by_event_id: clearedBy.event_id,
-			cleared_by_trace_id: clearedBy.trace_id,
-			cleared_by_kind: clearedBy.kind,
-		}),
+			repair_id: repair.repair_id,
+			cleared_by_event_id: rows[0].event_id,
+			cleared_by_trace_id: input.trace_id,
+			cleared_by_kind: rows[0].kind,
+		},
 	);
+	await appendRecords(paths, state, [...rows, cleared]);
+}
+
+/** A phase of a session whose critical receipts a repair dropped. */
+export interface DroppedScope {
+	session_id: string;
+	phase: string;
 }
 
 interface SalvagedReceiptJournal {
 	state: LedgerState;
+	dropped_scopes: DroppedScope[];
 	corruption_detail: string;
 	salvage_through_seq: number;
 	salvage_through_hash: string;
 }
 
+/**
+ * Sessions and phases with critical receipts in dropped lines, also in the first
+ * one when only its place in the chain is wrong. The chain is broken there, so
+ * only lines with a valid hash and payload of their own count, and nothing but
+ * the report of a repair may use the result. A repeated line can hold receipts
+ * that the repair kept; those are not dropped.
+ */
+function findDroppedScopes(
+	lines: readonly Buffer[],
+	decoder: TextDecoder,
+	kept: ReadonlyMap<string, ReceiptMembership>,
+): DroppedScope[] {
+	const scopes = new Map<string, DroppedScope>();
+	for (const line of lines) {
+		let record: JournalRecord;
+		try {
+			const value = JSON.parse(decoder.decode(line));
+			record = validateRecord(value, {
+				lastSeq: value.seq - 1,
+				lastHash: value.prev_hash,
+			});
+		} catch {
+			continue;
+		}
+		const { memberships } = record.payload;
+		for (const value of Array.isArray(memberships) ? memberships : []) {
+			const row = parseMembership(value);
+			if (
+				!row ||
+				!isGateRow(row) ||
+				kept.has(keyOf(row.trace_id, row.entry_id))
+			)
+				continue;
+			const scope = {
+				session_id: scopeText(row.session_id),
+				phase: scopeText(
+					row.phase ??
+						(row.phase_id === undefined ? 'none' : `Phase ${row.phase_id}`),
+				),
+			};
+			scopes.set(JSON.stringify(scope), scope);
+			if (scopes.size >= MAX_DROPPED_SCOPES) return [...scopes.values()];
+		}
+	}
+	return [...scopes.values()];
+}
+
 function salvageReceiptJournal(
-	raw: Buffer,
+	journal: Buffer,
 	observations: KnowledgeReceiptTransitionObservation[],
 ): SalvagedReceiptJournal {
 	const state = emptyState(observations);
+	const raw = withoutByteOrderMark(journal);
 	const lines: Buffer[] = [];
 	let start = 0;
 	for (let index = 0; index < raw.byteLength; index++) {
@@ -3110,7 +3397,9 @@ function salvageReceiptJournal(
 	}
 	if (start < raw.byteLength) lines.push(raw.subarray(start));
 	const endedWithNewline = raw.at(-1) === 0x0a;
-	const decoder = new TextDecoder('utf-8', { fatal: true });
+	// Without ignoreBOM a mark before any line would be dropped here but not by
+	// `loadState`.
+	const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 	for (let i = 0; i < lines.length; i++) {
 		const lineBytes = lines[i];
 		if (lineBytes.byteLength === 0) continue;
@@ -3129,6 +3418,11 @@ function salvageReceiptJournal(
 				}`,
 				salvage_through_seq: state.lastSeq,
 				salvage_through_hash: state.lastHash,
+				dropped_scopes: findDroppedScopes(
+					lines.slice(i),
+					decoder,
+					state.memberships,
+				),
 			};
 		}
 	}
@@ -3140,53 +3434,27 @@ function salvageReceiptJournal(
 	);
 }
 
-async function writeRepairQuarantineEntry(
+/** Archive check of a repair. It comes before every write of the repair. */
+async function checkArchivesForRepair(
 	paths: ReceiptLedgerPaths,
-	entry: ReceiptRepairQuarantineEntry,
-): Promise<void> {
-	const raw = await readUtf8IfPresent(
-		paths.quarantine,
-		MAX_REPAIR_CAPTURE_BYTES,
-	);
-	const existing: ReceiptRepairQuarantineEntry[] = [];
-	for (const line of raw?.split('\n') ?? []) {
-		if (!line.trim()) continue;
-		let parsed: ReceiptRepairQuarantineEntry | null = null;
-		try {
-			parsed = parseRepairQuarantineEntry(JSON.parse(line));
-		} catch {
-			parsed = null;
-		}
-		if (!parsed) {
+	state: LedgerState,
+): Promise<ReceiptArchives> {
+	try {
+		return await ensureArchives(paths, state);
+	} catch (error) {
+		if (error instanceof ReceiptStoreError && error.code === 'store_corrupt') {
 			throw new ReceiptStoreError(
 				'store_corrupt',
-				'receipt repair quarantine metadata is invalid',
+				describeArchiveFault(
+					paths,
+					state.archiveCommitments,
+					state.lastSeq > 0,
+					error,
+				),
 			);
 		}
-		existing.push(parsed);
+		throw error;
 	}
-	if (
-		existing.some(
-			(candidate) =>
-				candidate.original_journal_sha256 === entry.original_journal_sha256 &&
-				candidate.phase === entry.phase &&
-				candidate.session_id === entry.session_id,
-		)
-	) {
-		return;
-	}
-	if (existing.length >= MAX_REPAIR_QUARANTINE_RECORDS) {
-		// #3767: quarantine capacity is a deterministic policy bound — the
-		// immutable history is preserved, so an identical retry cannot succeed.
-		throw new ReceiptStoreError(
-			'receipt_policy_rejected',
-			'receipt repair quarantine is full; existing immutable records were preserved',
-		);
-	}
-	await _internals.appendFsynced(
-		paths.quarantine,
-		`${JSON.stringify(entry)}\n`,
-	);
 }
 
 export interface RepairKnowledgeReceiptLedgerInput {
@@ -3203,193 +3471,328 @@ export interface ReceiptRepairReevaluationProof {
 	scope_complete: boolean;
 }
 
+interface ReceiptRepairOutcome {
+	status:
+		| 'validated_projection'
+		| 'repaired_authority'
+		| 'pending_re_evaluation'
+		| 'recovered_oversized';
+	pending_re_evaluation: boolean;
+	/** Receipts moved to the archive files by an oversized-journal recovery. */
+	archived_receipts?: number;
+	repair_id?: string;
+	/** Phase label of the block. A repeated repair can come with a newer label. */
+	phase?: string;
+	/** Task that the re-evaluation must name: the one of the first repair. */
+	task_id?: string;
+	salvage_through_seq: number;
+	salvage_through_hash: string;
+	/** File that holds the exact bytes of the corrupt journal. */
+	capture_file?: string;
+	/** What the repair could not keep in the journal, and where it is. */
+	salvage_note?: string;
+	/** Scopes of critical receipts in dropped lines. It can be incomplete. */
+	dropped_scopes?: DroppedScope[];
+	/** The journal is still full: the step that lets new receipts in. */
+	next_step?: string;
+}
+
+/** Set when a repaired journal still refuses new receipts. */
+function nextStepIfFull(
+	state: LedgerState,
+	session: string,
+): Pick<ReceiptRepairOutcome, 'next_step'> {
+	const limit = _internals.exposureJournalBytes;
+	const reserve = _internals.newReceiptReserveBytes;
+	if (state.journalBytes + reserve <= limit) return {};
+	return { next_step: explainFullJournal(state, limit, reserve, session) };
+}
+
+/**
+ * Repair of a journal with a corrupt line (#4364). Nothing is written until the
+ * valid prefix is salvaged in memory and the archive files are checked. The
+ * exact original is then kept in a capture file before the journal is replaced
+ * in one step, so a crash at any point leaves the original or the repair.
+ */
+async function replaceCorruptJournal(
+	directory: string,
+	paths: ReceiptLedgerPaths,
+	input: RepairKnowledgeReceiptLedgerInput,
+	reason: string,
+	observations: KnowledgeReceiptTransitionObservation[],
+): Promise<ReceiptRepairOutcome> {
+	const raw =
+		(await readBytesIfPresent(
+			paths.journal,
+			_internals.maxRecoveryJournalBytes,
+		).catch((error: unknown) => {
+			// The size limit is the only reason a read reports corruption.
+			if (
+				!(error instanceof ReceiptStoreError) ||
+				error.code !== 'store_corrupt'
+			) {
+				throw error;
+			}
+			throw new ReceiptStoreError(
+				'store_corrupt',
+				`receipt journal exceeds ${_internals.maxRecoveryJournalBytes} bytes, the most that a repair can read. Repair changed no receipt file, and repeating it does not help. ${restoreAllStep(paths)}`,
+			);
+		})) ?? Buffer.alloc(0);
+	const salvaged = salvageReceiptJournal(raw, observations);
+	const {
+		corruption_detail,
+		dropped_scopes,
+		salvage_through_seq,
+		salvage_through_hash,
+	} = salvaged;
+	const graceDays =
+		input.grace_days ??
+		(salvaged.state.cutoverCompleted
+			? DEFAULT_RECEIPT_GRACE_DAYS
+			: configuredGraceDays(directory));
+	const archives = await checkArchivesForRepair(paths, salvaged.state).catch(
+		(error: unknown) => {
+			if (!(error instanceof ReceiptStoreError)) throw error;
+			throw new ReceiptStoreError(
+				error.code,
+				`${corruption_detail}; ${error.message}`,
+			);
+		},
+	);
+
+	const journalHash = rawSha256(raw);
+	const [existing] = overlappingRepairUncertainties(salvaged.state, {
+		phase: input.phase,
+		session_id: input.session_id,
+	});
+	const fresh = emptyState(observations);
+	const checkpoint = makeCheckpoint(
+		fresh,
+		salvaged.state,
+		commitViews(archives.views),
+	);
+	applyRecord(fresh, checkpoint);
+	const checkpointLine = `${JSON.stringify(checkpoint)}\n`;
+	const checkpointBytes = Buffer.byteLength(checkpointLine, 'utf8');
+	// Only this record depends on the repair id, so the large one is made once.
+	const installFor = (repairId: string): JournalRecord => {
+		const uncertainty: ReceiptRepairUncertainty = {
+			phase: input.phase,
+			session_id: input.session_id,
+			task_id: input.task_id,
+			reason,
+			repair_id: repairId,
+			installed_at: nowIso(),
+			raw_journal_sha256: journalHash,
+			raw_journal_bytes: raw.byteLength,
+			salvage_through_seq,
+			salvage_through_hash,
+		};
+		return makeRecord(fresh, 'repair_uncertainty_installed', { uncertainty });
+	};
+	const newRepairId = existing?.repair_id ?? randomUUID();
+	const planned =
+		checkpointBytes + (existing ? 0 : sizeOf(installFor(newRepairId)));
+	if (planned > _internals.maxRecoveryJournalBytes) {
+		throw new ReceiptStoreError(
+			'receipt_policy_rejected',
+			`the repaired receipt journal would exceed ${_internals.maxRecoveryJournalBytes} bytes, the most that a repair can read. Repair changed no receipt file, and repeating it does not help`,
+		);
+	}
+
+	const capture = await captureCorruptJournal(paths, raw, journalHash, {
+		repair_id: newRepairId,
+		created_at: nowIso(),
+		phase: input.phase,
+		session_id: input.session_id,
+		task_id: input.task_id,
+		reason,
+		corruption_detail,
+		salvage_through_seq,
+		salvage_through_hash,
+	});
+	// A repair that stopped before the journal write continues under its first id.
+	const install = existing ? undefined : installFor(capture.repair_id);
+	const installLine = install ? `${JSON.stringify(install)}\n` : '';
+	await _internals.atomicWriteFsynced(
+		paths.journal,
+		checkpointLine + installLine,
+	);
+	if (install) applyRecord(fresh, install);
+	fresh.journalBytes = checkpointBytes + Buffer.byteLength(installLine, 'utf8');
+	fresh.checkpointBytes = checkpointBytes;
+	if (fresh.journalBytes > fresh.journalLimit) {
+		fresh.journalLimit = _internals.maxRecoveryJournalBytes;
+	}
+	fresh.archives = archives;
+
+	const salvage_note = [
+		corruption_detail,
+		`Records from that line on, including those of other sessions, are only in ${capture.file_name}`,
+		...(salvage_through_seq === 0
+			? ['No record of the journal could be kept']
+			: []),
+		'Open critical directives of other sessions on or after that line no longer block their phase close',
+		...(dropped_scopes.length > 0
+			? [
+					`Dropped lines hold critical directives of: ${dropped_scopes
+						.map(
+							(scope) =>
+								`session ${JSON.stringify(scope.session_id)}, phase ${JSON.stringify(scope.phase)}`,
+						)
+						.join(
+							'; ',
+						)}. This list can be incomplete, and some of them may already be answered or closed`,
+				]
+			: []),
+	].join('. ');
+	let archivedReceipts = 0;
+	try {
+		await ensureCutoverLocked(paths, fresh, graceDays);
+		if (fresh.journalBytes > _internals.journalHighBytes) {
+			archivedReceipts = await recoverOversizedJournal(paths, fresh);
+		}
+	} catch (error) {
+		const { code, detail } = unavailable(error);
+		throw new ReceiptStoreError(
+			code as ReceiptStoreErrorCode,
+			`the corrupt receipt journal was copied to ${capture.file_name} and replaced, but the repair did not finish: ${detail}${
+				code === 'receipt_policy_rejected' ? '' : '. Run the repair again'
+			}. ${salvage_note}`,
+		);
+	}
+	await _internals.writeSnapshot(paths, fresh).catch(() => undefined);
+	return {
+		status: 'repaired_authority',
+		pending_re_evaluation: true,
+		// Only the id of the block in the journal can end it.
+		repair_id: existing?.repair_id ?? capture.repair_id,
+		phase: existing ? existing.phase : input.phase,
+		task_id: existing ? existing.task_id : input.task_id,
+		...(archivedReceipts > 0 ? { archived_receipts: archivedReceipts } : {}),
+		salvage_through_seq,
+		salvage_through_hash,
+		capture_file: capture.file_name,
+		salvage_note,
+		...(dropped_scopes.length > 0 ? { dropped_scopes } : {}),
+		...nextStepIfFull(fresh, input.session_id),
+	};
+}
+
+/**
+ * phase_complete asks with a number, so a block with another label stops no
+ * phase, and a repair never sets one.
+ */
+const phaseNumberMissing = (): ReceiptStoreError =>
+	new ReceiptStoreError(
+		'receipt_policy_rejected',
+		'receipt repair requires the phase number (1 or higher), for example "Phase 2" or "2". Repair changed no receipt file',
+	);
+
 export async function repairKnowledgeReceiptLedger(
 	directory: string,
-	input: RepairKnowledgeReceiptLedgerInput,
-): Promise<
-	ReceiptLedgerResult<{
-		status:
-			| 'validated_projection'
-			| 'repaired_authority'
-			| 'pending_re_evaluation'
-			| 'recovered_oversized';
-		pending_re_evaluation: boolean;
-		/** Receipts moved to the archive files by an oversized-journal recovery. */
-		archived_receipts?: number;
-		repair_id?: string;
-		salvage_through_seq: number;
-		salvage_through_hash: string;
-	}>
-> {
+	request: RepairKnowledgeReceiptLedgerInput,
+): Promise<ReceiptLedgerResult<ReceiptRepairOutcome>> {
+	const label = request.phase.trim();
+	const numbered = receiptFilingPhaseId(label) !== undefined;
+	// An older block without a number matches only its exact label.
+	const input = { ...request, phase: numbered ? label : request.phase };
 	const observations: KnowledgeReceiptTransitionObservation[] = [];
 	await warmArchives(directory);
 	try {
 		const result = await withReceiptLedgerLock(directory, async (paths) => {
 			const repairReason = input.reason.trim();
 			if (
-				!input.phase.trim() ||
+				!label ||
 				!input.session_id.trim() ||
 				repairReason.length < 12 ||
 				/^(fix|repair|test|debug|unknown|n\/?a|none)$/i.test(repairReason)
 			) {
 				throw new ReceiptStoreError(
 					'receipt_policy_rejected',
-					'receipt repair requires exact phase/session identity and a substantive reason',
+					'receipt repair requires a phase, the exact session and a substantive reason',
 				);
 			}
-			let raw: Buffer | null = null;
+			let state: LedgerState;
 			try {
-				raw = await readBytesIfPresent(
-					paths.journal,
-					MAX_RECOVERY_JOURNAL_BYTES,
-				);
-			} catch (error) {
-				if (error instanceof ReceiptStoreError) throw error;
-				throw new ReceiptStoreError(
-					'store_unavailable',
-					error instanceof Error ? error.message : String(error),
-				);
-			}
-			try {
-				const state = await loadState(
+				state = await loadState(
 					paths,
 					observations,
-					MAX_RECOVERY_JOURNAL_BYTES,
+					_internals.maxRecoveryJournalBytes,
 				);
-				const oversized = state.journalBytes > state.journalLimit;
-				if (oversized) state.journalLimit = MAX_RECOVERY_JOURNAL_BYTES;
-				const resolvedGraceDays =
-					input.grace_days ??
-					(state.cutoverCompleted
-						? DEFAULT_RECEIPT_GRACE_DAYS
-						: configuredGraceDays(directory));
-				await ensureCutoverLocked(paths, state, resolvedGraceDays);
-				await ensureArchives(paths, state);
-				const archivedReceipts =
-					state.journalBytes > _internals.journalHighBytes
-						? await recoverOversizedJournal(paths, state)
-						: 0;
-				const recovered = oversized || archivedReceipts > 0;
-				const overlaps = overlappingRepairUncertainties(state, {
-					phase: input.phase,
-					session_id: input.session_id,
-				});
-				await _internals.writeSnapshot(paths, state).catch(() => undefined);
-				if (overlaps.length > 0) {
-					return {
-						ok: true as const,
-						status: 'pending_re_evaluation' as const,
-						pending_re_evaluation: true,
-						repair_id: overlaps[0]?.repair_id,
-						...(recovered ? { archived_receipts: archivedReceipts } : {}),
-						salvage_through_seq: state.lastSeq,
-						salvage_through_hash: state.lastHash,
-					};
-				}
-				return {
-					ok: true as const,
-					status: recovered
-						? ('recovered_oversized' as const)
-						: ('validated_projection' as const),
-					pending_re_evaluation: false,
-					...(recovered ? { archived_receipts: archivedReceipts } : {}),
-					salvage_through_seq: state.lastSeq,
-					salvage_through_hash: state.lastHash,
-				};
 			} catch (error) {
+				// Only an error of the journal itself starts a salvage.
 				if (
 					!(error instanceof ReceiptStoreError) ||
 					error.code !== 'store_corrupt'
 				) {
 					throw error;
 				}
-				if (raw === null) throw error;
-				const rawBytes = raw.byteLength;
-				if (rawBytes > MAX_REPAIR_CAPTURE_BYTES) {
-					throw new ReceiptStoreError(
-						'receipt_policy_rejected',
-						`receipt repair requires original authority <= ${MAX_REPAIR_CAPTURE_BYTES} bytes`,
-					);
-				}
-				const salvaged = salvageReceiptJournal(raw, observations);
-				const resolvedGraceDays =
-					input.grace_days ??
-					(salvaged.state.cutoverCompleted
-						? DEFAULT_RECEIPT_GRACE_DAYS
-						: configuredGraceDays(directory));
-				await ensureCutoverLocked(paths, salvaged.state, resolvedGraceDays);
-				const archives = await ensureArchives(paths, salvaged.state);
-				const commitments = commitViews(archives.views);
-				const key = repairUncertaintyKey(input.phase, input.session_id);
-				const existing = salvaged.state.repairUncertainties.get(key);
-				const repairId = existing?.repair_id ?? randomUUID();
-				const journalHash = rawSha256(raw);
-				await writeRepairQuarantineEntry(paths, {
-					schema_version: REPAIR_QUARANTINE_SCHEMA_VERSION,
-					repair_id: repairId,
-					created_at: nowIso(),
-					phase: input.phase,
-					session_id: input.session_id,
-					task_id: input.task_id,
-					reason: repairReason,
-					corruption_detail: salvaged.corruption_detail,
-					original_journal_sha256: journalHash,
-					original_journal_bytes: rawBytes,
-					original_journal_base64: raw.toString('base64'),
-					salvage_through_seq: salvaged.salvage_through_seq,
-					salvage_through_hash: salvaged.salvage_through_hash,
-				});
-				const fresh = emptyState(observations);
-				fresh.memberships = new Map(salvaged.state.memberships);
-				fresh.traceIds = new Set(salvaged.state.traceIds);
-				fresh.emptyTraces = new Map(salvaged.state.emptyTraces);
-				fresh.cutoverCompleted = salvaged.state.cutoverCompleted;
-				fresh.legacyUnverifiable = salvaged.state.legacyUnverifiable;
-				fresh.legacyTraceRegistry = new Set(salvaged.state.legacyTraceRegistry);
-				fresh.legacyUnverifiableTraceIds = new Set(
-					salvaged.state.legacyUnverifiableTraceIds,
-				);
-				fresh.phaseLifecycle = new Map(salvaged.state.phaseLifecycle);
-				fresh.repairUncertainties = new Map(salvaged.state.repairUncertainties);
-				fresh.auditTail = [...salvaged.state.auditTail];
-				fresh.archiveCommitments = commitments;
-				const checkpoint = makeRecord(
-					fresh,
-					'checkpoint',
-					buildCheckpointPayload(salvaged.state, commitments),
-				);
-				const rewritten = [`${JSON.stringify(checkpoint)}\n`];
-				applyRecord(fresh, checkpoint);
-				if (!existing) {
-					const uncertainty: ReceiptRepairUncertainty = {
-						phase: input.phase,
-						session_id: input.session_id,
-						task_id: input.task_id,
-						reason: repairReason,
-						repair_id: repairId,
-						installed_at: nowIso(),
-						raw_journal_sha256: journalHash,
-						raw_journal_bytes: rawBytes,
-						salvage_through_seq: salvaged.salvage_through_seq,
-						salvage_through_hash: salvaged.salvage_through_hash,
-					};
-					const install = makeRecord(fresh, 'repair_uncertainty_installed', {
-						uncertainty,
-					});
-					rewritten.push(`${JSON.stringify(install)}\n`);
-					applyRecord(fresh, install);
-				}
-				await _internals.atomicWriteFsynced(paths.journal, rewritten.join(''));
-				await _internals.writeSnapshot(paths, fresh).catch(() => undefined);
+				// This repair drops receipts, so the phase needs a block that
+				// phase_complete meets. An older block without a number is none.
+				if (!numbered) throw phaseNumberMissing();
 				return {
 					ok: true as const,
-					status: 'repaired_authority' as const,
-					pending_re_evaluation: true,
-					repair_id: repairId,
-					salvage_through_seq: salvaged.salvage_through_seq,
-					salvage_through_hash: salvaged.salvage_through_hash,
+					...(await replaceCorruptJournal(
+						directory,
+						paths,
+						input,
+						repairReason,
+						observations,
+					)),
 				};
 			}
+			if (
+				!numbered &&
+				overlappingRepairUncertainties(state, {
+					phase: input.phase,
+					session_id: input.session_id,
+				}).length === 0
+			) {
+				throw phaseNumberMissing();
+			}
+			const oversized = state.journalBytes > state.journalLimit;
+			if (oversized) state.journalLimit = _internals.maxRecoveryJournalBytes;
+			await checkArchivesForRepair(paths, state);
+			await ensureCutoverLocked(
+				paths,
+				state,
+				input.grace_days ??
+					(state.cutoverCompleted
+						? DEFAULT_RECEIPT_GRACE_DAYS
+						: configuredGraceDays(directory)),
+			);
+			const archivedReceipts =
+				state.journalBytes > _internals.journalHighBytes
+					? await recoverOversizedJournal(paths, state)
+					: 0;
+			const recovered = oversized || archivedReceipts > 0;
+			const overlaps = overlappingRepairUncertainties(state, {
+				phase: input.phase,
+				session_id: input.session_id,
+			});
+			await _internals.writeSnapshot(paths, state).catch(() => undefined);
+			return {
+				ok: true as const,
+				status:
+					overlaps.length > 0
+						? ('pending_re_evaluation' as const)
+						: recovered
+							? ('recovered_oversized' as const)
+							: ('validated_projection' as const),
+				pending_re_evaluation: overlaps.length > 0,
+				...(overlaps[0]
+					? {
+							repair_id: overlaps[0].repair_id,
+							phase: overlaps[0].phase,
+							task_id: overlaps[0].task_id,
+						}
+					: {}),
+				...(recovered ? { archived_receipts: archivedReceipts } : {}),
+				salvage_through_seq: state.lastSeq,
+				salvage_through_hash: state.lastHash,
+				...nextStepIfFull(state, input.session_id),
+			};
 		});
 		for (const observation of observations) {
 			emitKnowledgeReceiptTransition(observation);
@@ -3482,7 +3885,7 @@ export interface CommitDisplayedMembershipInput {
 	trace_id: string;
 	session_id: string;
 	phase?: string;
-	/** Stable numeric phase id (#2947); explicit-only — never derived from the label here. */
+	/** Stable numeric phase id (#2947); explicit-only, except that a recall that ends a repair gets it from its label. */
 	phase_id?: number;
 	task_id?: string;
 	agent?: string;
@@ -3499,6 +3902,17 @@ export interface CommitDisplayedMembershipInput {
 	exposure_kind?: ReceiptExposureKind;
 	/** Explicit repair-bound proof; ordinary retrievals intentionally omit this. */
 	repair_re_evaluation?: ReceiptRepairReevaluationProof;
+	/**
+	 * Direct parent of the session, from a proven source (#4364). A phase close
+	 * by that parent releases the critical rows of this session. Null when two
+	 * sources disagree: the session then never counts as a lane child.
+	 */
+	parent_session_id?: string | null;
+	/**
+	 * The session itself started the delegate, as an architect. It can have a gate
+	 * of its own then, so a parent that is known by now counts as contradictory.
+	 */
+	architect_dispatch?: boolean;
 }
 
 export async function commitDisplayedMembership(
@@ -3534,24 +3948,30 @@ export async function commitDisplayedMembership(
 			const newMemberships: ReceiptMembership[] = [];
 			// Hoisted: the closed-lifecycle guard depends only on the input, not
 			// on the per-entry loop variable (#2947 review).
+			// A recall gives only a label, and the phase can be closed under another.
 			const exactScope = {
 				phase: input.phase,
-				phase_id: input.phase_id,
+				phase_id: input.phase_id ?? receiptFilingPhaseId(input.phase ?? ''),
 				session_id: input.session_id,
 				task_id: input.task_id,
 			};
-			const findLifecycle = (scope: typeof exactScope) =>
-				findClosedLifecycleForPhase(state, scope) ??
-				findArchivedLifecycleForPhase(state, scope);
 			const closedLifecycle =
-				findLifecycle(exactScope) ??
+				findLifecycle(state, exactScope) ??
 				(input.task_id !== undefined
-					? findLifecycle({ ...exactScope, task_id: undefined })
+					? findLifecycle(state, { ...exactScope, task_id: undefined })
 					: undefined);
+			// The recall that ends a repair must be accepted for a closed phase too,
+			// or the gates of the session stay shut. The repair blocked the whole
+			// phase, and a dropped directive can be of any task. So its rows are
+			// open and name no task: the phase needs an answer to them.
+			const endsRepair = repairAnsweredBy(state, input) !== undefined;
 			const trace = await openTrace(paths, state, input.trace_id);
 			for (const entry of input.entries) {
 				const existing = trace.membership(entry.entry_id);
 				if (existing) {
+					// The rows of a recall that ended a repair have no task. A repeat of
+					// that call with its task is a conflict: the repair is over, so the
+					// call is a plain one now.
 					if (
 						existing.session_id !== input.session_id ||
 						existing.phase !== input.phase ||
@@ -3577,7 +3997,7 @@ export async function commitDisplayedMembership(
 					});
 					continue;
 				}
-				if (input.phase && closedLifecycle?.closed_event_id) {
+				if (input.phase && ownCloseEventId(closedLifecycle) && !endsRepair) {
 					throw new ReceiptStoreError(
 						'receipt_policy_rejected',
 						`cannot add receipt membership to closed lifecycle ${input.session_id}/${input.phase}`,
@@ -3588,8 +4008,9 @@ export async function commitDisplayedMembership(
 					entry_id: entry.entry_id,
 					session_id: input.session_id,
 					phase: input.phase,
-					phase_id: input.phase_id,
-					task_id: input.task_id,
+					// A repair can name the phase as "1", which no gate reads as a label.
+					phase_id: endsRepair ? exactScope.phase_id : input.phase_id,
+					task_id: endsRepair ? undefined : input.task_id,
 					agent: input.agent,
 					critical: entry.critical,
 					rank: entry.rank,
@@ -3606,21 +4027,27 @@ export async function commitDisplayedMembership(
 				newMemberships.push(membership);
 			}
 			if (newMemberships.length) {
-				await appendRecord(
-					paths,
-					state,
+				const contradicts =
+					input.architect_dispatch === true &&
+					Boolean(state.sessionParents.get(input.session_id));
+				const parent = contradicts ? null : input.parent_session_id;
+				const recordsParent =
+					contradicts ||
+					(parent !== undefined &&
+						parent !== '' &&
+						parent !== input.session_id &&
+						newMemberships.some((row) => row.critical));
+				await commitExposure(paths, state, input, [
 					makeRecord(
 						state,
 						'membership_committed',
 						{ memberships: newMemberships },
 						eventId,
+						recordsParent
+							? new Map([[input.session_id, parent ?? null]])
+							: undefined,
 					),
-				);
-				await clearRepairUncertaintyIfFresh(paths, state, input, {
-					event_id: eventId,
-					trace_id: input.trace_id,
-					kind: 'membership_committed',
-				});
+				]);
 			}
 			return {
 				event_id: newMemberships.length
@@ -3705,16 +4132,16 @@ export async function commitEmptyRetrieval(
 			empty_event_id: eventId,
 			grace_days: graceDays,
 		};
-		await appendRecord(
-			paths,
+		const empty = makeRecord(
 			state,
-			makeRecord(state, 'empty_retrieval_committed', { trace }, eventId),
+			'empty_retrieval_committed',
+			{ trace },
+			eventId,
 		);
-		await appendRecord(
-			paths,
-			state,
+		await commitExposure(paths, state, input, [
+			empty,
 			makeRecord(
-				state,
+				headAfter(empty),
 				'terminal_committed',
 				{
 					empty_trace_id: input.trace_id,
@@ -3722,12 +4149,7 @@ export async function commitEmptyRetrieval(
 				},
 				terminalEventId,
 			),
-		);
-		await clearRepairUncertaintyIfFresh(paths, state, input, {
-			event_id: eventId,
-			trace_id: input.trace_id,
-			kind: 'empty_retrieval_committed',
-		});
+		]);
 		return { event_id: eventId, terminal_event_id: terminalEventId };
 	});
 	if (!outcome.ok) return outcome;
@@ -4602,6 +5024,7 @@ export async function queryLiveMemberships(
 		async (paths, state) => {
 			const overlaps = overlappingRepairUncertainties(state, {
 				phase: filters.phase,
+				phase_id: filters.phase_id,
 				session_id: filters.session_id,
 			});
 			if (overlaps.length > 0) {
@@ -4770,6 +5193,87 @@ export async function compactKnowledgeReceiptLedger(
 	return runLocked(directory, undefined, async () => ({ compacted: true }));
 }
 
+/**
+ * The closes that a session makes for the critical rows of its direct lane
+ * children when it closes a phase (#4364), one for each child session and task.
+ * A child never closes a phase, so its rows would stay live for ever. This runs
+ * on every close, also when the parent's own scope was closed before: a new plan
+ * can use the same phase id again.
+ *
+ * phase_complete(N) often uses the label of the next phase, because the plan went
+ * on. A close also matches by label, so it gets one that no open row of another
+ * phase has, first of all the label of a row that it closes.
+ */
+function laneChildCloses(
+	state: LedgerState,
+	close: {
+		phase: string;
+		phase_id?: number;
+		session_id: string;
+		task_id?: string;
+	},
+): Array<Record<string, unknown>> {
+	const { phase } = close;
+	const phaseId = close.phase_id ?? extractPhaseIdFromLabel(phase);
+	const architects = architectSessions(state);
+	const scopes = new Map<
+		string,
+		{
+			session_id: string;
+			task_id?: string;
+			/** Labels of the rows to close. */
+			labels: Set<string>;
+			/** Labels of open rows of other phases. */
+			others: Set<string>;
+		}
+	>();
+	for (const row of state.memberships.values()) {
+		if (
+			!isGateRow(row) ||
+			(close.task_id !== undefined && row.task_id !== close.task_id) ||
+			provenParent(state, architects, row.session_id) !== close.session_id
+		)
+			continue;
+		const key = phaseLifecycleKey(phase, row.session_id, row.task_id);
+		const scope = scopes.get(key) ?? {
+			session_id: row.session_id,
+			task_id: row.task_id,
+			labels: new Set(),
+			others: new Set(),
+		};
+		scopes.set(key, scope);
+		if ((row.phase_id ?? extractPhaseIdFromLabel(row.phase)) !== phaseId) {
+			if (row.phase !== undefined) scope.others.add(row.phase);
+		} else if (membershipMatchesPhaseIdentity(row, phase, phaseId)) {
+			scope.labels.add(row.phase ?? phase);
+		}
+	}
+	return [...scopes.values()].flatMap(({ labels, others, ...scope }) => {
+		const label =
+			labels.size > 0
+				? [...labels, phase].find((name) => !others.has(name))
+				: undefined;
+		return label === undefined
+			? []
+			: [
+					{
+						phase: label,
+						...(phaseId !== undefined ? { phase_id: phaseId } : {}),
+						...scope,
+					},
+				];
+	});
+}
+
+export interface PhaseTransitionResult {
+	event_id: string;
+	/**
+	 * Closes for lane children that did not fit in the journal. Their rows stay
+	 * live, and the next close of the phase releases them.
+	 */
+	skipped_child_closes?: number;
+}
+
 async function phaseTransition(
 	directory: string,
 	phase: string,
@@ -4778,7 +5282,7 @@ async function phaseTransition(
 	taskId?: string,
 	graceDays?: number,
 	phaseId?: number,
-): Promise<ReceiptLedgerResult<{ event_id: string }>> {
+): Promise<ReceiptLedgerResult<PhaseTransitionResult>> {
 	return runLocked(directory, graceDays, async (paths, state) => {
 		if (!phase.trim()) {
 			throw new ReceiptStoreError(
@@ -4869,6 +5373,21 @@ async function phaseTransition(
 			);
 		}
 		let eventId = '';
+		const rows: JournalRecord[] = [];
+		const addRow = (
+			payload: Record<string, unknown>,
+			id?: string,
+		): JournalRecord => {
+			const last = rows.at(-1);
+			const row = makeRecord(last ? headAfter(last) : state, kind, payload, id);
+			rows.push(row);
+			return row;
+		};
+		const ownCloses: Array<
+			[string, PhaseLifecycle | undefined, JournalRecord]
+		> = [];
+		// Each scope has its own session and task, so none reads the record of
+		// another one.
 		for (const [key, scope] of scopeKeys) {
 			const lifecycleScope = {
 				phase,
@@ -4892,27 +5411,49 @@ async function phaseTransition(
 			const existingEventId =
 				kind === 'phase_close_intent'
 					? lifecycle?.intent_event_id
-					: lifecycle?.closed_event_id;
+					: ownCloseEventId(lifecycle);
 			if (existingEventId) {
 				eventId ||= existingEventId;
 				continue;
 			}
-			const row = makeRecord(state, kind, {
+			const row = addRow({
 				phase,
 				...(effectivePhaseId !== undefined
 					? { phase_id: effectivePhaseId }
 					: {}),
 				...scope,
 			});
-			await appendRecord(paths, state, row);
+			ownCloses.push([key, lifecycle, row]);
+			eventId ||= row.event_id;
+		}
+		// One write for all closes: a sync for each child would hold the lock too
+		// long. The own closes come first and must fit.
+		const own = rows.length;
+		if (kind === 'phase_closed' && sessionId !== undefined) {
+			for (const payload of laneChildCloses(state, {
+				phase,
+				phase_id: effectivePhaseId,
+				session_id: sessionId,
+				task_id: taskId,
+			})) {
+				addRow(payload, `${PARENT_CLOSE_PREFIX}${randomUUID()}`);
+			}
+		}
+		const skipped =
+			rows.length - (await appendRecords(paths, state, rows, own));
+		for (const [key, lifecycle, row] of ownCloses) {
 			if (lifecycle === undefined) {
+				const { session_id, task_id } = row.payload as {
+					session_id: string;
+					task_id?: string;
+				};
 				state.phaseLifecycle.set(key, {
 					phase,
 					...(effectivePhaseId !== undefined
 						? { phase_id: effectivePhaseId }
 						: {}),
-					session_id: scope.session_id,
-					task_id: scope.task_id,
+					session_id,
+					task_id,
 					intent_event_id:
 						kind === 'phase_close_intent' ? row.event_id : undefined,
 					intent_at: kind === 'phase_close_intent' ? row.timestamp : undefined,
@@ -4932,10 +5473,12 @@ async function phaseTransition(
 					lifecycle.closed_at = row.timestamp;
 				}
 			}
-			eventId ||= row.event_id;
 		}
 		if (kind === 'phase_closed') await compactIfNeeded(paths, state);
-		return { event_id: eventId };
+		return {
+			event_id: eventId,
+			...(skipped > 0 ? { skipped_child_closes: skipped } : {}),
+		};
 	});
 }
 
@@ -4978,7 +5521,9 @@ export async function reconcilePhaseClose(
 	sessionId?: string,
 	taskId?: string,
 	phaseId?: number,
-): Promise<ReceiptLedgerResult<{ reconciled: boolean }>> {
+): Promise<
+	ReceiptLedgerResult<{ reconciled: boolean; skipped_child_closes?: number }>
+> {
 	if (!durablePlanClosed) return { ok: true, reconciled: false };
 	const result = await commitPhaseClosed(
 		directory,
@@ -4987,7 +5532,13 @@ export async function reconcilePhaseClose(
 		taskId,
 		phaseId,
 	);
-	return result.ok ? { ok: true, reconciled: true } : result;
+	if (!result.ok) return result;
+	const { skipped_child_closes } = result;
+	return {
+		ok: true,
+		reconciled: true,
+		...(skipped_child_closes ? { skipped_child_closes } : {}),
+	};
 }
 
 /**
@@ -5023,6 +5574,7 @@ async function rewriteJournal(
 		emptyTraces: new Map(state.emptyTraces),
 		phaseLifecycle: new Map(state.phaseLifecycle),
 		archiveCommitments: plan.commitments,
+		parentIndex: undefined,
 	};
 	const archivedLegacy = new Set(
 		archives.views.flatMap((view) => [...view.derived.legacyTraceIds]),
@@ -5053,11 +5605,9 @@ async function rewriteJournal(
 		),
 	);
 
-	const checkpoint = makeRecord(
-		emptyState(),
-		'checkpoint',
-		buildCheckpointPayload(next, plan.commitments),
-	);
+	next.sessionParents = parentsToKeep(state.sessionParents, next.memberships);
+
+	const checkpoint = makeCheckpoint(emptyState(), next, plan.commitments);
 	const line = `${JSON.stringify(checkpoint)}\n`;
 	const lineBytes = Buffer.byteLength(line, 'utf8');
 	if (lineBytes > _internals.maxJournalBytes) return false;
@@ -5111,6 +5661,84 @@ function hasBytes(rows: readonly ArchiveSummary[], minimum: number): boolean {
 		if (bytes >= minimum) return true;
 	}
 	return false;
+}
+
+/** Every row that a repair may move now, pressure rows oldest first. */
+function movableByRepair(state: LedgerState): {
+	settled: ArchiveSummary[];
+	pressure: ArchiveSummary[];
+} {
+	const retention = planRetention({
+		memberships: state.memberships,
+		emptyTraces: state.emptyTraces,
+		lifecycles: state.phaseLifecycle,
+		nowMs: _internals.nowMs(),
+		includeRecent: true,
+	});
+	return {
+		settled: [...retention.settled, ...retention.aged],
+		pressure: retention.pressure,
+	};
+}
+
+/** The step that frees space in a journal at `limit`, for the refused bytes. */
+function explainFullJournal(
+	state: LedgerState,
+	limit: number,
+	neededBytes: number,
+	repairSession?: string,
+): string {
+	const { settled, pressure } = movableByRepair(state);
+	const movable = settled.concat(pressure);
+	const checkpoint = makeCheckpoint(
+		emptyState(),
+		state,
+		state.archiveCommitments,
+	);
+	let repairedBytes = sizeOf(checkpoint);
+	const leaving = new Set(movable.map(archiveKey));
+	for (const row of movable) repairedBytes -= sizeOf(row);
+	const staying = [...state.memberships.values()].filter(
+		(row) => !leaving.has(archiveKey(row)),
+	);
+	// Only an architect session can run phase_complete. The session that runs
+	// this repair is one.
+	const architects = architectSessions(state);
+	if (repairSession) architects.add(repairSession);
+	// A full journal has many rows but few scopes, and a lookup reads all closes.
+	const closedScopes = new Map<string, boolean>();
+	return describeFullJournal({
+		staying,
+		repairs: [...state.repairUncertainties.values()],
+		repairKnowsMore: repairSession === undefined,
+		journalBytes: state.journalBytes,
+		repairedBytes,
+		neededBytes,
+		limit,
+		newReceiptLimit: _internals.exposureJournalBytes,
+		hardLimit: _internals.maxJournalBytes,
+		closingSession: ({ session_id: session }) => {
+			const closer = provenParent(state, architects, session) ?? session;
+			return architects.has(closer) ? closer : undefined;
+		},
+		alreadyClosed: ({ phase, phase_id, session_id, task_id }) => {
+			// Only an architect session closes a phase for itself. The sessions of
+			// lane children can be many, and they need no lookup.
+			if (!architects.has(session_id)) return false;
+			const scope = {
+				phase,
+				phase_id: phase_id ?? extractPhaseIdFromLabel(phase),
+				session_id,
+				task_id,
+			};
+			const key = JSON.stringify(Object.values(scope));
+			const closed =
+				closedScopes.get(key) ??
+				ownCloseEventId(findLifecycle(state, scope)) !== undefined;
+			closedScopes.set(key, closed);
+			return closed;
+		},
+	});
 }
 
 /** Oldest rows first, only until the checkpoint is under the low mark. */
@@ -5203,17 +5831,8 @@ async function recoverOversizedJournal(
 	paths: ReceiptLedgerPaths,
 	state: LedgerState,
 ): Promise<number> {
-	const retention = planRetention({
-		memberships: state.memberships,
-		emptyTraces: state.emptyTraces,
-		lifecycles: state.phaseLifecycle,
-		nowMs: _internals.nowMs(),
-		includeRecent: true,
-	});
-	const settled: ArchiveSummary[] = [...retention.settled, ...retention.aged];
-	const rows = settled.concat(
-		takeUntilLowMark(state, settled, retention.pressure),
-	);
+	const { settled, pressure } = movableByRepair(state);
+	const rows = settled.concat(takeUntilLowMark(state, settled, pressure));
 	const archives = await ensureArchives(paths, state);
 	const before = receiptIdentity(state, archives);
 	const liveBefore = state.memberships.size + state.emptyTraces.size;
@@ -5233,7 +5852,7 @@ async function recoverOversizedJournal(
 	if (!written) {
 		throw new ReceiptStoreError(
 			'receipt_policy_rejected',
-			`critical receipts of open phases alone exceed ${_internals.maxJournalBytes} bytes, and receipts that can still block a gate are never moved. Nothing was changed. Do not retry; an operator must restore the receipt files from a backup`,
+			`critical receipts of open phases alone exceed ${_internals.maxJournalBytes} bytes, and receipts that can still block a gate are never moved. No receipt was moved. Do not retry: no supported step can free enough space`,
 		);
 	}
 	return liveBefore - state.memberships.size - state.emptyTraces.size;
@@ -5373,11 +5992,14 @@ export const _internals = {
 	maxJournalRecords: MAX_JOURNAL_RECORDS,
 	maxJournalBytes: MAX_JOURNAL_BYTES,
 	exposureJournalBytes: EXPOSURE_JOURNAL_BYTES,
+	newReceiptReserveBytes: NEW_RECEIPT_RESERVE_BYTES,
 	journalHighBytes: JOURNAL_HIGH_BYTES,
 	journalLowBytes: JOURNAL_LOW_BYTES,
 	pressureRerunBytes: PRESSURE_RERUN_BYTES,
 	maxLiveClosedLifecycles: MAX_LIVE_CLOSED_LIFECYCLES,
+	maxSessionParents: MAX_SESSION_PARENTS,
+	buildParentIndex,
 	maxArchiveRecords: MAX_ARCHIVE_RECORDS,
 	maxArchiveBytes: MAX_ARCHIVE_BYTES,
-	maxRepairQuarantineRecords: MAX_REPAIR_QUARANTINE_RECORDS,
+	maxRecoveryJournalBytes: MAX_RECOVERY_JOURNAL_BYTES,
 };

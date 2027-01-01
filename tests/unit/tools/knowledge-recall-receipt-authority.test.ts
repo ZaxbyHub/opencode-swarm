@@ -108,7 +108,7 @@ describe('knowledge_recall authoritative membership ordering', () => {
 		const seeded = await commitDisplayedMembership(directory, {
 			trace_id: 'pre-repair-trace',
 			session_id: 'manual-session',
-			phase: 'phase-a',
+			phase: 'Phase 1',
 			task_id: 'task-a',
 			entries: [{ entry_id: 'pre-repair-entry', critical: true }],
 		});
@@ -118,7 +118,7 @@ describe('knowledge_recall authoritative membership ordering', () => {
 			'{corrupt-tail',
 		);
 		const repaired = await repairKnowledgeReceiptLedger(directory, {
-			phase: 'phase-a',
+			phase: 'Phase 1',
 			session_id: 'manual-session',
 			task_id: 'task-a',
 			reason: 'bind public recall re-evaluation',
@@ -134,7 +134,7 @@ describe('knowledge_recall authoritative membership ordering', () => {
 					tier: 'swarm',
 					repair_re_evaluation: {
 						repair_id: repaired.repair_id,
-						phase: 'phase-a',
+						phase: 'Phase 1',
 						task_id: 'task-a',
 						scope_complete: true,
 					},
@@ -151,7 +151,7 @@ describe('knowledge_recall authoritative membership ordering', () => {
 					tier: 'swarm',
 					repair_re_evaluation: {
 						repair_id: repaired.repair_id,
-						phase: 'phase-a',
+						phase: 'Phase 1',
 						task_id: 'task-a',
 						scope_complete: true,
 					},
@@ -162,7 +162,7 @@ describe('knowledge_recall authoritative membership ordering', () => {
 		expect(accepted.results).toHaveLength(1);
 
 		const live = await queryLiveMemberships(directory, {
-			phase: 'phase-a',
+			phase: 'Phase 1',
 			session_id: 'manual-session',
 		});
 		expect(live.ok).toBe(true);
