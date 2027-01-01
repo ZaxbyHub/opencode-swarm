@@ -21,11 +21,10 @@
  *   - Atomic rewrite via temp file + fsync + rename. NOT under
  *     `withEvidenceLock`: web_search/web_fetch are hot paths and forcing a
  *     lockfile round-trip on every capture is an unjustified latency tax
- *     (issue-tracer critic item #2). The append-vs-rewrite race is a known,
- *     accepted data-loss window: a concurrent `appendFile` whose write is in
- *     flight when the prune renames the temp over the target will, on POSIX,
- *     complete against the now-unlinked old inode (the appended row is
- *     silently lost from the cache). This is accepted because refs are
+ *     (issue-tracer critic item #2). Rows appended during the prune are copied
+ *     as they are, directly before the rename; the next prune applies the caps
+ *     to them. A row appended between that copy and the rename is silently lost
+ *     from the cache. This short window is accepted because refs are
  *     content-addressed (`evd_<sha256[:16]>`) so a lost row's ref
  *     re-materializes on the next capture of the same content, and because
  *     the prune runs only via explicit `/swarm archive` / `/swarm finalize`,
@@ -288,12 +287,13 @@ function readCapturedAt(row: Buffer): string | null {
 /**
  * Calls `onRow` for each line that is not empty, without its LF or CRLF. `row`
  * is valid only during the call, and null for a line above `MAX_ROW_BYTES`.
- * Stops when `onRow` returns false.
+ * Stops when `onRow` returns false. Returns the position after the last byte
+ * that it read.
  */
 async function scanRows(
 	file: fsp.FileHandle,
 	onRow: (row: Buffer | null, offset: number) => boolean,
-): Promise<void> {
+): Promise<number> {
 	const chunk = Buffer.allocUnsafe(READ_CHUNK_BYTES);
 	let position = 0;
 	// The start of a row whose end is in a later chunk. An oversized row is only
@@ -323,7 +323,9 @@ async function scanRows(
 			newline !== -1;
 			newline = data.indexOf(0x0a, start)
 		) {
-			if (!endRow(data.subarray(start, newline), position + newline)) return;
+			if (!endRow(data.subarray(start, newline), position + newline)) {
+				return position + bytesRead;
+			}
 			start = newline + 1;
 		}
 		carryBytes += bytesRead - start;
@@ -332,6 +334,7 @@ async function scanRows(
 		position += bytesRead;
 	}
 	endRow(Buffer.alloc(0), position);
+	return position;
 }
 
 /** First pass: read every row and select the survivors. Null when aborted. */
@@ -343,6 +346,8 @@ async function selectSurvivors(
 	survivors: RowEntry[] | null;
 	inventory: number;
 	corrupt: number;
+	/** Where the scan ended. Later bytes were appended during the prune. */
+	end: number;
 }> {
 	const index = new SurvivorIndex(
 		maxRecords,
@@ -352,7 +357,7 @@ async function selectSurvivors(
 	let inventory = 0;
 	let corrupt = 0;
 	let fits = true;
-	await scanRows(file, (row, offset) => {
+	const end = await scanRows(file, (row, offset) => {
 		const capturedAt = row && readCapturedAt(row);
 		if (row === null || capturedAt === null) {
 			corrupt++;
@@ -367,19 +372,51 @@ async function selectSurvivors(
 		});
 		return fits;
 	});
-	return { survivors: fits ? index.finish() : null, inventory, corrupt };
+	return { survivors: fits ? index.finish() : null, inventory, corrupt, end };
+}
+
+/**
+ * Copies the bytes from `start` to `end`, or to the end of the file, and adds
+ * an LF at `end`. Returns the position after the last copied byte.
+ */
+async function copyRange(
+	file: fsp.FileHandle,
+	fd: number,
+	buffer: Buffer,
+	start: number,
+	end: number,
+): Promise<number> {
+	let position = start;
+	while (position < end) {
+		const { bytesRead } = await file.read(
+			buffer,
+			0,
+			Math.min(READ_CHUNK_BYTES, end - position),
+			position,
+		);
+		if (bytesRead === 0) break;
+		position += bytesRead;
+		let length = bytesRead;
+		if (position === end) buffer[length++] = 0x0a;
+		for (let written = 0; written < length; ) {
+			const count = _internals.writeSync(fd, buffer.subarray(written, length));
+			if (!(count > 0)) throw new Error('the temp file took no data');
+			written += count;
+		}
+	}
+	return position;
 }
 
 /** Second pass: copy the rows to `fd`, each with one LF. */
 async function copyRows(
 	file: fsp.FileHandle,
 	fd: number,
+	buffer: Buffer,
 	rows: RowEntry[],
 ): Promise<void> {
-	const buffer = Buffer.allocUnsafe(READ_CHUNK_BYTES + 1);
 	for (let next = 0; next < rows.length; ) {
-		let position = rows[next].offset;
-		let end = position;
+		const start = rows[next].offset;
+		let end = start;
 		// Rows that follow each other in the file are one range. Their LFs are in
 		// the range; the last LF can be missing in the file, so it is added.
 		do {
@@ -387,31 +424,15 @@ async function copyRows(
 			next++;
 		} while (next < rows.length && rows[next].offset === end);
 		end--;
-		while (position < end) {
-			const { bytesRead } = await file.read(
-				buffer,
-				0,
-				Math.min(READ_CHUNK_BYTES, end - position),
-				position,
-			);
-			if (bytesRead === 0) throw new Error('the cache file became shorter');
-			position += bytesRead;
-			let length = bytesRead;
-			if (position === end) buffer[length++] = 0x0a;
-			for (let written = 0; written < length; ) {
-				const count = _internals.writeSync(
-					fd,
-					buffer.subarray(written, length),
-				);
-				if (!(count > 0)) throw new Error('the temp file took no data');
-				written += count;
-			}
+		if ((await copyRange(file, fd, buffer, start, end)) < end) {
+			throw new Error('the cache file became shorter');
 		}
 	}
 }
 
 /**
- * Atomically rewrite the cache file with the surviving rows.
+ * Atomically rewrite the cache file with the surviving rows and the bytes after
+ * `scanEnd`. Returns the number of those bytes.
  *
  * Writes to `${filePath}.tmp.${ts}.${pid}`, fsyncs, then renames over the
  * target with Windows-safe retry. On ANY failure the temp file is removed and
@@ -423,18 +444,26 @@ async function rewriteAtomic(
 	filePath: string,
 	file: fsp.FileHandle,
 	survivors: RowEntry[],
-): Promise<void> {
+	scanEnd: number,
+): Promise<number> {
 	const tmpPath = `${filePath}.tmp.${Date.now()}.${process.pid}`;
 	try {
+		let appended = 0;
 		const fd = _internals.openSync(tmpPath, 'w');
 		try {
-			await copyRows(file, fd, survivors);
+			const buffer = Buffer.allocUnsafe(READ_CHUNK_BYTES + 1);
+			await copyRows(file, fd, buffer, survivors);
 			_internals.fsyncSync(fd);
+			// After the slow copy and fsync, so that few rows can still be lost.
+			appended =
+				(await copyRange(file, fd, buffer, scanEnd, Infinity)) - scanEnd;
+			if (appended > 0) _internals.fsyncSync(fd);
 		} finally {
 			_internals.closeSync(fd);
 		}
 		await file.close();
 		await _internals.renameWithRetry(tmpPath, filePath);
+		return appended;
 	} catch (err) {
 		try {
 			await _internals.unlink(tmpPath);
@@ -504,7 +533,7 @@ export async function pruneEvidenceDocuments(
 			warn(`documents-cache prune: read failed: ${msg}`);
 			throw err;
 		}
-		const { survivors, inventory, corrupt } = selection;
+		const { survivors, inventory, corrupt, end } = selection;
 		const unchanged: DocumentsRetentionResult = {
 			inventory,
 			selected: 0,
@@ -525,8 +554,13 @@ export async function pruneEvidenceDocuments(
 		if (dryRun) return { ...unchanged, selected, bytesAfter };
 		// Nothing to do — avoid an unnecessary rewrite entirely.
 		if (selected === 0 && corrupt === 0) return unchanged;
-		await rewriteAtomic(filePath, file, survivors);
-		return { ...unchanged, selected, archived: selected, bytesAfter };
+		const appended = await rewriteAtomic(filePath, file, survivors, end);
+		return {
+			...unchanged,
+			selected,
+			archived: selected,
+			bytesAfter: bytesAfter + appended,
+		};
 	} finally {
 		// A second close is a no-op.
 		await file?.close();

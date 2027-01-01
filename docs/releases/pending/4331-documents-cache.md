@@ -35,6 +35,7 @@ None.
 - For records with the same time, the prune now compares only the first 64 bytes,
   which hold the record id. Two copies of one record that differ only in metadata
   can therefore resolve differently than before.
-- A row that another session adds during the prune can still be lost, as before.
-  A large file takes longer, so this time is longer too.
+- Rows that are added during the prune are kept, so the file can be a little above
+  the cap until the next prune. A row that is added in the short time before the
+  file is replaced can still be lost, as before.
 - The prune needs free disk space for the rows that survive.

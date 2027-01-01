@@ -396,6 +396,27 @@ describe('the copy pass', () => {
 		);
 	});
 
+	test('keeps rows that are appended during the copy', async () => {
+		fs.writeFileSync(cache, content);
+		const added = `${row('old', 0)}\n${row('new', 9)}\n`;
+		let syncs = 0;
+		_internals.fsyncSync = (fd) => {
+			if (++syncs === 1) fs.appendFileSync(cache, added);
+			original.fsyncSync(fd);
+		};
+
+		const result = await pruneEvidenceDocuments({
+			directory: dir,
+			maxRecords: 2,
+		});
+
+		expect(fs.readFileSync(cache, 'utf8')).toBe(
+			`${row('a', 3)}\n${row('c', 2)}\n${added}`,
+		);
+		expect(result.bytesAfter).toBe(fs.statSync(cache).size);
+		expect(syncs).toBe(2);
+	});
+
 	const failures: { name: string; arrange: () => void }[] = [
 		{
 			name: 'a read error',

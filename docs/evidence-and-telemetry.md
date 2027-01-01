@@ -110,11 +110,10 @@ before/after. The prune is:
   scan outside `.swarm/`.
 
 > **Append-vs-rewrite race (known, accepted):** the cache is NOT locked during
-> a prune. A concurrent `web_search`/`web_fetch` whose `appendFile` write is in
-> flight when the prune renames the temp file over the target will, on POSIX,
-> complete against the now-unlinked old inode — the appended row is silently
-> lost from the cache. On Windows the rename may contend (handled by retry) or
-> the appender may write into the replacement file. This data-loss window is
+> a prune. Rows that a `web_search`/`web_fetch` capture adds during the prune are
+> copied as they are, directly before the rename; the next prune applies the caps
+> to them. A row that is added between that copy and the rename is silently lost
+> from the cache. A rename that contends on Windows is retried. This window is
 > accepted because (a) evidence refs are content-addressed
 > (`evd_<sha256[:16]>`), so a lost row's ref re-materializes on the next capture
 > of the same content, and (b) the prune runs only via explicit `/swarm archive`
