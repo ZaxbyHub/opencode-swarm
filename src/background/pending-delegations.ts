@@ -6556,20 +6556,25 @@ function hasSettlementSealLog(
 	} catch {
 		return false;
 	}
-	return lines.some((line) => {
-		if (!line.trim()) return false;
+	// #4240 R19: only the LATEST logged seal for this correlation is a trusted
+	// freshness boundary. An older matching entry (a superseded authority, e.g. a
+	// pre-ingestion settlement rolled back into the ledger) must not authorize
+	// recovery, so a replay of an older state fails closed.
+	let latestDigest: string | null = null;
+	for (const line of lines) {
+		if (!line.trim()) continue;
 		try {
 			const entry = JSON.parse(line) as {
 				correlationId: string;
 				digest: string;
 			};
-			return (
-				entry.correlationId === record.correlationId && entry.digest === digest
-			);
+			if (entry.correlationId === record.correlationId)
+				latestDigest = entry.digest;
 		} catch {
-			return false;
+			/* skip a malformed line */
 		}
-	});
+	}
+	return latestDigest !== null && latestDigest === digest;
 }
 
 function commitBackgroundSettlementHead(

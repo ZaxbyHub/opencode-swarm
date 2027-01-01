@@ -306,4 +306,137 @@ describe('background settlement head rejection (FC-1)', () => {
 		expect(settled.status).toBe('ok');
 		expect(settled.settlement?.correlationId).toBe(correlationId);
 	});
+
+	test('R19: an older logged authority cannot authorize recovery after a newer seal', async () => {
+		const taskId = '4240.6';
+		const correlationId = `ses-bg-${taskId}`;
+		// Settle+ingest logs the settle and ingest authorities; the latest is the
+		// ingest authority. Append a NEWER distinct entry to move the freshness
+		// boundary past the record's current authority.
+		await seedSettledBackgroundRound(taskId);
+		fs.appendFileSync(
+			settlementSealLogFile(),
+			`${JSON.stringify({
+				correlationId,
+				digest: 'newer-authority-digest',
+				sealedAtMs: Date.now(),
+			})}\n`,
+		);
+		// Lose the head. The record's authority is now OLDER than the latest log
+		// entry, so the retry must NOT authenticate it (no replay of the older
+		// settlement).
+		fs.unlinkSync(findSettlementHead());
+		const eventId = buildBackgroundCompletionEventId({
+			correlationId,
+			jobId: null,
+			status: 'completed',
+			resultDigest: 'digest',
+		});
+		const retried = await updateCoderSettlement(directory, correlationId, {
+			operationId: eventId,
+			state: 'settled',
+			observedFiles: [],
+			outcome: { kind: 'shared-root', result: 'ready' },
+		});
+		expect(retried?.coderSettlement?.state).toBe('settled');
+		expect(() => findSettlementHead()).toThrow();
+		expect(
+			findLatestSettledBackgroundCoderSettlement(directory, taskId),
+		).toEqual({ status: 'ok', settlement: null });
+	});
+
+	test('R20: a live intent with no seal log recovers (intent-only path)', async () => {
+		const taskId = '4240.7';
+		const { correlationId, eventId } = await seedClaimedBackgroundRound(taskId);
+		// Crash the seal at the seal-log append so the record is appended with a
+		// live 'intent' marker but NO seal-log entry — isolating the intent-only
+		// recovery path (the log branch cannot carry it).
+		const realAppend = fs.appendFileSync;
+		const spy = spyOn(fs, 'appendFileSync').mockImplementation(((
+			file: fs.PathLike,
+			data: string,
+			options?: unknown,
+		) => {
+			if (String(file).includes('stage-b-settlement-seal-log'))
+				throw new Error('simulated seal-log crash');
+			return realAppend(file, data, options as never);
+		}) as typeof fs.appendFileSync);
+		const crashed = await updateCoderSettlement(directory, correlationId, {
+			operationId: eventId,
+			state: 'settled',
+			observedFiles: [],
+			outcome: { kind: 'shared-root', result: 'ready' },
+		});
+		spy.mockRestore();
+		expect(crashed).toBeNull();
+		// No seal log exists; only the intent marker proves the transition.
+		expect(fs.existsSync(settlementSealLogFile())).toBe(false);
+		const retried = await updateCoderSettlement(directory, correlationId, {
+			operationId: eventId,
+			state: 'settled',
+			observedFiles: [],
+			outcome: { kind: 'shared-root', result: 'ready' },
+		});
+		expect(retried?.coderSettlement?.state).toBe('settled');
+		expect(findSettlementHead()).toBeTruthy();
+		const settled = findLatestSettledBackgroundCoderSettlement(
+			directory,
+			taskId,
+		);
+		expect(settled.status).toBe('ok');
+		expect(settled.settlement?.correlationId).toBe(correlationId);
+	});
+
+	test('R20 negative: a live intent with a mismatched operationId fails closed', async () => {
+		const taskId = '4240.8';
+		const { correlationId, eventId } = await seedClaimedBackgroundRound(taskId);
+		// Crash the seal at the seal-log append: live 'intent' marker, NO seal log,
+		// no head — so only the intent branch could carry recovery.
+		const realAppend = fs.appendFileSync;
+		const spy = spyOn(fs, 'appendFileSync').mockImplementation(((
+			file: fs.PathLike,
+			data: string,
+			options?: unknown,
+		) => {
+			if (String(file).includes('stage-b-settlement-seal-log'))
+				throw new Error('simulated seal-log crash');
+			return realAppend(file, data, options as never);
+		}) as typeof fs.appendFileSync);
+		const crashed = await updateCoderSettlement(directory, correlationId, {
+			operationId: eventId,
+			state: 'settled',
+			observedFiles: [],
+			outcome: { kind: 'shared-root', result: 'ready' },
+		});
+		spy.mockRestore();
+		expect(crashed).toBeNull();
+		expect(fs.existsSync(settlementSealLogFile())).toBe(false);
+		// Corrupt the marker's operationId so it no longer matches the record.
+		const markerDir = path.join(
+			resolveHiveDataDir(),
+			'stage-b-settlement-seal-intent',
+		);
+		const markerFile = fs
+			.readdirSync(markerDir)
+			.map((name) => path.join(markerDir, name))
+			.find((file) => fs.readFileSync(file, 'utf8').includes(correlationId))!;
+		const marker = JSON.parse(fs.readFileSync(markerFile, 'utf8')) as {
+			operationId: string;
+		};
+		marker.operationId = 'a-mismatched-operation-id';
+		fs.writeFileSync(markerFile, `${JSON.stringify(marker)}\n`);
+		// Retry: the live intent's operationId does not match and there is no seal
+		// log, so the retry must NOT re-seal.
+		const retried = await updateCoderSettlement(directory, correlationId, {
+			operationId: eventId,
+			state: 'settled',
+			observedFiles: [],
+			outcome: { kind: 'shared-root', result: 'ready' },
+		});
+		expect(retried?.coderSettlement?.state).toBe('settled');
+		expect(() => findSettlementHead()).toThrow();
+		expect(
+			findLatestSettledBackgroundCoderSettlement(directory, taskId),
+		).toEqual({ status: 'ok', settlement: null });
+	});
 });
