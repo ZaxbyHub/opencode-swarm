@@ -1,5 +1,40 @@
 # Changelog
 
+## [7.209.2](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.209.1...v7.209.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **background:** keep a closeout notice newer than earlier offers ([c205bbb](https://github.com/ZaxbyHub/opencode-swarm/commit/c205bbbf67cf22f0301b07b23298ce61cfc378e6))
+* **background:** keep a replaced notice newer than its offers ([4a25492](https://github.com/ZaxbyHub/opencode-swarm/commit/4a2549274631bb970196ae36c656fa3c6fb0e76b))
+* **background:** keep bodies that are read after delivery ([1e49649](https://github.com/ZaxbyHub/opencode-swarm/commit/1e49649c1eda996ac4da9cec393eedad0fa127df))
+* **background:** keep every sounding board and coder body for 7 days ([778e57f](https://github.com/ZaxbyHub/opencode-swarm/commit/778e57f875c118271449ce4e6fd6c2dffb383ef1))
+* **background:** offer each advisory once before repeats, deliver after two ([0de54df](https://github.com/ZaxbyHub/opencode-swarm/commit/0de54df781e9dacee9110e34547af36da378fd72))
+* **background:** offer every background notice once before repeats ([3939176](https://github.com/ZaxbyHub/opencode-swarm/commit/3939176c39c3f821af93247b90039b201972361a))
+* **background:** record an offer without a new stored field ([db1b042](https://github.com/ZaxbyHub/opencode-swarm/commit/db1b0424076e0a00e5abcb775c9fb59781fdc321))
+* **background:** retry coder settlement after a git timeout, then release the slot ([3361844](https://github.com/ZaxbyHub/opencode-swarm/commit/33618445ba1a989c5e59c5b8a1a6c0b48e8f5c52))
+* **ci:** always make two v2 startup timing tries ([c320239](https://github.com/ZaxbyHub/opencode-swarm/commit/c3202391d1338abafa570adbb7ffcebff8ef3f8a))
+* **ci:** fail a v2 startup try that exceeds the hang guard ([733fd75](https://github.com/ZaxbyHub/opencode-swarm/commit/733fd757b9fb23bb4ad839da445f873ddd2064f5))
+* **ci:** give the v2 startup timing check a third try ([e1ad8a7](https://github.com/ZaxbyHub/opencode-swarm/commit/e1ad8a7513b8e9c3090307e6a3532638a04055ae))
+* **ci:** make at most three v2 startup timing tries ([3ef40dd](https://github.com/ZaxbyHub/opencode-swarm/commit/3ef40dd790108716865cfff9aafb7ef3bc0349c6))
+* **ci:** record the new ci.yml hash in the required-check evidence ([23c8eec](https://github.com/ZaxbyHub/opencode-swarm/commit/23c8eec41db597efbaedf4c0fa39c2a156c8a9bb))
+* **ci:** retry a slow v2 startup timing within a fixed limit ([cd98f8c](https://github.com/ZaxbyHub/opencode-swarm/commit/cd98f8c874aa70f74fa24b021be3b56d3c0a5f63)), refs [#4374](https://github.com/ZaxbyHub/opencode-swarm/issues/4374)
+* **evidence:** count recovered rows right and report corrupt-only cleanups ([98661c4](https://github.com/ZaxbyHub/opencode-swarm/commit/98661c4b77fd08d28d82c58cb14142b5aad68dd4))
+* **evidence:** keep only complete late rows, and report a failed prune ([b9c2471](https://github.com/ZaxbyHub/opencode-swarm/commit/b9c2471d9d44824b4c2179c08c51e507a4d3dd70))
+* **evidence:** keep rows that are added during a documents cache prune ([4732dad](https://github.com/ZaxbyHub/opencode-swarm/commit/4732dadb334dfc026386b32e1de365b2a7376e37))
+* **evidence:** prune a documents cache of any size ([75b5d07](https://github.com/ZaxbyHub/opencode-swarm/commit/75b5d07c882719b159f348bf03727c148273c750))
+* **evidence:** prune a documents cache of any size ([2ec992c](https://github.com/ZaxbyHub/opencode-swarm/commit/2ec992c4e1812f3a657ee291aead36693b4d51f0))
+* **knowledge:** keep lock contention and clean up after a failed stat ([3c34841](https://github.com/ZaxbyHub/opencode-swarm/commit/3c3484141f5b69b03e9cb49e0a4746b889564212)), refs [#4366](https://github.com/ZaxbyHub/opencode-swarm/issues/4366)
+* **knowledge:** wait out short windows errors on the receipt lock ([3a2d4fd](https://github.com/ZaxbyHub/opencode-swarm/commit/3a2d4fd333f0950302ee9be13fb437bcbbe9e555))
+* **skills:** do not let one process that crashes the scan hide the others ([8960e4f](https://github.com/ZaxbyHub/opencode-swarm/commit/8960e4fd3d7fcceac9b11c17de6775bd2663762c))
+* **skills:** keep the issue-tracer package under the copy limit ([f058942](https://github.com/ZaxbyHub/opencode-swarm/commit/f0589422b65af0e20455fe7ae003a2f5e730f4da))
+* **skills:** keep the macOS message when a late reading finds nothing ([6c279fb](https://github.com/ZaxbyHub/opencode-swarm/commit/6c279fba7532e4cfab98359d2e6029a4b3dde32b))
+* **skills:** save one process scan after a deadline ([89473b9](https://github.com/ZaxbyHub/opencode-swarm/commit/89473b9217afbc2c1aa95fc460db7c52ce8e994e))
+* **skills:** stop own-group processes of a check after a signal on windows ([224caaf](https://github.com/ZaxbyHub/opencode-swarm/commit/224caafc49a06a25efe5ed5f7e2b7b28bd7938f1))
+* **skills:** stop own-group processes of a check at its deadline ([e1b5e0f](https://github.com/ZaxbyHub/opencode-swarm/commit/e1b5e0f9e418b8c2349554f650659494e64238ee))
+* **skills:** stop own-group processes of a check at its deadline ([4b7df5e](https://github.com/ZaxbyHub/opencode-swarm/commit/4b7df5ecc3f334514083ae3caaa981be1dec8a41))
+* **skills:** tell when macOS gave no process list during a check ([a59dccc](https://github.com/ZaxbyHub/opencode-swarm/commit/a59dccc80c45bd7d27584619178352ee81b1c9b9))
+
 ## [7.209.1](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.209.0...v7.209.1) (2026-12-31)
 
 
