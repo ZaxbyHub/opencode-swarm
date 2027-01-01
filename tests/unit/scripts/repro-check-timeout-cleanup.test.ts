@@ -166,6 +166,9 @@ function runLegs(
 	return { ...result, all: result.out + result.err, pids, log };
 }
 
+/** macOS has no /proc: there the script uses its own watchdog, not `timeout`. */
+const usesTimeout = process.platform !== 'darwin';
+
 const CALL = '--foreground -k 5 3s bash check.sh';
 
 test('a base leg killed at its deadline is a timeout, not a red result', async () => {
@@ -173,7 +176,9 @@ test('a base leg killed at its deadline is a timeout, not a red result', async (
 	const timeout = shim(f.dir);
 	const result = runLegs(f, 3, timeout.env);
 
-	expect(timeout.calls(), 'both legs must use the shim').toEqual([CALL, CALL]);
+	expect(timeout.calls(), 'both legs must use the shim').toEqual(
+		usesTimeout ? [CALL, CALL] : [],
+	);
 	expect(result.pids).toHaveLength(1);
 	expect(await survivorsOfRun(result.pids)).toEqual([]);
 	const log = fs.readFileSync(result.log, 'utf8');
@@ -200,7 +205,9 @@ test('a base-only run refuses a leg killed at its deadline', async () => {
 	const timeout = shim(f.dir);
 	const result = runLegs(f, 3, timeout.env, ['--base-only']);
 
-	expect(timeout.calls(), 'the leg must use the shim').toEqual([CALL]);
+	expect(timeout.calls(), 'the leg must use the shim').toEqual(
+		usesTimeout ? [CALL] : [],
+	);
 	expect(result.pids).toHaveLength(1);
 	expect(await survivorsOfRun(result.pids)).toEqual([]);
 	expect(
@@ -232,7 +239,9 @@ test('a check killed before its deadline keeps its own status', () => {
 	const result = runLegs(f, 20, timeout.env);
 
 	const call = '--foreground -k 5 20s bash check.sh';
-	expect(timeout.calls(), 'both legs must use the shim').toEqual([call, call]);
+	expect(timeout.calls(), 'both legs must use the shim').toEqual(
+		usesTimeout ? [call, call] : [],
+	);
 	expect(result.code, result.all).toBe(5);
 	expect(result.out).toContain('exit=137 result=RED');
 	expect(result.out).toContain('exit=137 result=FAIL');

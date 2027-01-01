@@ -42,6 +42,8 @@ REPRO_RELAY_ARTIFACTS=()
 REPRO_CHECK_PID=""
 REPRO_RUN_MARK=""
 REPRO_INTERRUPTED=""
+REPRO_TRACKED="?"
+REPRO_UNCONFIRMED="repro-check: could not confirm that every process of the check has stopped"
 # Teardown-test seam: record the shell PID when REPRO_RUN_PIDFILE is set, so a
 # test can signal it (a harness kill misses the trap on Windows).
 if [ -n "${REPRO_RUN_PIDFILE:-}" ]; then
@@ -64,16 +66,17 @@ find_marked() {
   return "$rc"
 }
 
-# Windows: after a signal, stop the check's processes that left its process group
-# (`set -m`, nested `timeout`). Only a process whose own environment holds this
-# run's marker is a target. The marker is read again right before each signal,
-# because a pid can be reused. Two finished empty passes end it: a process in
+# Stop the check's processes that left its process group (`set -m`, `setsid`,
+# nested `timeout`). Only a process whose own environment holds this run's marker
+# is a target. The marker is read again right before each signal, because a pid
+# can be reused. Two finished empty passes end it ($1 are done): a process in
 # `exec` may be unreadable. From pass 3 and after 10 s, an unfinished empty pass
 # also ends it, with the message. KILL only: Git Bash passes TERM on to the pid's
 # Windows children, and a reused pid can list a stranger there.
 stop_marked_processes() {
-  local empty=0 pass files file finished started=$SECONDS
-  [ -n "$REPRO_RUN_MARK" ] && [ -r /proc/self/winpid ] || return 0
+  local empty="${1:-0}" pass files file finished started=$SECONDS
+  [ -n "$REPRO_RUN_MARK" ] || return 0
+  [ -r /proc/self/environ ] || { stop_tracked_processes; return 0; }
   for pass in 1 2 3 4 5 6 7 8; do
     finished=1
     files="$(find_marked /proc/[0-9]*/environ)" || finished=0
@@ -91,7 +94,90 @@ stop_marked_processes() {
     done
     sleep 0.2
   done
-  echo "repro-check: could not confirm that every process of the check has stopped" >&2
+  echo "$REPRO_UNCONFIRMED" >&2
+}
+
+# macOS has no /proc. Record the live descendants of the check as "pid
+# start-time": an orphan stays known, a reused pid does not match. Pid $1, the
+# check, starts the record. Status 1: no reading, same record.
+track_descendants() {
+  local list root="${1:-}"
+  [ ! -r /proc/self/environ ] || return 0
+  [ "$REPRO_TRACKED" = "?" ] || root=""
+  list="$(TZ=UTC0 LC_ALL=C ps -axo pid=,ppid=,stat=,lstart= 2>/dev/null)" && [ -n "$list" ] || return 1
+  list="$(printf '%s\n' "$list" | KNOWN="$REPRO_TRACKED" awk -v root="$root" '
+    BEGIN { n = split(ENVIRON["KNOWN"], k, "\n"); for (i = 1; i <= n; i++) known[k[i]] = 1 }
+    $3 !~ /^Z/ { id[$1] = $1 " " $4 " " $5 " " $6 " " $7 " " $8; up[$1] = $2
+      if ($1 == root || id[$1] in known) mine[$1] = 1 }
+    END { do { more = 0; for (p in up) if (!(p in mine) && up[p] in mine) more = mine[p] = 1 } while (more)
+      for (p in mine) print id[p] }')" || return 1
+  [ "$REPRO_TRACKED$list" = "?" ] || REPRO_TRACKED="$list"
+}
+
+# Each pass reads the list again right before its signals. Record "?": no reading
+# found the check.
+stop_tracked_processes() {
+  local pass pid rest
+  [ "$REPRO_TRACKED" != "?" ] || { echo "$REPRO_UNCONFIRMED" >&2; return 0; }
+  for pass in 1 2 3 4 5 6 7 8; do
+    if track_descendants; then
+      [ -n "$REPRO_TRACKED" ] || return 0
+      while read -r pid rest; do kill -KILL "$pid" 2>/dev/null || true; done <<< "$REPRO_TRACKED"
+    fi
+    sleep 0.2
+  done
+  echo "$REPRO_UNCONFIRMED" >&2
+}
+
+# Print the Windows pid of each given /proc file that holds the marker now.
+marked_winpids() {
+  local file
+  for file in "$@"; do
+    if grep -qzxF -- "$REPRO_RUN_MARK=1" "$file" 2>/dev/null; then cat "${file%environ}winpid" 2>/dev/null || true; fi
+  done
+}
+
+# Run the PowerShell text $2 on the numbers $1, for 40 s at most.
+ask_windows() {
+  REPRO_PIDS="$1" timeout -s KILL 40 powershell.exe -NoProfile -NonInteractive -Command "$2" </dev/null 2>/dev/null
+}
+
+# After a deadline. Git Bash does not list what a native Windows program started.
+# So ask Windows for the descendants of the marked processes first: while a parent
+# lives, a listed child that is not older than it is its own. A root counts only if
+# it still holds the marker after the query. The last KILL goes through a handle
+# and compares the start time, because a pid can be reused.
+stop_escaped_processes() {
+  local files roots list="" kids="" root rest empty=0
+  if [ -r /proc/self/winpid ]; then
+    empty=1
+    files="$(find_marked /proc/[0-9]*/environ)" || files="$(find_marked /proc/[0-9]*/environ)" || { empty=0; echo "$REPRO_UNCONFIRMED" >&2; }
+    [ -z "$files" ] || empty=0
+    roots="$(marked_winpids $files)"
+    if [ -n "$roots" ]; then
+      list="$(ask_windows "$roots" '
+        $ErrorActionPreference = "Stop"
+        $all = @(Get-CimInstance Win32_Process)
+        foreach ($r in -split $env:REPRO_PIDS) {
+          $q = @($all | ? { $_.ProcessId -eq $r })
+          for ($i = 0; $i -lt $q.Count; $i++) { foreach ($c in $all) {
+            if ($c.ParentProcessId -eq $q[$i].ProcessId -and $c.CreationDate.ToUniversalTime() -ge $q[$i].CreationDate.ToUniversalTime() -and $q -notcontains $c) {
+              $q += $c; "$r $($c.ProcessId) $($c.CreationDate.Ticks)" } } } }')" || echo "$REPRO_UNCONFIRMED" >&2
+      roots=" $(marked_winpids $files | tr '\n' ' ')"
+      while read -r root rest; do
+        case "$roots" in *" $root "*) kids="$kids ${rest%$'\r'}";; esac
+      done <<< "$list"
+    fi
+  fi
+  stop_marked_processes "$empty"
+  [ -z "$kids" ] || ask_windows "$kids" '
+    $k = -split $env:REPRO_PIDS; $bad = 0
+    for ($i = 0; $i -lt $k.Count; $i += 2) {
+      try { $p = [Diagnostics.Process]::GetProcessById($k[$i]); [void]$p.Handle; $t = $p.StartTime
+        if (!$t) { if (!$p.HasExited) { $bad = 1 } }
+        elseif ([Math]::Abs($t.Ticks - [long]$k[$i + 1]) -lt 10000) { $p.Kill(); if (!$p.WaitForExit(5000)) { $bad = 1 } }
+      } catch [ArgumentException] {} catch { $bad = 1 } }
+    exit $bad' >/dev/null || echo "$REPRO_UNCONFIRMED" >&2
 }
 
 # Stop the relay and its reader and remove their artifacts on every exit path.
@@ -127,7 +213,8 @@ cleanup_relay_artifacts() {
     wait "$REPRO_RELAY_PID" 2>/dev/null || true
     REPRO_RELAY_PID=""
   fi
-  [ -z "$REPRO_INTERRUPTED" ] || stop_marked_processes
+  # Windows only: #4371 tracks the signal on Linux and macOS.
+  [ -z "$REPRO_INTERRUPTED" ] || [ ! -r /proc/self/winpid ] || stop_marked_processes
   # Close the log descriptor before anything is removed.
   close_exclusive_target 2>/dev/null || true
   # Quoted, so that a space or a glob character in the path cannot remove a file
@@ -189,9 +276,8 @@ has_bad_control() {
   fi
   [ "${matches:-0}" -gt 0 ]
 }
-# POSIX pathnames may contain tabs/newlines, but trace paths are also rendered
-# in diagnostics. Reject every C0/DEL byte at the checkpoint boundary so an
-# ANSI escape or other control byte cannot become terminal-visible evidence.
+# Trace paths are rendered in diagnostics, so reject every C0/DEL byte: a control
+# byte must not become terminal-visible evidence.
 has_bad_path() {
   has_bad_control "$1"
 }
@@ -202,10 +288,8 @@ is_inside_root() {
   return 0
 }
 
-# Resolve a repo-relative path refusing a symlink/junction in ANY component:
-# `-f`, `cp` and `git hash-object` follow links, so a link leaf could freeze
-# outside bytes and report a false match. Walk from the canonical repo root so a
-# symlinked checkout path does not weaken the component checks.
+# Resolve a repo-relative path refusing a symlink/junction in ANY component: a
+# link leaf could freeze outside bytes. Walk from the canonical repo root.
 repo_path_safe() {
   local rel="$1" current part
   is_inside_root "$rel" || return 1
@@ -229,10 +313,8 @@ repo_file_safe() {
 }
 issue_traces_base="$root_real/.agents/issue-traces"
 
-# Path-only preflight: trace_dir (default or --trace-dir override) must be
-# textually rooted at <repo>/.agents/issue-traces/ before we touch the
-# filesystem. Runs before any mkdir/write, so a caller cannot point the
-# script at an arbitrary path via that flag.
+# Path-only preflight, before any write: trace_dir must be textually rooted at
+# <repo>/.agents/issue-traces/.
 validate_trace_dir_prefix() {
   has_bad_path "$trace_dir" && {
     echo "repro-check: --trace-dir cannot contain control bytes" >&2
@@ -247,10 +329,8 @@ validate_trace_dir_prefix() {
   esac
 }
 
-# Symlink-escape guard: resolve the deepest EXISTING ancestor of trace_dir
-# (it may not exist yet) and require it to land inside the repo root. Must
-# run before any mkdir -p, since mkdir -p happily follows an existing
-# symlinked ancestor before any later check on the final path can catch it.
+# Symlink-escape guard: the deepest EXISTING ancestor of trace_dir must land
+# inside the repo root. Run it before mkdir -p, which follows a symlink.
 refuse_ancestor_symlink_escape() {
   local check="${1:-$trace_dir}" resolved parent
   while :; do
@@ -275,10 +355,8 @@ refuse_ancestor_symlink_escape() {
   esac
 }
 
-# Post-mkdir, strict resolution check: once a path under trace_dir exists,
-# its pwd -P form must land inside <repo-root>/.agents/issue-traces/. Also
-# refuses the path itself being a symlink (created between the ancestor
-# check above and this call).
+# Post-mkdir check: the pwd -P form of a path under trace_dir must land inside
+# <repo-root>/.agents/issue-traces/, and the path itself must not be a symlink.
 require_contained() {
   local dir="$1" resolved
   [ -e "$dir" ] || return 0
@@ -351,13 +429,10 @@ manifest_for() { trace_for; printf '%s\n' "$trace_dir/repro/checkpoint.manifest"
 
 # Manifest integrity, shared by `checkpoint` and `verify-checkpoint`: line 1 is
 # the version header AND the data-row count; rows have exactly 10 TAB fields;
-# seq runs 1..N. The count matters because seq alone accepts any prefix:
-# truncation would drop checks and un-freeze their paths for re-baselining. The
-# legacy `... v1` header without `rows=` is REJECTED (writing it would bypass).
-# A historical AMEND FORMAT_ONLY reason is accepted only by verification and a
-# later, newly reasoned amendment; do_checkpoint never accepts it as new.
-# Tamper-EVIDENCE only: renumbering plus restamping the count, or deleting and
-# re-running `checkpoint`, still passes. It catches partial writes and hand edits.
+# seq runs 1..N. The count matters because seq alone accepts a truncated file.
+# The legacy `... v1` header without `rows=` is REJECTED. A historical AMEND
+# FORMAT_ONLY reason passes verification, but do_checkpoint never accepts it as
+# new. Tamper-EVIDENCE only: it catches partial writes and hand edits.
 validate_manifest() {
   local file="$1" allow_conflicts="${2:-}" allow_legacy_format_only="${3:-}" problem counts header
   trace_path_safe "$file" file || { echo "repro-check: checkpoint manifest missing or unsafe" >&2; exit 2; }
@@ -383,11 +458,9 @@ validate_manifest() {
       if ($3 ~ /[[:cntrl:]]/) { bad = "unsafe-path"; exit }
       if ($2 != "CHECKPOINT" && $2 != "AMEND") { bad = "kind " NR; exit }
       if (($2 == "CHECKPOINT" && $10 != "-") || ($2 == "AMEND" && $10 != "CHECK_WRONG" && $10 != "AC_CHANGED_BY_USER" && !(allow_legacy_format_only == "allow-legacy-format-only" && $10 == "FORMAT_ONLY"))) { bad = "reason " NR; exit }
-      # A pair is frozen by its first row; every later row for that exact
-      # (path, check-id) pair must be a reasoned AMEND. A path may legitimately
-      # carry multiple checks, so path alone is not an identity key here.
-      # Length-prefix the path so the composite key remains injective even if
-      # a legal path contains the awk SUBSEP byte.
+      # A pair is frozen by its first row; every later row for that exact (path,
+      # check-id) pair must be a reasoned AMEND. Length-prefix the path, so that
+      # the key stays injective even if a path contains the awk SUBSEP byte.
       pair = length($3) ":" $3 ":" $6
       if ($2 == "CHECKPOINT" && seen_pair[pair]) { bad = "duplicate " NR; exit }
       if ($2 == "AMEND" && !seen_pair[pair]) { bad = "orphan " NR; exit }
@@ -682,7 +755,9 @@ run_one() {
   # the child never inherits them. The child-side call below remains a backstop.
   close_reserved_fds
   started=$SECONDS
-  if [ "${REPRO_CHECK_FORCE_FALLBACK:-0}" != "1" ] && command -v timeout >/dev/null 2>&1; then
+  REPRO_TRACKED="?"
+  # Without /proc only the watchdog can record the descendants of the check.
+  if [ "${REPRO_CHECK_FORCE_FALLBACK:-0}" != "1" ] && [ -r /proc/self/environ ] && command -v timeout >/dev/null 2>&1; then
     # Background job plus wait, so a trapped signal is handled at once; own
     # process group, so teardown stops the whole tree.
     if command -v setsid >/dev/null 2>&1; then
@@ -715,11 +790,12 @@ run_one() {
     pid=$!
     REPRO_CHECK_PID="$pid"
     while kill -0 "$pid" 2>/dev/null; do
+      track_descendants "$pid" || true
       if [ "$((SECONDS - started))" -ge "$seconds" ]; then
         timed=1
         kill -TERM -- "-$pid" >/dev/null 2>&1 || kill -TERM "$pid" >/dev/null 2>&1 || true
         waited=0
-        while [ "$waited" -lt 5 ] && kill -0 "$pid" 2>/dev/null; do sleep 1; waited=$((waited + 1)); done
+        while [ "$waited" -lt 5 ] && kill -0 "$pid" 2>/dev/null; do sleep 1; track_descendants "$pid" || true; waited=$((waited + 1)); done
         kill -KILL -- "-$pid" >/dev/null 2>&1 || kill -KILL "$pid" >/dev/null 2>&1 || true
         break
       fi
@@ -750,6 +826,7 @@ run_one() {
       fi
       break
     fi
+    [ "$status" -ne 124 ] || [ "$((relay_wait % 10))" -ne 0 ] || track_descendants || true
     sleep 0.1
   done
   wait "$relay_pid" 2>/dev/null || relay_done=$?
@@ -762,6 +839,8 @@ run_one() {
     kill -KILL -- "-$REPRO_CHECK_PID" 2>/dev/null || kill -KILL "$REPRO_CHECK_PID" 2>/dev/null || true
     REPRO_CHECK_PID=""
   fi
+  # After the group, so that the check still gets its TERM and grace first.
+  [ "$status" -ne 124 ] || stop_escaped_processes
   # Key the marker on TIMEOUT, not the relay status: the relay can reach EOF
   # although the capture was cut short.
   if [ "$status" -eq 124 ]; then

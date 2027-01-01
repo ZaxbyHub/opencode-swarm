@@ -6,31 +6,17 @@
 #
 # <path> is the plan critic's raw reply for the next round, holding exactly one
 # "## Round N" heading. The script:
-#   1. runs `trace-check.sh ladder --slug <slug> --reply <path>` (the one
-#      implementation of the label, open-set, consult and grant logic) and
-#      refuses, exit 2, writing nothing, when the ladder reports an error for
-#      the reply round (such as a new= ID with no finding line), when the
-#      reply has no single
-#      "## Round N" heading for the next round, when the previous round is
-#      STALLED and an open ID has no consult section, when the previous round
-#      is STALLED by check age and its consult has no approach: and residual:
-#      lines, when no owner-grant line covers the round being recorded past
-#      the breaker, or when the round history is incomplete (a missing
-#      archive) or the label cannot be computed;
-#   2. copies the live 06-critic-review.md to 06-critic-review-round<K>.md
-#      (verified);
-#   3. replaces the live 06-critic-review.md with the reply, with exactly one
-#      trailing line feed;
-#   4. appends "- <progress: line> (<LABEL>)" at the end of the "## Progress"
-#      section of 06a-findings-ledger.md (the section is created when absent).
-# It never writes finding rows, class cells, the dispatch record or the
-# gate-types binding; the orchestrator adds those as before.
+#   1. runs `trace-check.sh ladder --slug <slug> --reply <path>` and refuses, exit
+#      2, writing nothing, in the cases that critic-gate.md lists;
+#   2. copies the live 06-critic-review.md to 06-critic-review-round<K>.md;
+#   3. replaces the live file with the reply, with exactly one trailing line feed;
+#   4. appends "- <progress: line> (<LABEL>)" to the "## Progress" section of
+#      06a-findings-ledger.md (created when absent).
+# The orchestrator adds finding rows, the dispatch record and gate-types.
 #
-# Steps 2 to 4 are not atomic. A kill never leaves the live file absent, but a
-# kill between the archive copy, the live-file move and the ledger move can
-# leave an archive without the new live round, or the new live round without
-# its "## Progress" line (and a stray .record-round-* temporary file). A rerun
-# with the same reply then refuses; finish the missing step by hand.
+# Steps 2 to 4 are not atomic. A kill never leaves the live file absent, but it
+# can leave only some steps done (and a stray .record-round-* file). A rerun then
+# refuses; finish the missing step by hand.
 set -eu
 export LC_ALL=C
 
