@@ -1391,17 +1391,15 @@ phase46() {
   final_ledger_discharged "$file" final-trace-record-discharged TRACE_RECORD '^TRACE[ -]?RECORD([^A-Z]|$)' '## TRACE_RECORD discharge' yes
 }
 # Print the IDs of 06a-findings-ledger.md rows (| ID | round | class | ...) whose
-# class cell, uppercased without emphasis, backticks and underscores, matches ERE
-# $2 (TRACE_RECORD is matched as TRACERECORD); a non-bare-PC-<n> ID prints
-# "BAD:<id>". A ledger row is told by shape, in any section and indented or not:
+# class cell (uppercased, without emphasis, backticks, underscores) matches ERE $2;
+# a non-bare-PC-<n> ID prints "BAD:<id>". A row is told by shape in any section:
 # six or more cells, or a last (status) cell starting OPEN, CLOSED or REOPENED
-# (read from the last cell so a "|" in a claim cannot hide it). Under a
-# "Consult..." heading (any level, any case, to the next unfenced heading),
-# shorter rows without a status are advisory and skipped (critic-gate.md).
-# Fenced rows are read (that only adds a discharge requirement);
+# (the last cell, so a "|" in a claim cannot hide it). Under a "Consult..."
+# heading (to the next unfenced heading), shorter rows without a status are
+# advisory and skipped. Fenced rows are read (that only adds a discharge);
 # final_ledger_discharged's CARRY row check skips them and fails on an unclosed
-# fence. Known limits: a row with no leading "|", or a status-less row of five or
-# fewer cells in a Consult section, is not read.
+# fence. Not read: a row with no leading "|", or a status-less row of five or
+# fewer cells in a Consult section.
 ledger_class_ids() {
   normalize_terminal_cr "$1" | awk -F'|' -v want="$2" 'function fenceop(l,   t, c, k) { if (l ~ /^(    |\t)/) return 0; t = l; sub(/^ */, "", t); c = substr(t, 1, 1); if (c != "`" && c != "~") return 0; k = 0; while (substr(t, k + 1, 1) == c) k++; if (k < 3) return 0; fc_try = c; fl_try = k; rest_try = substr(t, k + 1); if (c == "`" && index(rest_try, "`")) return 0; return 1 } fenceop($0) { if (!fence) { fence = 1; fc = fc_try; fl = fl_try; next } if (fc_try == fc && fl_try >= fl && rest_try ~ /^[ \t]*$/) { fence = 0; next } } !fence && /^[ \t]*#+[ \t]/ { consult = (toupper($0) ~ /^[ \t]*#+[ \t]+CONSULT([ \t(:]|$)/); next } /^[ \t]*\|/ { id=$2; cls=$4; n = NF; if ($n ~ /^[ \t]*$/) n--; st=$n; cells = n - 1; gsub(/[`*_]/, "", id); gsub(/[`*_]/, "", cls); gsub(/[`*_~]/, "", st); gsub(/^[ \t]+|[ \t]+$/, "", id); gsub(/^[ \t]+|[ \t]+$/, "", cls); gsub(/^[ \t]+|[ \t]+$/, "", st); if (consult && cells < 6 && toupper(st) !~ /^(OPEN|CLOSED|REOPENED)([^A-Z]|$)/) next; if (toupper(cls) ~ want) { if (id ~ /^PC-[0-9]+$/) print id; else print "BAD:" id } }' | sort -u
 }
@@ -1423,22 +1421,17 @@ carry_review_ids() {
 }
 # final_ledger_discharged <09 file> <rule> <class label> <class ERE> <section heading> <reject-open yes|no>
 # Every ledger row of the class needs a line under the final critic's discharge
-# section naming exactly one PC-<n> ID (a line naming two discharges neither)
-# with a path:line containing '.' or '/' (so 12:30 does not count); otherwise
-# NEEDS_REVISION (critic-gate.md "What blocks", "Trace-record findings").
-# Rules: final-carry-discharged ("## CARRY discharge") and
-# final-trace-record-discharged ("## TRACE_RECORD discharge"). With reject-open,
-# a line marked open fails even with a path:line: any-case "open:",
-# "status: open", "not true", an OPEN cell (also last, unclosed), "still open"
-# (except whole words "not still open" - a "not" after a letter, digit, hyphen or
-# "can" does not count - or "still open-source"), or upper-case
-# OPEN not touching a letter/digit and not hyphen-joined to a following word.
-# Lower-case "no longer open" or "reopened" passes; history prose with "still
-# open" or upper-case OPEN fails, so write "true (path:line)".
-# A non-bare-PC-<n> ID fails closed, as does an unparsable ledger or 06 file. No
-# ledger or no rows of the class passes, except CARRY (see carry_review_ids): a
-# missing ledger fails if 06 names a CARRY PC-<n>; every such ID needs a ledger
-# row, and every latest-CARRY ID needs a CARRY row.
+# section naming exactly one PC-<n> ID with a path:line containing '.' or '/' (so
+# 12:30 does not count); otherwise NEEDS_REVISION (critic-gate.md "What blocks",
+# "Trace-record findings"). With reject-open, a line marked open fails even with a
+# path:line: any-case "open:", "status: open", "not true", an OPEN cell, "still
+# open" (except whole words "not still open", or "still open-source"), or
+# upper-case OPEN not touching a letter/digit or hyphen-joined to a next word.
+# "no longer open" and "reopened" pass; history prose with "still open" or OPEN
+# fails, so write "true (path:line)". A non-bare-PC-<n> ID or an unparsable ledger
+# or 06 file fails closed. No ledger or no rows of the class passes, except CARRY
+# (see carry_review_ids): every PC-<n> that 06 names CARRY needs a ledger row, and
+# every latest-CARRY ID needs a CARRY row.
 final_ledger_discharged() {
   local final="$1" rule="$2" label="$3" want="$4" heading="$5" reject_open="$6"
   local ledger="$trace/06a-findings-ledger.md" ids id section lines norm missing="" open="" bad rows unrecorded="" stale=""
@@ -1477,13 +1470,12 @@ final_ledger_discharged() {
 }
 # Phase 3 progress check (critic-gate.md "Progress check"): every "## Round N",
 # N >= 2, in 06-critic-review.md (a suffix like "(delta)" is allowed, each number
-# once; "## Round 2 responses" is not a round) needs a non-empty "progress:" line:
-# the section's first (to the next "## Round"), any case, after list, quote, number, emphasis and backtick
-# markers are removed. Copy it verbatim (same normalization) under "## Progress"
-# in 06a-findings-ledger.md; only CONVERGING/STALLED may follow (optionally after
-# "->", "=>", "|", "-", ":", "(", ",", em dash or arrow), so "open=1" does not
+# once; "## Round 2 responses" is not a round) needs a non-empty "progress:" line,
+# the section's first, after list, quote, number, emphasis and backtick markers
+# are removed. Copy it verbatim (same normalization) under "## Progress" in
+# 06a-findings-ledger.md; only CONVERGING/STALLED may follow, so "open=1" does not
 # match "open=10". Equal texts need one copy per round. Round 1 is not judged.
-# No ledger (legacy): WARN, not FAIL (as claim-recorded).
+# No ledger (legacy): WARN, not FAIL.
 plan_progress_recorded() {
   local review="$trace/06-critic-review.md" ledger="$trace/06a-findings-ledger.md" rounds section n pstate text seen="" need have missing="" value carried_first=0
   # At protocol 3.2.0 the first round after a carried prefix is treated like round 1 (critic-gate.md), so it needs no progress: line.
@@ -1514,16 +1506,14 @@ plan_progress_recorded() {
   done <<< "$rounds"
   [ -z "$missing" ] && rule_ok plan-progress-recorded || rule_bad plan-progress-recorded "progress: line(s) not copied verbatim under ## Progress in 06a-findings-ledger.md:$missing"
 }
-# plan-owner-line: every "## Round N" (trailing blanks ok) of 06-critic-review.md
-# needs a non-empty "OWNER:" line ("OWNER: <question>" or "OWNER: None"), so an
-# owner question cannot be dropped. Emphasis, backticks and list/quote/number
-# markers are ignored. Fences: ``` or ~~~ indented <= 3 (a backtick opener with a
-# backtick in its info string is not one), closed by the same char, at least as
-# long, then only blanks. Fenced lines do not count; an unclosed fence or a
-# fenced round heading (which other phase 3 rules still read) fails. Lines under
-# a non-round "## Round N <suffix>" heading do not count, up to the next "## ".
-# Best effort: a quoted OWNER: line, or one under another later "## ", counts.
-# No ledger only WARNs (legacy and finding-less round-1 traces look alike).
+# plan-owner-line: every "## Round N" of 06-critic-review.md needs a non-empty
+# "OWNER:" line ("OWNER: <question>" or "OWNER: None"), so an owner question
+# cannot be dropped. Emphasis, backticks and list/quote/number markers are
+# ignored. Fenced lines do not count (CommonMark ``` or ~~~ fences); an unclosed
+# fence or a fenced round heading (which other phase 3 rules still read) fails.
+# Lines under a non-round "## Round N <suffix>" heading do not count, up to the
+# next "## ". Best effort: a quoted OWNER: line, or one under another later "## ",
+# counts. No ledger only WARNs (legacy and finding-less traces look alike).
 plan_owner_line() {
   local review="$trace/06-critic-review.md" ledger="$trace/06a-findings-ledger.md" missing
   local out problems msg
@@ -1550,17 +1540,14 @@ plan_owner_line() {
 }
 
 # ---------------------------------------------------------------------------
-# Protocol 3.2.0 plan-critic loop rules (critic-gate.md "Progress check",
-# "Escalation ladder", "After APPROVE").
-# Round history: live 06-critic-review.md holds the latest raw reply (one
-# "## Round N" heading); earlier round K is 06-critic-review-round<K>.md.
-# "rounds-carried: <n> from <slug>" in state.md starts rounds at n+1; that round
-# is treated like round 1 (not judged; its BLOCKING/BOOKKEEPING lines give the
-# base open count and set) and the ledger restarts at PC-1. Read at 3.2.0 only;
-# plan_progress_recorded reads just the live file at every protocol.
-# ladder_compute is the one implementation of label, open-set, consult, check-age
-# and grant logic: phase 3 (plan_ladder_rules), `ladder` and record-round.sh
-# (via `ladder --reply`) consume its output and never recompute it.
+# Protocol 3.2.0 plan-critic loop rules (critic-gate.md). The live
+# 06-critic-review.md holds the latest raw reply (one "## Round N" heading);
+# earlier round K is 06-critic-review-round<K>.md. "rounds-carried: <n> from
+# <slug>" in state.md starts rounds at n+1; that round is treated like round 1
+# (not judged; its BLOCKING/BOOKKEEPING lines give the base open set) and the
+# ledger restarts at PC-1. plan_progress_recorded reads just the live file.
+# ladder_compute alone computes label, open set, consult, check age and grant;
+# phase 3, `ladder` and record-round.sh consume its output, never recompute it.
 # ---------------------------------------------------------------------------
 ROUND_HEADING_AWK='{ sub(/\r$/, "", $0) } /^## Round [0-9]+([ \t]*\(.*\))?[ \t]*$/ { print $3 + 0 }'
 
