@@ -54,9 +54,9 @@ No migration is required. Existing quarantine entries stay readable.
 
 - Critical child receipts from before this release name no parent, so they stay in
   the journal, with later critical receipts of the same child. So do receipts of a
-  child whose parent is unknown or contradictory, of a grandchild, of a session that
-  has gates of its own, and of a child that gives a directive to a delegate of its
-  own.
+  child whose parent is unknown or contradictory, of a grandchild until its own
+  direct parent closes the phase, of a session that has gates of its own, and of a
+  child that gives a directive to a delegate of its own.
 - Receipts of a child stay when its architect session does not finish the phase
   itself, for example because a new architect session took over. Receipts that a
   child gets after the last close of the phase stay too.
