@@ -78,6 +78,11 @@ export async function seedAdvisory(
 		createdAt,
 	});
 	if (stored?.state !== 'pending') throw new Error('seedAdvisory: not stored');
+	// The store never moves a record back in time (#4331); the age is set here.
+	overwriteRecordPayload(fx.dir, cid, {
+		...requireRecord(fx, cid, 'seedAdvisory'),
+		updatedAt: createdAt,
+	});
 	return record.terminalResult.eventId;
 }
 

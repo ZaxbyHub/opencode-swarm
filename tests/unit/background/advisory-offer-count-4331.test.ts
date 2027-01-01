@@ -178,7 +178,7 @@ describe('advisory offer count (#4331)', () => {
 		expect(inbox()?.deliveredAt).toBeUndefined();
 
 		const leaseEnd = inbox()?.preparation?.leaseExpiresAt ?? 0;
-		setSystemTime(new Date(leaseEnd + 1));
+		setSystemTime(leaseEnd + 1);
 		expect(await prepare('two')).toHaveLength(1);
 		expect(await commit('two')).toBe(true);
 		expect(inbox()?.state).toBe('pending');
@@ -208,6 +208,45 @@ describe('advisory offer count (#4331)', () => {
 		});
 		expect(inbox()).toMatchObject({ state: 'pending', message: final });
 		expect(updatedAt()).toBeGreaterThan(before);
+	});
+
+	test('a first notice is newer than a record that is ahead of the clock', async () => {
+		const lane = 'ahead';
+		await recordPendingDelegation(directory, {
+			correlationId: lane,
+			jobId: null,
+			subagentSessionId: lane,
+			parentSessionId: PARENT,
+			callID: 'call-ahead',
+			normalizedAgent: 'explorer',
+			swarmPrefixedAgent: 'explorer',
+			planTaskId: null,
+			evidenceTaskId: null,
+			batchId: 'batch',
+		});
+		advance(1);
+		await claimTerminalResult(directory, lane, {
+			eventId: EVENT_ID,
+			status: 'completed',
+			recordedAt: clock,
+			result: { text: 'done', chars: 4, truncated: false, digest: 'done' },
+		});
+		const notice = { parentSessionId: PARENT, message: 'a closeout notice' };
+		for (const eventId of ['first', 'second']) {
+			await putTerminalCloseoutAdvisory(directory, lane, {
+				...notice,
+				eventId,
+			});
+		}
+		const before = findByCorrelationId(directory, lane)?.updatedAt ?? 0;
+		expect(before).toBeGreaterThan(clock);
+		await putPendingBackgroundAdvisory(directory, lane, {
+			...notice,
+			eventId: EVENT_ID,
+		});
+		expect(
+			findByCorrelationId(directory, lane)?.updatedAt ?? 0,
+		).toBeGreaterThan(before);
 	});
 
 	test('two entries with one event id are counted by their own lease', async () => {
