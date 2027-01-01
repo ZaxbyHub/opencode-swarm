@@ -4,7 +4,6 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { loadDatabaseCtor } from '../db/sqlite-loader.js';
 import { resolveHiveDataDir } from '../knowledge/hive-paths.js';
-import { atomicWriteFileAnyRoot } from '../utils/atomic-write.js';
 
 const HEAD_VERSION = 1 as const;
 const KEY_NAME = 'stage-b-evidence-auth.key';
@@ -348,6 +347,151 @@ function verifyMembers(
 	return { head, members };
 }
 
+// #4240 R6: staged publication. Members and the head are first written to
+// `.stage` siblings; the head rename is the single commit point. A crash before
+// the head rename leaves the old head plus staged bytes; recoverStagedPublications
+// completes the intended publication forward (or drops orphan stages), so a
+// strand never persists and unauthenticated workspace bytes are never trusted.
+function stageToken(): string {
+	return `${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function memberStagePath(target: string, token: string): string {
+	return `${target}.${token}.stage`;
+}
+
+function headStagePath(head: string, token: string): string {
+	return `${head}.${token}.stage`;
+}
+
+function writeFsyncSync(target: string, bytes: Buffer): void {
+	const parent = path.dirname(target);
+	fs.mkdirSync(parent, { recursive: true });
+	const fd = fs.openSync(target, 'w');
+	try {
+		fs.writeFileSync(fd, bytes);
+		fs.fsyncSync(fd);
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
+function safeReaddirNames(dir: string): string[] {
+	try {
+		return fs.readdirSync(dir);
+	} catch {
+		return [];
+	}
+}
+
+interface StagedHead extends AuthenticatedHead {
+	token?: string;
+	absent?: string[];
+}
+
+/**
+ * Complete or drop any staged publication for this binding. Called before a
+ * write (to clear a prior strand) and by the lock-free reader on a mismatch (to
+ * self-heal a publication that committed members but not yet its head). Only a
+ * staged head whose counter exceeds the committed head is completed; older
+ * staged heads and orphan member stages are removed. Idempotent and
+ * rename-atomic, so concurrent invocation is benign.
+ */
+function recoverStagedPublications(
+	binding: AuthenticatedFileBinding,
+	paths: readonly string[],
+): void {
+	const head = headPath(binding);
+	const headsDir = path.dirname(head);
+	const headBase = path.basename(head);
+	const committed = readHead(binding);
+	const floor = committed?.counter ?? 0;
+	const stagedHeads = safeReaddirNames(headsDir)
+		.filter(
+			(name) => name.startsWith(`${headBase}.`) && name.endsWith('.stage'),
+		)
+		.map((name) => {
+			try {
+				const parsed = JSON.parse(
+					fs.readFileSync(path.join(headsDir, name), 'utf8'),
+				) as StagedHead;
+				return { name, parsed };
+			} catch {
+				return null;
+			}
+		})
+		.filter(
+			(entry): entry is { name: string; parsed: StagedHead } => entry !== null,
+		)
+		.sort((a, b) => b.parsed.counter - a.parsed.counter);
+
+	if (stagedHeads.length === 0) {
+		for (const relativePath of paths) {
+			const target = path.join(binding.projectRoot, ...relativePath.split('/'));
+			const base = path.basename(target);
+			const dir = path.dirname(target);
+			for (const name of safeReaddirNames(dir)) {
+				if (name.startsWith(`${base}.`) && name.endsWith('.stage')) {
+					try {
+						fs.unlinkSync(path.join(dir, name));
+					} catch {
+						/* best effort */
+					}
+				}
+			}
+		}
+		return;
+	}
+
+	const top = stagedHeads[0]!;
+	if (top.parsed.counter <= floor || !top.parsed.token) {
+		// Stale or malformed staged head — drop it, keep the committed state.
+		try {
+			fs.unlinkSync(path.join(headsDir, top.name));
+		} catch {
+			/* best effort */
+		}
+		return;
+	}
+	const token = top.parsed.token;
+	const absent = new Set(top.parsed.absent ?? []);
+	for (const relativePath of paths) {
+		const target = path.join(binding.projectRoot, ...relativePath.split('/'));
+		const stage = memberStagePath(target, token);
+		if (absent.has(relativePath)) {
+			try {
+				fs.unlinkSync(target);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+			}
+			try {
+				fs.unlinkSync(stage);
+			} catch {
+				/* best effort */
+			}
+		} else {
+			try {
+				fs.renameSync(stage, target);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+				// Staged member already consumed by a prior commit; leave target.
+			}
+		}
+	}
+	try {
+		fs.renameSync(path.join(headsDir, top.name), head);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+	}
+	for (const stale of stagedHeads.slice(1)) {
+		try {
+			fs.unlinkSync(path.join(headsDir, stale.name));
+		} catch {
+			/* best effort */
+		}
+	}
+}
+
 export function readAuthenticatedFiles(
 	bindingInput: AuthenticatedFileBinding,
 	relativePaths: readonly string[],
@@ -356,27 +500,34 @@ export function readAuthenticatedFiles(
 	const paths = relativePaths.map((relativePath) =>
 		relativePath.replaceAll('\\', '/'),
 	);
-	return withBindingLockSync(bindingId(binding), () => {
-		const key = loadKey(binding.projectRoot, false);
-		if (!key) {
-			if (readHead(binding)) {
-				throw new Error(
-					'AUTHENTICATED_FILE_AUTHENTICATION_FAILED: authenticated head exists but its key is missing',
-				);
-			}
-			const members = paths.map((relativePath) => ({
-				path: relativePath,
-				bytes: readMember(
-					path.join(binding.projectRoot, ...relativePath.split('/')),
-				),
-			}));
-			if (members.every((member) => member.bytes === null)) return members;
+	const key = loadKey(binding.projectRoot, false);
+	if (!key) {
+		if (readHead(binding)) {
 			throw new Error(
-				'AUTHENTICATED_FILE_QUARANTINED: missing authentication key',
+				'AUTHENTICATED_FILE_AUTHENTICATION_FAILED: authenticated head exists but its key is missing',
 			);
 		}
+		const members = paths.map((relativePath) => ({
+			path: relativePath,
+			bytes: readMember(
+				path.join(binding.projectRoot, ...relativePath.split('/')),
+			),
+		}));
+		if (members.every((member) => member.bytes === null)) return members;
+		throw new Error(
+			'AUTHENTICATED_FILE_QUARANTINED: missing authentication key',
+		);
+	}
+	// #4240 R4/R8: lock-free consistent read. On a mismatch, complete any staged
+	// publication and re-verify instead of blocking the event loop on the lock.
+	try {
 		return verifyMembers(binding, paths, key).members;
-	});
+	} catch (error) {
+		const message = String(error);
+		if (!message.includes('bytes do not match authenticated head')) throw error;
+		recoverStagedPublications(binding, paths);
+		return verifyMembers(binding, paths, key).members;
+	}
 }
 
 export async function writeAuthenticatedFiles(
@@ -387,61 +538,67 @@ export async function writeAuthenticatedFiles(
 	// #4240 R5: serialize the whole verify-and-publish cycle per binding.
 	return withBindingLock(bindingId(binding), async () => {
 		const key = loadKey(binding.projectRoot, true)!;
-		const paths = files.map(({ path: relativePath }) =>
-			relativePath.replaceAll('\\', '/'),
-		);
+		const normalized = files.map((file) => ({
+			...file,
+			path: file.path.replaceAll('\\', '/'),
+		}));
+		const paths = normalized.map((file) => file.path);
+		// #4240 R6: complete or drop any strand left by a previous interrupted
+		// publication before verifying, so a crash never blocks future writes.
+		recoverStagedPublications(binding, paths);
 		const prior = verifyMembers(binding, paths, key);
-		const counter = prior.head.counter;
-		try {
-			for (const file of files) {
-				const target = path.join(binding.projectRoot, ...file.path.split('/'));
-				if (file.bytes === null) {
-					try {
-						fs.unlinkSync(target);
-					} catch (error) {
-						if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-					}
-				} else {
-					await atomicWriteFileAnyRoot(target, file.bytes);
-				}
-			}
-			const nextCounter = counter + 1;
-			const nextHead: AuthenticatedHead = {
-				version: HEAD_VERSION,
-				counter: nextCounter,
-				binding,
-				mac: payloadMac(
-					key,
-					binding,
-					nextCounter,
-					files.map((file) => ({
-						...file,
-						path: file.path.replaceAll('\\', '/'),
-					})),
+		const token = stageToken();
+		const absent = normalized
+			.filter((file) => file.bytes === null)
+			.map((file) => file.path);
+		// Stage every member and the head first; nothing live is touched yet.
+		for (const file of normalized) {
+			if (file.bytes === null) continue;
+			writeFsyncSync(
+				memberStagePath(
+					path.join(binding.projectRoot, ...file.path.split('/')),
+					token,
 				),
-			};
-			await atomicWriteFileAnyRoot(
-				headPath(binding),
-				`${JSON.stringify(nextHead)}\n`,
+				file.bytes,
 			);
-		} catch (error) {
-			for (const member of prior.members) {
-				const target = path.join(
-					binding.projectRoot,
-					...member.path.split('/'),
-				);
-				if (member.bytes === null) {
-					try {
-						fs.unlinkSync(target);
-					} catch (restoreError) {
-						if ((restoreError as NodeJS.ErrnoException).code !== 'ENOENT')
-							throw restoreError;
-					}
-				} else {
-					await atomicWriteFileAnyRoot(target, member.bytes);
+		}
+		const nextCounter = prior.head.counter + 1;
+		const nextHead: StagedHead = {
+			version: HEAD_VERSION,
+			counter: nextCounter,
+			binding,
+			mac: payloadMac(key, binding, nextCounter, normalized),
+			token,
+			absent,
+		};
+		writeFsyncSync(
+			headStagePath(headPath(binding), token),
+			Buffer.from(`${JSON.stringify(nextHead)}\n`),
+		);
+		// Commit: move staged members into place, then install the head. The head
+		// rename is the single commit point; a crash before it is recovered
+		// forward by recoverStagedPublications. Renames tolerate ENOENT because a
+		// concurrent lock-free reader recovery may already have completed them.
+		for (const file of normalized) {
+			const target = path.join(binding.projectRoot, ...file.path.split('/'));
+			if (file.bytes === null) {
+				try {
+					fs.unlinkSync(target);
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 				}
+				continue;
 			}
-			throw error;
+			try {
+				fs.renameSync(memberStagePath(target, token), target);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+			}
+		}
+		try {
+			fs.renameSync(headStagePath(headPath(binding), token), headPath(binding));
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 		}
 	});
 }

@@ -124,9 +124,24 @@ describe('#4240 Stage-B publication and recovery', () => {
 		expect(findEntry(env.configDir, 'stage-b-evidence-heads')).toBeNull();
 	});
 
-	test('R5: synchronous authenticated publication fsyncs file data', () => {
-		const directory = isolatedProject('stage-b-r5-fsync-');
-		const fsync = spyOn(fs, 'fsyncSync');
+	test('R5: synchronous publication fsyncs file data before the rename', () => {
+		const directory = isolatedProject('stage-b-r5-order-');
+		const sequence: string[] = [];
+		const realFsync = fs.fsyncSync;
+		const realRename = fs.renameSync;
+		const fsyncSpy = spyOn(fs, 'fsyncSync').mockImplementation(((
+			fd: number,
+		) => {
+			sequence.push('fsync');
+			return realFsync(fd);
+		}) as typeof fs.fsyncSync);
+		const renameSpy = spyOn(fs, 'renameSync').mockImplementation(((
+			from: fs.PathLike,
+			to: fs.PathLike,
+		) => {
+			sequence.push('rename');
+			return realRename(from, to);
+		}) as typeof fs.renameSync);
 		try {
 			writeAuthenticatedRecordSync(
 				{
@@ -139,10 +154,14 @@ describe('#4240 Stage-B publication and recovery', () => {
 				RECORD_PATH,
 				Buffer.from('durable bytes'),
 			);
-			expect(fsync).toHaveBeenCalled();
 		} finally {
-			fsync.mockRestore();
+			fsyncSpy.mockRestore();
+			renameSpy.mockRestore();
 		}
+		const rename = sequence.indexOf('rename');
+		expect(rename).toBeGreaterThan(-1);
+		// The file-data fsync must land before the rename exposes the file.
+		expect(sequence.indexOf('fsync')).toBeLessThan(rename);
 	});
 
 	test('R1: successful authenticated rewrite advances the head and round-trips', async () => {
@@ -215,5 +234,73 @@ describe('#4240 Stage-B publication and recovery', () => {
 			TASK_GATE_REQUIREMENTS_RECONSTRUCTION_SENTINEL,
 		);
 		expect(repairedGates).toContain('reviewer');
+	});
+
+	test('R6: a crash before the head commit is recovered forward by the reader', async () => {
+		const env = createIsolatedTestEnv();
+		cleanups.push(env.cleanup);
+		const directory = makeProject('stage-b-r6-crash-');
+		const binding = taskEvidenceBinding(directory, TASK_ID);
+		const paths = taskEvidencePairPaths(TASK_ID);
+		await writeAuthenticatedFiles(binding, [
+			{ path: paths[0]!, bytes: Buffer.from('v1 flat') },
+			{ path: paths[1]!, bytes: Buffer.from('v1 chain') },
+		]);
+		const headFile = headPath(env.configDir);
+		const realRename = fs.renameSync;
+		// Fail the publication at its single commit point (the head rename) so the
+		// members are durable but the head is stale — the crash strand R6 targets.
+		const spy = spyOn(fs, 'renameSync').mockImplementation(((
+			from: fs.PathLike,
+			to: fs.PathLike,
+		) => {
+			if (String(to) === headFile)
+				throw new Error('simulated crash before head commit');
+			return realRename(from, to);
+		}) as typeof fs.renameSync);
+		let threw = false;
+		try {
+			await writeAuthenticatedFiles(binding, [
+				{ path: paths[0]!, bytes: Buffer.from('v2 flat') },
+				{ path: paths[1]!, bytes: Buffer.from('v2 chain') },
+			]);
+		} catch {
+			threw = true;
+		} finally {
+			spy.mockRestore();
+		}
+		expect(threw).toBe(true);
+		// The lock-free reader completes the stranded publication and returns v2.
+		const members = readAuthenticatedFiles(binding, paths);
+		expect(members.map((member) => member.bytes?.toString())).toEqual([
+			'v2 flat',
+			'v2 chain',
+		]);
+	});
+
+	test('R4/R8: the reader never blocks on the binding lock', async () => {
+		const env = createIsolatedTestEnv();
+		cleanups.push(env.cleanup);
+		const directory = makeProject('stage-b-r8-lockfree-');
+		const binding = taskEvidenceBinding(directory, TASK_ID);
+		const paths = taskEvidencePairPaths(TASK_ID);
+		await writeAuthenticatedFiles(binding, [
+			{ path: paths[0]!, bytes: Buffer.from('flat') },
+			{ path: paths[1]!, bytes: Buffer.from('chain') },
+		]);
+		// The reader must not take the synchronous binding lock (the R8 regression
+		// that stalled the same-process async writer behind Atomics.wait).
+		const wait = spyOn(Atomics, 'wait');
+		let members;
+		try {
+			members = readAuthenticatedFiles(binding, paths);
+		} finally {
+			wait.mockRestore();
+		}
+		expect(wait).not.toHaveBeenCalled();
+		expect(members.map((member) => member.bytes?.toString())).toEqual([
+			'flat',
+			'chain',
+		]);
 	});
 });

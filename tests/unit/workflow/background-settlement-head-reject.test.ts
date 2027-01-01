@@ -142,4 +142,33 @@ describe('background settlement head rejection (FC-1)', () => {
 		);
 		expect(rejected).toEqual({ status: 'ok', settlement: null });
 	});
+
+	test('R7: a retry re-seals a settlement whose head seal was lost', async () => {
+		const taskId = '4240.2';
+		const correlationId = `ses-bg-${taskId}`;
+		await seedSettledBackgroundRound(taskId);
+		// Simulate the crash window: the record is terminal but the head seal never
+		// landed (appendRecord succeeded, commitBackgroundSettlementHead did not).
+		fs.unlinkSync(findSettlementHead());
+		const eventId = buildBackgroundCompletionEventId({
+			correlationId,
+			jobId: null,
+			status: 'completed',
+			resultDigest: 'digest',
+		});
+		const retried = await updateCoderSettlement(directory, correlationId, {
+			operationId: eventId,
+			state: 'settled',
+			observedFiles: [],
+			outcome: { kind: 'shared-root', result: 'ready' },
+		});
+		expect(retried?.coderSettlement?.state).toBe('settled');
+		// The retry recovered the seal: the head exists again and verifies.
+		expect(findSettlementHead()).toBeTruthy();
+		const settled = findLatestSettledBackgroundCoderSettlement(
+			directory,
+			taskId,
+		);
+		expect(settled.status).toBe('ok');
+	});
 });
