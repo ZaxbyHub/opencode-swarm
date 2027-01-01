@@ -687,8 +687,9 @@ The phase that you give to the repair is the number, or a label that starts with
 `Phase` and the number, for example `2` or `Phase 2: Billing`. The repair refuses any
 other text and changes no receipt file. The recall accepts each label with that
 number. An older block without a number matches only its own label. Give the repair
-exactly that label to get its `repair_id`. This works only when the journal is
-readable, because a repair of a corrupt journal needs the phase number.
+exactly that label to get its `repair_id`. This works for labels of up to 256
+characters, and only when the journal is readable, because a repair of a corrupt
+journal needs the phase number.
 
 `/swarm close` does not check directives, with or without a repair.
 

@@ -112,6 +112,15 @@ describe('a repaired journal above the new-receipt limit (#4364)', () => {
 				status: 'repaired_authority',
 			});
 			const step = (repaired as { next_step: string }).next_step;
+			const repeated = await runRepair(directory);
+			expect(repeated).toMatchObject({
+				status: 'pending_re_evaluation',
+				next_step: step,
+			});
+			for (const { message } of [repaired, repeated]) {
+				expect(message).toContain(`. ${step}`);
+				expect(message).not.toContain('..');
+			}
 			expect(step).toContain('in that session run knowledge_recall');
 			expect(step.indexOf('knowledge_recall')).toBeLessThan(
 				step.indexOf('answer its open critical directives'),

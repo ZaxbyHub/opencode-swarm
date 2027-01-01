@@ -364,6 +364,7 @@ describe('the repair tool (#4364)', () => {
 			archived_receipts: 1,
 		});
 		expect(result.message).toContain('Next step for session "architect"');
+		expect(result.message).toContain('none lost. receipt journal is at');
 		expect(result.message).not.toContain('retry it');
 	});
 });
