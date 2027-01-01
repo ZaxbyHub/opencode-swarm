@@ -22,6 +22,8 @@
 - **Repair block after the last task**: the block that a repair sets until its recall
   now stays when the last task of the phase ends. Before this change the new status in
   the phase label hid the block, and `phase_complete` passed without the recall.
+- **Recall for a closed phase with an old label**: a phase that was closed under
+  another status label is now found as closed, so such a recall adds no new receipt.
 - **Journals full of critical receipts**: the refusal and the repair result now
   name the session and the phase whose close frees space. They no longer advise a
   repair that moves nothing. At the 32 MiB limit, `phase_complete` no longer tells

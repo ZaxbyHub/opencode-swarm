@@ -132,7 +132,7 @@ export const knowledge_recall: ReturnType<typeof createSwarmTool> =
 						unverifiable: true,
 						code: 'RECEIPT_REEVALUATION_PROOF_INVALID',
 						error:
-							'Explicit re-evaluation requires repair_id, exact phase, and scope_complete=true.',
+							'Explicit re-evaluation requires repair_id, the repaired phase (same label or same phase number), and scope_complete=true.',
 					});
 				}
 				repairReevaluation = {
