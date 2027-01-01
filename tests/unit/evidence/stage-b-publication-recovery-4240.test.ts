@@ -375,14 +375,14 @@ describe('#4240 Stage-B publication and recovery', () => {
 			spy.mockRestore();
 		}
 		// Hold the binding lock. The lock-free reader must skip recovery and fail
-		// fast — the prior synchronous-lock reader would block here on Atomics.wait
-		// until the 60 s lock timeout.
+		// with the underlying mismatch — the prior synchronous-lock reader would
+		// block here on Atomics.wait and surface a LOCK_TIMEOUT instead.
 		const db = _internals.tryAcquireBindingLock(_internals.bindingId(binding));
 		expect(db).not.toBeNull();
 		try {
-			const start = Date.now();
-			expect(() => readAuthenticatedFiles(binding, paths)).toThrow();
-			expect(Date.now() - start).toBeLessThan(2000);
+			expect(() => readAuthenticatedFiles(binding, paths)).toThrow(
+				/bytes do not match authenticated head/,
+			);
 		} finally {
 			_internals.releaseBindingLock(db!);
 		}
