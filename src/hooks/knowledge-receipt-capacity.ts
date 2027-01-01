@@ -4,13 +4,22 @@
  * The refusal of a record and the result of a repair use this one classifier,
  * so neither can advise a step that moves nothing. Pure: it reads no file.
  */
+import { directiveResolution } from './directive-resolution.js';
 import { extractPhaseIdFromLabel } from './extractors.js';
-import type { ReceiptMembership } from './knowledge-receipt-ledger.js';
+import type {
+	ReceiptMembership,
+	ReceiptRepairUncertainty,
+} from './knowledge-receipt-ledger.js';
 
 /** Journal space reserved for the answer to one directive. */
 const ANSWER_BYTES = 1024;
 /** Journal space reserved to close one task of one session. */
 const CLOSE_BYTES = 1024;
+/**
+ * Journal space reserved for the recall that ends one repair: five results, the
+ * default number, and an answer to each.
+ */
+const RECALL_BYTES = 10 * 1024;
 /** Longest list of further phases in one message. */
 const MAX_LISTED_GROUPS = 5;
 
@@ -30,18 +39,28 @@ export interface JournalCapacity {
 	hardLimit: number;
 	/** The session whose phase_complete closes the row, when that is known. */
 	closingSession: (row: ReceiptMembership) => string | undefined;
+	/** Repairs that keep the gate of their phase shut until a recall. */
+	repairs: readonly ReceiptRepairUncertainty[];
+	/**
+	 * True for a refused record. A repair in the architect session can know the
+	 * closing session of a row that this call does not.
+	 */
+	repairKnowsMore: boolean;
 }
 
 interface PhaseGroup {
 	session: string;
 	/** Set only when phase_complete can close the group. */
 	phaseId?: number;
+	/** The rows have a phase number, but their closing session is not known. */
+	needsCloser: boolean;
 	rows: number;
 	bytes: number;
-	/** Each can need an answer, also a child's: the reviewer files those. */
-	entries: Set<string>;
+	/** Receipts of each directive, by entry and session. */
+	directives: Map<string, ReceiptMembership[]>;
 	/** Each session and task gets its own close record. */
 	closes: Set<string>;
+	repairs: ReceiptRepairUncertainty[];
 }
 
 function groupByPhase(capacity: JournalCapacity): PhaseGroup[] {
@@ -49,31 +68,57 @@ function groupByPhase(capacity: JournalCapacity): PhaseGroup[] {
 	for (const row of capacity.staying) {
 		const closer = capacity.closingSession(row);
 		// phase_complete takes a phase number, so a label without one is stuck.
-		const phaseId =
-			closer === undefined
-				? undefined
-				: (row.phase_id ?? extractPhaseIdFromLabel(row.phase));
+		const rowPhaseId = row.phase_id ?? extractPhaseIdFromLabel(row.phase);
+		const phaseId = closer === undefined ? undefined : rowPhaseId;
 		const session = closer ?? row.session_id;
-		const key = JSON.stringify([session, phaseId]);
+		const needsCloser = closer === undefined && rowPhaseId !== undefined;
+		const key = JSON.stringify([session, phaseId, needsCloser]);
 		const group = groups.get(key) ?? {
 			session,
 			phaseId,
+			needsCloser,
 			rows: 0,
 			bytes: 0,
-			entries: new Set(),
+			directives: new Map(),
 			closes: new Set(),
+			repairs: capacity.repairs.filter(
+				(repair) =>
+					repair.session_id === session &&
+					phaseId !== undefined &&
+					extractPhaseIdFromLabel(repair.phase) === phaseId,
+			),
 		};
 		group.rows++;
 		group.bytes += Buffer.byteLength(JSON.stringify(row), 'utf8') + 1;
-		group.entries.add(row.entry_id);
+		const directive = JSON.stringify([row.entry_id, row.session_id]);
+		const receipts = group.directives.get(directive);
+		if (receipts) receipts.push(row);
+		else group.directives.set(directive, [row]);
 		group.closes.add(JSON.stringify([row.session_id, row.task_id]));
 		groups.set(key, group);
 	}
 	return [...groups.values()].sort((left, right) => right.bytes - left.bytes);
 }
 
-const closingBytes = (group: PhaseGroup): number =>
-	group.entries.size * ANSWER_BYTES + group.closes.size * CLOSE_BYTES;
+/** Space for the records that a close of the group still needs. */
+function closingBytes(group: PhaseGroup): number {
+	// A reviewer answers for the children too, once for each directive.
+	const open = new Set<string>();
+	for (const receipts of group.directives.values()) {
+		if (!directiveResolution(receipts).resolved) open.add(receipts[0].entry_id);
+	}
+	return (
+		group.repairs.length * RECALL_BYTES +
+		open.size * ANSWER_BYTES +
+		group.closes.size * CLOSE_BYTES
+	);
+}
+
+const recallsOf = (group: PhaseGroup): string[] =>
+	group.repairs.map(
+		({ repair_id, phase, task_id }) =>
+			`run knowledge_recall with a comprehensive query and repair_re_evaluation ${JSON.stringify({ repair_id, phase, task_id, scope_complete: true })}`,
+	);
 
 const nameOf = (group: PhaseGroup): string =>
 	`session ${JSON.stringify(group.session)}, phase ${group.phaseId} (${group.rows} receipts, ${group.bytes} bytes)`;
@@ -93,9 +138,10 @@ export function describeFullJournal(capacity: JournalCapacity): string {
 	const groups = groupByPhase(capacity);
 	const stayText = `${head}.${refused} Critical receipts that can still block a gate fill it, and a repair never moves those`;
 	const steps: PhaseGroup[] = [];
+	const target = Math.min(limit, capacity.newReceiptLimit);
 	let bytes = repairedBytes;
 	for (const group of groups) {
-		if (bytes + neededBytes <= capacity.newReceiptLimit) break;
+		if (bytes + neededBytes <= target) break;
 		if (
 			group.phaseId === undefined ||
 			repairedBytes + closingBytes(group) > hardLimit
@@ -105,7 +151,13 @@ export function describeFullJournal(capacity: JournalCapacity): string {
 		steps.push(group);
 		bytes -= group.bytes;
 	}
-	if (bytes + neededBytes > capacity.newReceiptLimit) {
+	if (bytes + neededBytes > target) {
+		if (
+			capacity.repairKnowsMore &&
+			groups.some(({ needsCloser }) => needsCloser)
+		) {
+			return `${stayText}. This call cannot tell which session closes the phase of these receipts. The architect must run ${REPAIR} once: it names the next step, or it says that no supported step exists.`;
+		}
 		return `${stayText}. No supported step can free enough space, and repeating ${REPAIR} does not help.${groups[0] ? ` The largest group belongs to session ${JSON.stringify(groups[0].session)}.` : ''}`;
 	}
 
@@ -114,7 +166,11 @@ export function describeFullJournal(capacity: JournalCapacity): string {
 		capacity.journalBytes + closingBytes(first) > hardLimit
 			? `run ${REPAIR} to make room for the answers, then `
 			: '';
-	const listed = others.slice(0, MAX_LISTED_GROUPS).map(nameOf);
+	const listed = others
+		.slice(0, MAX_LISTED_GROUPS)
+		.map((group) =>
+			[nameOf(group), ...recallsOf(group)].join(', for which you first '),
+		);
 	if (others.length > listed.length) {
 		listed.push(`${others.length - listed.length} more`);
 	}
@@ -122,5 +178,5 @@ export function describeFullJournal(capacity: JournalCapacity): string {
 		listed.length === 0
 			? ''
 			: ` That phase alone is not enough. Do the same for: ${listed.join('; ')}.`;
-	return `${stayText}. Next step for ${nameOf(first)}: ${makeRoom}in that session answer its open critical directives, run phase_complete for the phase, then run ${REPAIR}. An answer alone frees no space. phase_complete succeeds only in that session, for a phase of the current plan that has no unfinished tasks.${more}`;
+	return `${stayText}. Next step for ${nameOf(first)}: ${makeRoom}in that session ${[...recallsOf(first), 'answer its open critical directives'].join(', ')}, run phase_complete for the phase, then run ${REPAIR}. An answer alone frees no space. phase_complete succeeds only in that session, for a phase of the current plan that has no unfinished tasks.${more}`;
 }

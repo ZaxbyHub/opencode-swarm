@@ -157,6 +157,36 @@ describe('the direct parent of a session (#4364)', () => {
 		expect(get).toHaveBeenCalledTimes(2);
 	});
 
+	test('the delegation store is read once in five seconds for a known parent', async () => {
+		let now = 1_000_000;
+		resolverInternals.now = () => now;
+		const read = mock(resolverDefaults.recordedParent);
+		resolverInternals.recordedParent = read;
+		const resolver = resolverFor();
+		// No event names the parent of this one.
+		await recordDelegation('recorded', 'architect');
+		for (let count = 0; count < 3; count++) {
+			expect(await resolver.resolveParent('recorded')).toBe('architect');
+		}
+		expect(read).toHaveBeenCalledTimes(1);
+
+		// A parent that only an event names can still get another one in a record.
+		resolver.observeEvent(created('seen', 'architect'));
+		expect(await resolver.resolveParent('seen')).toBe('architect');
+		await recordDelegation('seen', 'architect-2');
+		now += 5_000;
+		expect(await resolver.resolveParent('seen')).toBeNull();
+		// A contradiction is not kept: each call checks it.
+		expect(await resolver.resolveParent('seen')).toBeNull();
+		expect(read).toHaveBeenCalledTimes(4);
+
+		// An event with another parent counts at once.
+		expect(await resolver.resolveParent('recorded')).toBe('architect');
+		resolver.observeEvent(created('recorded', 'architect-2'));
+		expect(await resolver.resolveParent('recorded')).toBeNull();
+		expect(read).toHaveBeenCalledTimes(6);
+	});
+
 	test('the host gets one second at most', () => {
 		expect(resolverDefaults.parentLookupTimeoutMs).toBe(1_000);
 	});

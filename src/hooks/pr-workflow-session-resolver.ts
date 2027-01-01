@@ -31,6 +31,8 @@ const MAX_TRACKED_SESSION_PARENTS = 512;
 const PARENT_LOOKUP_TIMEOUT_MS = 1_000;
 /** `resolveParent` does not ask the host again about a session this soon. */
 const PARENT_LOOKUP_RETRY_MS = 60_000;
+/** `resolveParent` does not read the delegation store again this soon. */
+const PARENT_RECHECK_MS = 5_000;
 
 interface SessionGetResult {
 	data?: { id?: unknown; parentID?: unknown };
@@ -84,35 +86,45 @@ async function lookupSessionParent(options: {
 }): Promise<string | null> {
 	let parent = options.parents?.get(options.sessionID);
 	if (!parent) {
-		const recorded = findByCorrelationId(
-			options.directory,
-			options.sessionID,
-		)?.parentSessionId;
-		if (typeof recorded === 'string' && recorded.trim()) {
-			parent = recorded.trim();
-		}
+		parent = recordedParent(options.directory, options.sessionID);
 	}
-	if (!parent && options.allowHostFallback && options.session?.get) {
-		const result = await options.session.get({
-			path: { id: options.sessionID },
-			query: { directory: options.directory },
-		});
-		if (result?.error == null) {
-			const candidate = result?.data?.parentID;
-			if (typeof candidate === 'string' && candidate.trim()) {
-				parent = candidate.trim();
-			}
-		} else {
-			// Forward WHY session.get() failed instead of discarding
-			// result.error after reading it only as a boolean (issue #2349
-			// follow-up) — debug-gated, so no unbounded log growth.
-			warn(
-				`pr-workflow-session-resolver: session.get(${options.sessionID}) failed while walking ancestor depth`,
-				describeSessionGetError(result.error),
-			);
-		}
+	if (!parent && options.allowHostFallback) {
+		parent = await askHostForParent(options);
 	}
 	return parent ?? null;
+}
+
+/** The parent in the delegation record of a session. Reads the whole store. */
+function recordedParent(
+	directory: string,
+	sessionID: string,
+): string | undefined {
+	const recorded = findByCorrelationId(directory, sessionID)?.parentSessionId;
+	return (typeof recorded === 'string' && recorded.trim()) || undefined;
+}
+
+async function askHostForParent(options: {
+	directory: string;
+	sessionID: string;
+	session?: SessionClient;
+}): Promise<string | undefined> {
+	if (!options.session?.get) return undefined;
+	const result = await options.session.get({
+		path: { id: options.sessionID },
+		query: { directory: options.directory },
+	});
+	if (result?.error == null) {
+		const candidate = result?.data?.parentID;
+		return (typeof candidate === 'string' && candidate.trim()) || undefined;
+	}
+	// Forward WHY session.get() failed instead of discarding
+	// result.error after reading it only as a boolean (issue #2349
+	// follow-up) — debug-gated, so no unbounded log growth.
+	warn(
+		`pr-workflow-session-resolver: session.get(${options.sessionID}) failed while walking ancestor depth`,
+		describeSessionGetError(result.error),
+	);
+	return undefined;
 }
 
 /**
@@ -205,6 +217,8 @@ export function createPrWorkflowSessionResolver(options: {
 	const parents = new Map<string, string>();
 	/** Sessions that the host had no parent for, and when to ask again. */
 	const unresolved = new Map<string, number>();
+	/** Parents that `resolveParent` checked, and when to check them again. */
+	const checked = new Map<string, { parent: string; until: number }>();
 
 	const observeEvent = (input: { event: unknown }): void => {
 		const event = input.event as SessionEvent | undefined;
@@ -249,7 +263,11 @@ export function createPrWorkflowSessionResolver(options: {
 
 	/**
 	 * The direct parent of a session (issue #4364): undefined when it is unknown,
-	 * null when two sources disagree. One hop only, bounded in time, never throws.
+	 * null when two sources disagree. One hop only, never throws. The host has a
+	 * time limit; the read of the delegation store is synchronous and has none, so
+	 * its result is used again for a few seconds. An event that names another
+	 * parent ends that at once. A new delegation record that does so is seen at
+	 * the next check.
 	 */
 	const resolveParent = async (
 		sessionID: string,
@@ -259,24 +277,30 @@ export function createPrWorkflowSessionResolver(options: {
 		const askHost = (unresolved.get(child) ?? 0) <= _internals.now();
 		try {
 			const observed = parents.get(child);
-			const recorded = findByCorrelationId(
-				options.directory,
-				child,
-			)?.parentSessionId?.trim();
+			const last = checked.get(child);
+			if (last && last.parent === observed && last.until > _internals.now()) {
+				return last.parent;
+			}
+			const recorded = _internals.recordedParent(options.directory, child);
 			if (observed && recorded && observed !== recorded) return null;
-			const parent = await withTimeout(
-				lookupSessionParent({
-					directory: options.directory,
-					sessionID: child,
-					parents,
-					session,
-					allowHostFallback: askHost,
-				}),
-				_internals.parentLookupTimeoutMs,
-				new Error('session parent lookup timed out'),
-			);
+			let parent = recorded ?? observed;
+			if (!parent && askHost) {
+				parent = await withTimeout(
+					askHostForParent({
+						directory: options.directory,
+						sessionID: child,
+						session,
+					}),
+					_internals.parentLookupTimeoutMs,
+					new Error('session parent lookup timed out'),
+				);
+			}
 			if (parent && parent !== child) {
 				rememberBounded(parents, child, parent);
+				rememberBounded(checked, child, {
+					parent,
+					until: _internals.now() + PARENT_RECHECK_MS,
+				});
 				return parent;
 			}
 		} catch {
@@ -299,4 +323,5 @@ export function createPrWorkflowSessionResolver(options: {
 export const _internals = {
 	now: (): number => Date.now(),
 	parentLookupTimeoutMs: PARENT_LOOKUP_TIMEOUT_MS,
+	recordedParent,
 };

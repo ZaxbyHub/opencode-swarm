@@ -170,18 +170,25 @@ export class ReceiptArchiveFileError extends ReceiptStoreError {
 /**
  * What an operator must do about an archive error that stopped a repair. A
  * repair cannot rebuild an archive file, and it checks them before any write.
+ * Without a readable journal record (`journalReadable` false) nothing shows
+ * which copy of an archive file matches.
  */
 export function describeArchiveFault(
 	paths: ReceiptLedgerPaths,
 	commitments: ArchiveCommitments,
+	journalReadable: boolean,
 	error: ReceiptStoreError,
 ): string {
 	const unchanged = 'Repair changed no receipt file';
 	const journal = path.basename(paths.journal);
+	const restoreAll = `Next step: an operator keeps a copy of the present receipt files, restores ${journal} and all archive files together from one backup, then runs the repair again`;
 	if (!(error instanceof ReceiptArchiveFileError)) {
-		return `${error.message}. The journal ${journal} is damaged or does not match the archive files. ${unchanged}. Next step: an operator keeps a copy of the present receipt files, restores ${journal} and all archive files together from one backup, then runs the repair again`;
+		return `${error.message}. The journal ${journal} is damaged or does not match the archive files. ${unchanged}. ${restoreAll}`;
 	}
 	const file = path.basename(error.filePath);
+	if (!journalReadable) {
+		return `archive file ${file} is missing or damaged (${error.message}), and no record of the journal ${journal} is readable. ${unchanged}. ${restoreAll}`;
+	}
 	const sealed = commitments.segments.some(
 		(_, index) => archiveFilePath(paths, index + 1) === error.filePath,
 	);

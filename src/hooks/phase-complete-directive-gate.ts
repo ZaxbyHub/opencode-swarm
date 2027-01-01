@@ -17,6 +17,7 @@
  * surfaces as a block, never a silent pass.
  */
 
+import { directiveResolution, isViolation } from './directive-resolution.js';
 import { recordKnowledgeEvent } from './knowledge-events.js';
 import {
 	queryLiveMemberships,
@@ -371,18 +372,6 @@ export async function evaluatePhaseCriticalDirectives(params: {
 			byEntry.set(membership.entry_id, group);
 		}
 
-		const isSatisfied = (membership: ReceiptMembership): boolean => {
-			const terminal = membership.terminal;
-			if (terminal?.authorized_transition) return true;
-			if (terminal?.outcome === 'applied') return true;
-			return (
-				(terminal?.outcome === 'ignored' || terminal?.outcome === 'n_a') &&
-				Boolean(terminal.reason?.trim())
-			);
-		};
-		const isViolation = (outcome: string): boolean =>
-			outcome === 'violated' || outcome === 'contradicted';
-
 		const unresolved: DirectiveGateResult['unresolved'] = [];
 		const overridden: string[] = [];
 		let skew: DirectiveGateResult['phaseLabelSkew'] | undefined;
@@ -392,27 +381,8 @@ export async function evaluatePhaseCriticalDirectives(params: {
 					overridden.push(entryId);
 				}
 			}
-			const hasSatisfied = members.some((membership) =>
-				isSatisfied(membership),
-			);
-			const violated = members.filter(
-				(membership) =>
-					membership.terminal !== undefined &&
-					// An authorized override is a terminal disposition (the architect
-					// accepted the violation), not an unremediated one — mirrors the
-					// pre-#2628 short-circuit.
-					!membership.terminal.authorized_transition &&
-					isViolation(membership.terminal.outcome),
-			);
-			const unremediated = violated.filter(
-				(membership) =>
-					!members.some(
-						(other) =>
-							other.terminal?.outcome === 'applied' &&
-							other.terminal.committed_at > membership.terminal!.committed_at,
-					),
-			);
-			if (hasSatisfied && unremediated.length === 0) continue;
+			const { resolved, violated } = directiveResolution(members);
+			if (resolved) continue;
 			// Representative membership: violated preferred (the obligation the
 			// reviewer was asked to remediate), else most recently committed, ties
 			// by greatest trace_id — same precedence as the shown block.
@@ -430,7 +400,7 @@ export async function evaluatePhaseCriticalDirectives(params: {
 			unresolved.push({
 				id: entryId,
 				trace_id: representative.trace_id,
-				reason: violated.length > 0 ? 'unremediated_violation' : 'no_verdict',
+				reason: violated ? 'unremediated_violation' : 'no_verdict',
 			});
 			if (
 				params.phaseId !== undefined &&

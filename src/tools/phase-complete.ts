@@ -2039,6 +2039,11 @@ export async function executePhaseComplete(
 				gate_report: preflightReport,
 			});
 		}
+		if (receiptClose.skipped_child_closes) {
+			warnings.push(
+				`The receipt journal is full: ${receiptClose.skipped_child_closes} phase close(s) for delegated child sessions were not recorded, so their critical receipts stay in the journal. Run repair_knowledge_receipt_ledger, then run phase_complete for phase ${phase} again.`,
+			);
+		}
 	}
 	const requiredAgentsEntry = preflightReport.entries.find(
 		(entry) => entry.id === 'required_agents',

@@ -202,17 +202,17 @@ describe('the format that released versions read (#4364)', () => {
 
 describe('the advice for a journal that child rows fill (#4364)', () => {
 	test('the closes of many children need space at the hard limit', () => {
-		const staying = Array.from({ length: 50 }, (_, index) => ({
+		const rows = Array.from({ length: 50 }, (_, index) => ({
 			trace_id: `trace-${index}`,
 			entry_id: 'entry',
 			session_id: `child-${index}`,
 			phase: PHASE,
 			phase_id: 1,
 			critical: true,
-		})) as never[];
-		const advice = (hardLimit: number) =>
+		}));
+		const advice = (hardLimit: number, terminal?: unknown) =>
 			describeFullJournal({
-				staying,
+				staying: rows.map((row) => ({ ...row, terminal })) as never[],
 				journalBytes: 100_000,
 				repairedBytes: 100_000,
 				neededBytes: 1_000,
@@ -220,12 +220,29 @@ describe('the advice for a journal that child rows fill (#4364)', () => {
 				newReceiptLimit: 98_000,
 				hardLimit,
 				closingSession: () => PARENT,
+				repairs: [],
+				repairKnowsMore: false,
 			});
 		// 50 closes and one answer take 51 KiB.
 		expect(advice(100_000 + 51 * 1024)).toContain(
 			'Next step for session "architect", phase 1 (50 receipts, ',
 		);
 		expect(advice(100_000 + 51 * 1024 - 1)).toContain('No supported step');
+		// An answer that the gate accepts needs no space again.
+		const at = '2026-01-01T00:00:00.000Z';
+		const applied = { outcome: 'applied', committed_at: at };
+		expect(advice(100_000 + 50 * 1024, applied)).toContain('Next step');
+		expect(advice(100_000 + 50 * 1024 - 1, applied)).toContain(
+			'No supported step',
+		);
+		for (const open of [
+			{ outcome: 'violated', committed_at: at },
+			{ outcome: 'ignored', committed_at: at },
+		]) {
+			expect(advice(100_000 + 51 * 1024 - 1, open)).toContain(
+				'No supported step',
+			);
+		}
 	});
 
 	test('names the parent session, and that step frees the journal', async () => {

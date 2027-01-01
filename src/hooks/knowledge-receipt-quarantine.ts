@@ -49,6 +49,8 @@ interface QuarantineIndexEntry {
 	phase: string;
 	session_id: string;
 	original_journal_sha256: string;
+	/** The inline copy of a version 1 entry. */
+	original_journal_base64?: string;
 }
 
 export interface RepairCapture {
@@ -115,6 +117,9 @@ function parseIndexEntry(value: unknown): QuarantineIndexEntry | null {
 		phase: value.phase,
 		session_id: value.session_id,
 		original_journal_sha256: sha256,
+		original_journal_base64: value.original_journal_base64 as
+			| string
+			| undefined,
 	};
 }
 
@@ -200,8 +205,9 @@ async function verifyCapture(filePath: string, sha256: string): Promise<void> {
 		await handle.close();
 	}
 	if (hash.digest('hex') !== sha256) {
+		// The file does not change by itself, so a retry cannot succeed.
 		throw new ReceiptStoreError(
-			'store_unavailable',
+			'receipt_policy_rejected',
 			`the copy of the corrupt receipt journal does not match its name: ${path.basename(filePath)}. The journal was not changed. An operator must move this file away, then run the repair again`,
 		);
 	}
@@ -219,23 +225,32 @@ export async function captureCorruptJournal(
 ): Promise<RepairCapture> {
 	const indexName = path.basename(paths.quarantine);
 	const { text, entries } = await readIndex(paths.quarantine);
-	const known = entries.find(
+	const sameRepair = entries.filter(
 		(entry) =>
 			entry.original_journal_sha256 === sha256 &&
 			entry.phase === request.phase &&
 			entry.session_id === request.session_id,
 	);
-	if (known?.schema_version === 1) {
-		return { repair_id: known.repair_id, file_name: indexName };
+	const repairId = sameRepair[0]?.repair_id ?? request.repair_id;
+	const indexed = sameRepair.some((entry) => entry.schema_version === 2);
+	// A version 1 entry counts as the copy only when it holds every byte.
+	if (
+		!indexed &&
+		sameRepair.some(({ original_journal_base64: copy }) =>
+			Buffer.from(copy ?? '', 'base64').equals(journal),
+		)
+	) {
+		return { repair_id: repairId, file_name: indexName };
 	}
 
 	const fileName = captureFileName(sha256);
 	const filePath = path.join(paths.swarmDir, fileName);
 	let index: string | undefined;
-	if (!known) {
+	if (!indexed) {
 		const line = `${JSON.stringify({
 			schema_version: 2,
 			...request,
+			repair_id: repairId,
 			original_journal_sha256: sha256,
 			original_journal_bytes: journal.byteLength,
 			capture_file: fileName,
@@ -260,7 +275,7 @@ export async function captureCorruptJournal(
 	await verifyCapture(filePath, sha256);
 	if (index !== undefined) await _internals.writeIndex(paths.quarantine, index);
 	return {
-		repair_id: known?.repair_id ?? request.repair_id,
+		repair_id: repairId,
 		file_name: fileName,
 	};
 }

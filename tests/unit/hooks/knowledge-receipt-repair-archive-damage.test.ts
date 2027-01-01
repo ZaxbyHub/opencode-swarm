@@ -18,6 +18,7 @@ import {
 	unwrap,
 } from '../../helpers/receipt-ledger-4328.js';
 import {
+	corruptLine,
 	failLedgerWriteOnce,
 	journalSize,
 	receiptFiles,
@@ -140,6 +141,33 @@ describe('repair with a damaged archive file (#4364)', () => {
 			'receipt journal corruption at line',
 		);
 	});
+});
+
+describe('a damaged archive without a readable journal (#4364)', () => {
+	const faults: Array<[string, (directory: string) => void]> = [
+		['its first line is corrupt', (directory) => corruptLine(directory, 1)],
+		[
+			'it is missing',
+			(directory) => fs.rmSync(receiptFile(directory, JOURNAL)),
+		],
+	];
+	for (const [name, damage] of faults) {
+		test(`${name}: everything comes from one backup`, async () => {
+			const directory = await threeArchives('receipt-4364-nothing-');
+			damage(directory);
+			edit(directory, FILE_2, () => '');
+			const before = receiptFiles(directory);
+			const text = refusal(await repair(directory));
+			expect(text).toContain(`archive file ${FILE_2} is missing or damaged`);
+			expect(text).toContain(
+				`restores ${JOURNAL} and all archive files together from one backup`,
+			);
+			// Nothing shows which files were full.
+			expect(text).not.toContain(SEALED);
+			expect(text).not.toContain(ACTIVE);
+			expect(receiptFiles(directory)).toEqual(before);
+		});
+	}
 });
 
 describe('faults of the journal that the archive check finds (#4364)', () => {

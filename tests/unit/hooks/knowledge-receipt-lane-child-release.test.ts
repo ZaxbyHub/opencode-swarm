@@ -288,7 +288,7 @@ describe('the recorded parents survive and stay bounded (#4364)', () => {
 		await settle(directory, 8);
 		expect(await liveTraces(directory, 'child')).toEqual([]);
 		expect(await liveTraces(directory, 'two-parents')).toHaveLength(2);
-		// A child without gate rows is forgotten, a contradiction is not.
+		// A child without live rows is forgotten, a contradiction is not.
 		expect(journalRecords(directory)[0]?.session_parents).toEqual({
 			'two-parents': null,
 		});

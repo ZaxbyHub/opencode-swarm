@@ -12,6 +12,7 @@ import {
 } from '../../helpers/receipt-ledger-4328.js';
 import {
 	captureName,
+	failLedgerWriteOnce,
 	INDEX,
 	PHASE,
 	readJournal,
@@ -89,6 +90,46 @@ describe('receipt repair quarantine (#4364)', () => {
 		expect(indexText(directory)).toBe(version1(original));
 		expect(receiptFiles(directory)).not.toHaveProperty(captureName(original));
 	});
+
+	const damaged: Array<[string, (journal: Buffer) => string]> = [
+		['an empty copy', () => ''],
+		['a truncated copy', (journal) => journal.toString('base64').slice(0, -8)],
+		[
+			'a copy of other bytes of the same length',
+			(journal) => Buffer.alloc(journal.byteLength, 1).toString('base64'),
+		],
+	];
+	for (const [name, copy] of damaged) {
+		test(`a version 1 entry with ${name} does not count as the copy`, async () => {
+			const { directory, original } = await corruptProject('receipt-4364-v1x-');
+			const old = version1(original, {
+				original_journal_base64: copy(original),
+			});
+			fs.writeFileSync(receiptFile(directory, INDEX), old);
+			failLedgerWriteOnce(
+				/^knowledge-receipts-v2\.jsonl$/,
+				new Error('power lost'),
+			);
+			expect(refusal(await repair(directory))).toContain('power lost');
+
+			expect(unwrap(await repair(directory))).toMatchObject({
+				repair_id: 'repair-from-version-1',
+				capture_file: captureName(original),
+			});
+			expect(
+				fs.readFileSync(receiptFile(directory, captureName(original))),
+			).toEqual(original);
+			// The old line stays, and the second run adds no second line.
+			const lines = indexText(directory).trim().split('\n');
+			expect(`${lines[0]}\n`).toBe(old);
+			expect(lines).toHaveLength(2);
+			expect(JSON.parse(lines[1] as string)).toMatchObject({
+				schema_version: 2,
+				repair_id: 'repair-from-version-1',
+				capture_file: captureName(original),
+			});
+		});
+	}
 
 	test('the largest index that version 1 could write is still accepted', async () => {
 		const { directory } = await corruptProject('receipt-4364-v1max-');
@@ -187,9 +228,10 @@ describe('receipt repair quarantine (#4364)', () => {
 		const file = receiptFile(directory, captureName(original));
 		fs.writeFileSync(file, 'other bytes');
 		const before = receiptFiles(directory);
-		expect(refusal(await repair(directory))).toContain(
-			'does not match its name',
-		);
+		const refused = await repair(directory);
+		// The file stays as it is, so a retry cannot help.
+		expect(refused).toMatchObject({ code: 'receipt_policy_rejected' });
+		expect(refusal(refused)).toContain('does not match its name');
 		expect(receiptFiles(directory)).toEqual(before);
 
 		fs.rmSync(file);
