@@ -420,13 +420,26 @@ export async function writeWorkflowWalFile(
 	// authenticated head can describe different records and the reader quarantines.
 	const { binding, relativePath } = walBindingFor(kind, filePath, wal.taskId);
 	await withAuthenticatedRecordLock(binding, async () => {
+		const prior = await readBoundedBytes(kind, filePath, maxBytes);
 		await atomicWriteFile(filePath, serialized);
-		await _internals.afterWorkspaceWrite?.({
-			kind,
-			filePath,
-			taskId: wal.taskId,
-		});
-		commitRecordHeadUnlocked(binding, relativePath, bytes);
+		try {
+			await _internals.afterWorkspaceWrite?.({
+				kind,
+				filePath,
+				taskId: wal.taskId,
+			});
+			commitRecordHeadUnlocked(binding, relativePath, bytes);
+		} catch (error) {
+			if (prior === null) {
+				await fs.promises.unlink(filePath).catch((restoreError: unknown) => {
+					if ((restoreError as NodeJS.ErrnoException).code !== 'ENOENT')
+						throw restoreError;
+				});
+			} else {
+				await atomicWriteFile(filePath, Buffer.from(prior).toString('utf8'));
+			}
+			throw error;
+		}
 	});
 }
 

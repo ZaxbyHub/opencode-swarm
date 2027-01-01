@@ -22,12 +22,9 @@ import {
 	removeAuthenticatedHead,
 	taskEvidenceBinding,
 	taskEvidencePairPaths,
+	writeAuthenticatedFiles,
 } from './authenticated-file.js';
-import {
-	atomicWriteFile,
-	taskEvidenceRelPath,
-	withTaskEvidenceLock,
-} from './task-file.js';
+import { taskEvidenceRelPath, withTaskEvidenceLock } from './task-file.js';
 import {
 	readTaskGateRequirementsReceipts,
 	type TaskGateRequirementsReceipt,
@@ -846,17 +843,36 @@ export async function repairTaskGateEvidence(
 			const read = readTaskEvidenceForRepair(canonicalDirectory, args.task_id);
 			const binding = taskEvidenceBinding(canonicalDirectory, args.task_id);
 			const pairPaths = taskEvidencePairPaths(args.task_id);
-			let pairState: 'authenticated' | 'legacy' | 'tampered';
+			let pairState: 'authenticated' | 'legacy' | 'tampered' | 'auth_failed';
 			try {
 				readAuthenticatedFiles(binding, pairPaths);
 				pairState = 'authenticated';
 			} catch (error) {
 				const message = String(error);
-				pairState =
+				// #4240 R3: a head-present pair whose key is missing is an
+				// authentication failure, NOT legacy — preserve the head and refuse.
+				// Only a truly headless pair (missing head, or missing key with no
+				// head) is legacy.
+				if (message.includes('AUTHENTICATION_FAILED')) {
+					pairState = 'auth_failed';
+				} else if (
 					message.includes('missing authenticated head') ||
 					message.includes('missing authentication key')
-						? 'legacy'
-						: 'tampered';
+				) {
+					pairState = 'legacy';
+				} else {
+					pairState = 'tampered';
+				}
+			}
+			if (pairState === 'auth_failed') {
+				return {
+					success: false,
+					message:
+						'TASK_GATE_EVIDENCE_AUTH_FAILED: authenticated head exists but its key is missing; head preserved and repair refused.',
+					errors: [
+						'TASK_GATE_EVIDENCE_AUTH_FAILED: authenticated head exists but its key is missing.',
+					],
+				};
 			}
 			if (pairState === 'tampered') {
 				return {
@@ -1093,10 +1109,13 @@ export async function repairTaskGateEvidence(
 				);
 			}
 			assertTaskEvidenceWriteAllowed(canonicalDirectory, args.task_id);
-			await atomicWriteFile(
-				taskEvidenceFilePath(canonicalDirectory, args.task_id),
-				serialized,
-			);
+			await writeAuthenticatedFiles(binding, [
+				{ path: pairPaths[0]!, bytes: Buffer.from(serialized, 'utf8') },
+				{
+					path: pairPaths[1]!,
+					bytes: readAuthenticatedFiles(binding, pairPaths)[1]!.bytes,
+				},
+			]);
 			invalidateTaskEvidenceSessionFallbacks(args.task_id);
 			const nextActions = buildRepairNextActions(args.task_id, nextEvidence);
 

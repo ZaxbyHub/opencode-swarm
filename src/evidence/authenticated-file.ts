@@ -356,21 +356,27 @@ export function readAuthenticatedFiles(
 	const paths = relativePaths.map((relativePath) =>
 		relativePath.replaceAll('\\', '/'),
 	);
-	const key = loadKey(binding.projectRoot, false);
-	if (!key) {
-		const members = paths.map((relativePath) => ({
-			path: relativePath,
-			bytes: readMember(
-				path.join(binding.projectRoot, ...relativePath.split('/')),
-			),
-		}));
-		if (members.every((member) => member.bytes === null) && !readHead(binding))
-			return members;
-		throw new Error(
-			'AUTHENTICATED_FILE_QUARANTINED: missing authentication key',
-		);
-	}
-	return verifyMembers(binding, paths, key).members;
+	return withBindingLockSync(bindingId(binding), () => {
+		const key = loadKey(binding.projectRoot, false);
+		if (!key) {
+			if (readHead(binding)) {
+				throw new Error(
+					'AUTHENTICATED_FILE_AUTHENTICATION_FAILED: authenticated head exists but its key is missing',
+				);
+			}
+			const members = paths.map((relativePath) => ({
+				path: relativePath,
+				bytes: readMember(
+					path.join(binding.projectRoot, ...relativePath.split('/')),
+				),
+			}));
+			if (members.every((member) => member.bytes === null)) return members;
+			throw new Error(
+				'AUTHENTICATED_FILE_QUARANTINED: missing authentication key',
+			);
+		}
+		return verifyMembers(binding, paths, key).members;
+	});
 }
 
 export async function writeAuthenticatedFiles(
@@ -386,37 +392,57 @@ export async function writeAuthenticatedFiles(
 		);
 		const prior = verifyMembers(binding, paths, key);
 		const counter = prior.head.counter;
-		for (const file of files) {
-			const target = path.join(binding.projectRoot, ...file.path.split('/'));
-			if (file.bytes === null) {
-				try {
-					fs.unlinkSync(target);
-				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+		try {
+			for (const file of files) {
+				const target = path.join(binding.projectRoot, ...file.path.split('/'));
+				if (file.bytes === null) {
+					try {
+						fs.unlinkSync(target);
+					} catch (error) {
+						if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+					}
+				} else {
+					await atomicWriteFileAnyRoot(target, file.bytes);
 				}
-			} else {
-				await atomicWriteFileAnyRoot(target, file.bytes);
 			}
-		}
-		const nextCounter = counter + 1;
-		const nextHead: AuthenticatedHead = {
-			version: HEAD_VERSION,
-			counter: nextCounter,
-			binding,
-			mac: payloadMac(
-				key,
+			const nextCounter = counter + 1;
+			const nextHead: AuthenticatedHead = {
+				version: HEAD_VERSION,
+				counter: nextCounter,
 				binding,
-				nextCounter,
-				files.map((file) => ({
-					...file,
-					path: file.path.replaceAll('\\', '/'),
-				})),
-			),
-		};
-		await atomicWriteFileAnyRoot(
-			headPath(binding),
-			`${JSON.stringify(nextHead)}\n`,
-		);
+				mac: payloadMac(
+					key,
+					binding,
+					nextCounter,
+					files.map((file) => ({
+						...file,
+						path: file.path.replaceAll('\\', '/'),
+					})),
+				),
+			};
+			await atomicWriteFileAnyRoot(
+				headPath(binding),
+				`${JSON.stringify(nextHead)}\n`,
+			);
+		} catch (error) {
+			for (const member of prior.members) {
+				const target = path.join(
+					binding.projectRoot,
+					...member.path.split('/'),
+				);
+				if (member.bytes === null) {
+					try {
+						fs.unlinkSync(target);
+					} catch (restoreError) {
+						if ((restoreError as NodeJS.ErrnoException).code !== 'ENOENT')
+							throw restoreError;
+					}
+				} else {
+					await atomicWriteFileAnyRoot(target, member.bytes);
+				}
+			}
+			throw error;
+		}
 	});
 }
 
@@ -736,12 +762,35 @@ export async function writeTaskEvidencePair(
 }
 
 function writeAnyRootSync(target: string, bytes: Buffer): void {
-	fs.mkdirSync(path.dirname(target), { recursive: true });
+	const parent = path.dirname(target);
+	fs.mkdirSync(parent, { recursive: true });
 	const temp = `${target}.${process.pid}.${Date.now()}.tmp`;
-	fs.writeFileSync(temp, bytes);
+	let fd: number | undefined;
 	try {
+		fd = fs.openSync(temp, 'wx');
+		fs.writeFileSync(fd, bytes);
+		fs.fsyncSync(fd);
+		fs.closeSync(fd);
+		fd = undefined;
 		fs.renameSync(temp, target);
+		try {
+			const parentFd = fs.openSync(parent, 'r');
+			try {
+				fs.fsyncSync(parentFd);
+			} finally {
+				fs.closeSync(parentFd);
+			}
+		} catch {
+			// Directory fsync is unsupported on some platforms.
+		}
 	} catch (error) {
+		if (fd !== undefined) {
+			try {
+				fs.closeSync(fd);
+			} catch {
+				/* best effort */
+			}
+		}
 		try {
 			fs.unlinkSync(temp);
 		} catch {
