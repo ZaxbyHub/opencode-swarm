@@ -1,4 +1,5 @@
 import { loadPluginConfig } from '../config/loader';
+import { DOCUMENTS_CACHE_ABORT_NOTICE } from '../evidence/documents-retention';
 import { archiveEvidence } from '../evidence/manager';
 
 export const _internals: { now: () => Date } = {
@@ -34,6 +35,7 @@ function formatDocumentsCacheSection(
 		bytesAfter: number;
 		dryRun: boolean;
 		aborted: boolean;
+		error?: string;
 	},
 	maxBytes?: number,
 	maxRecords?: number,
@@ -47,10 +49,12 @@ function formatDocumentsCacheSection(
 		'',
 		'### Documents cache (`.swarm/evidence-cache/documents.jsonl`)',
 	];
+	if (cache.error) {
+		lines.push(`**Failed**: ${cache.error}. The file was left untouched.`);
+		return lines.join('\n');
+	}
 	if (cache.aborted) {
-		lines.push(
-			`**Aborted**: file exceeds the 100 MiB read cap; left untouched. Set a tighter cap or prune manually.`,
-		);
+		lines.push(`**Aborted**: ${DOCUMENTS_CACHE_ABORT_NOTICE}`);
 		return lines.join('\n');
 	}
 	const capParts: string[] = [];
@@ -194,7 +198,8 @@ export async function handleArchiveCommand(
 		// When the cache was swept, surface a full report even if no bundles
 		// were archived (issue #1184 — cache retention is independent of bundle
 		// retention). Otherwise preserve the terse "nothing to archive" message.
-		if (cacheSection && report.documentsCache.archived > 0) {
+		const cache = report.documentsCache;
+		if (cacheSection && cache.archived > 0) {
 			const lines = [
 				'## Documents Cache Pruned',
 				'',
@@ -203,14 +208,17 @@ export async function handleArchiveCommand(
 			];
 			return lines.join('\n');
 		}
-		if (failedCount > 0) {
-			return `No evidence bundles were archived; ${failedCount} selected deletion(s) failed and remain on disk.`;
-		}
-		if (corruptCount > 0) {
-			return `No valid evidence bundles were archived. Preserved ${corruptCount} corrupt evaluation artifact(s) for data-quality review.`;
-		}
-		if (inventoryCount === 0) return 'No evidence bundles to archive.';
-		return `No evidence bundles older than ${maxAgeDays} days found.`;
+		const baseMsg =
+			failedCount > 0
+				? `No evidence bundles were archived; ${failedCount} selected deletion(s) failed and remain on disk.`
+				: corruptCount > 0
+					? `No valid evidence bundles were archived. Preserved ${corruptCount} corrupt evaluation artifact(s) for data-quality review.`
+					: inventoryCount === 0
+						? 'No evidence bundles to archive.'
+						: `No evidence bundles older than ${maxAgeDays} days found.`;
+		return cache.aborted || cache.error || cache.corrupt > 0
+			? `${baseMsg}\n${cacheSection}`
+			: baseMsg;
 	}
 
 	const lines = [

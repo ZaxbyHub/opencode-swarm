@@ -934,6 +934,7 @@ export async function archiveEvidence(
 		} catch (error) {
 			const msg = error instanceof Error ? error.message : String(error);
 			warn(`archiveEvidence: documents-cache prune failed (fail-open): ${msg}`);
+			documentsCache.error = msg;
 		}
 	}
 

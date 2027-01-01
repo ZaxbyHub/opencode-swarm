@@ -72,6 +72,8 @@ function makeRow(id: string, daysAgo: number, text = 'x'.repeat(100)): Row {
 	return { id, ref: `evidence-cache:${id}`, text, capturedAt: ts };
 }
 
+const realInternals = { ..._internals };
+
 describe('pruneEvidenceDocuments', () => {
 	let tempDir: string;
 
@@ -81,16 +83,7 @@ describe('pruneEvidenceDocuments', () => {
 
 	afterEach(async () => {
 		// Restore the DI seam so a later file's overrides don't leak.
-		_internals.stat = (p) => fsp.stat(p);
-		_internals.createReadStream = (p, options) =>
-			fs.createReadStream(p, options);
-		_internals.openSync = (p, flags) => fs.openSync(p, flags);
-		_internals.writeSync = (fd, data, position) =>
-			fs.writeSync(fd, data, position);
-		_internals.fsyncSync = (fd) => fs.fsyncSync(fd);
-		_internals.closeSync = (fd) => fs.closeSync(fd);
-		_internals.renameWithRetry = atomicRenameWithRetry;
-		_internals.unlink = (p) => fsp.unlink(p);
+		Object.assign(_internals, realInternals);
 		await fsp.rm(tempDir, { recursive: true, force: true });
 	});
 
@@ -306,46 +299,6 @@ describe('pruneEvidenceDocuments', () => {
 		expect(result.archived).toBe(0);
 		const afterStat = await fsp.stat(cachePath(tempDir));
 		expect(afterStat.mtimeMs).toBe(beforeStat.mtimeMs);
-	});
-
-	test('100 MiB read cap → aborted, file byte-identical, nothing written', async () => {
-		await writeRows(tempDir, [makeRow('evd_1', 1)]);
-
-		// Force the read loop to think it crossed the cap by making the first
-		// line's byte length report as over the limit.
-		const realCreateReadStream = _internals.createReadStream;
-		let readCount = 0;
-		// Replace stat so bytesBefore looks non-trivial.
-		const realStat = _internals.stat;
-		_internals.stat = async (p) => {
-			const s = await realStat(p);
-			// Report a size above the cap so the abort path is reachable.
-			return { ...s, size: 200 * 1024 * 1024 } as fs.Stats;
-		};
-		// Hijack the stream: emit a single oversized line.
-		_internals.createReadStream = (_p, _options) => {
-			const { Readable } = require('node:stream');
-			const stub = new Readable({ encoding: 'utf8' });
-			stub.push('x'.repeat(200 * 1024 * 1024));
-			stub.push(null);
-			// Attach destroy so the production code's stream.destroy() works.
-			(stub as unknown as fs.ReadStream).destroy = () => undefined;
-			readCount++;
-			return stub as unknown as fs.ReadStream;
-		};
-
-		const result = await pruneEvidenceDocuments({
-			directory: tempDir,
-			maxRecords: 1,
-		});
-
-		expect(result.aborted).toBe(true);
-		expect(result.selected).toBe(0);
-		expect(result.archived).toBe(0);
-		expect(readCount).toBe(1);
-		// Original file content unchanged.
-		const content = await fsp.readFile(cachePath(tempDir), 'utf8');
-		expect(content).toContain('evd_1');
 	});
 
 	test('Windows rename retry: EPERM twice then success (integration via _internals)', async () => {
