@@ -69,7 +69,7 @@ describe('repro-check.sh fallback cleanup (#2566)', () => {
 			stdin: 'ignore',
 			stdout: 'pipe',
 			stderr: 'pipe',
-			timeout: 15_000,
+			timeout: 60_000,
 		});
 		const out = result.stdout.toString();
 		const err = result.stderr.toString();

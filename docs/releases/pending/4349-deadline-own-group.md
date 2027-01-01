@@ -22,9 +22,9 @@ None.
 
 - Linux and Windows: a process that clears its environment (for example with `env -i`) is not found.
 - Windows: a native program is not found if the native program that started it has already ended, or if it starts while the runner stops its parent.
-- macOS: a process is not found if its parent started and ended within about one second, or if it starts while the runner stops its parent.
+- macOS: a process is not found if its parent ended within about one second after it started the process, or if it starts while the runner stops its parent.
 - After a check that ends normally, a process outside its group still stays alive (#4371).
-- On Windows, a run that reaches its deadline needs some seconds longer. On macOS, the runner starts `ps` and `awk` about once in each second of a check.
+- On Windows, a run that reaches its deadline needs some seconds longer. If Windows does not answer, each of the two requests to it can take up to 40 seconds, and a signal to the runner waits for that time. On macOS, the runner starts `ps` and `awk` about once in each second of a check.
 
 ## CI
 

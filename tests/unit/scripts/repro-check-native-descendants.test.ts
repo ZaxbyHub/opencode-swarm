@@ -106,17 +106,17 @@ test.skipIf(!WINDOWS)(
 );
 
 /** Run the function with stand-ins; `after` is what still holds the marker. */
-function escaped(after: string, queryExit = 0): string[] {
+function escaped(after: string, queryExit = 0, find = 'echo first'): string[] {
 	const proc = Bun.spawnSync({
 		cmd: bashCommand(
 			'-c',
 			[
 				'set -eu',
 				'REPRO_UNCONFIRMED=unconfirmed; asked=',
-				'find_marked() { echo first; }',
+				'find_marked() { eval "$FIND"; }',
 				// The first reading gives both roots, the second one gives `after`.
 				'marked_winpids() { if [ -e "$SEEN" ]; then printf "%s\\n" $AFTER; else : > "$SEEN"; printf "20\\n30\\n"; fi; }',
-				'stop_marked_processes() { echo marker-stop; }',
+				'stop_marked_processes() { echo "marker-stop $1"; }',
 				`ask_windows() { case "$2" in *Get-CimInstance*) printf '20 21 6\\r\\n30 31 7\\r\\n'; return ${queryExit};; *) echo "stop:$1" >&2;; esac; }`,
 				body.replace('/proc/self/winpid', '/dev/null'),
 				'SEEN=$(mktemp -u); trap \'rm -f "$SEEN"\' EXIT',
@@ -124,7 +124,7 @@ function escaped(after: string, queryExit = 0): string[] {
 			].join('\n'),
 		),
 		cwd: process.cwd(),
-		env: { ...process.env, AFTER: after },
+		env: { ...process.env, AFTER: after, FIND: find },
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
@@ -135,18 +135,23 @@ function escaped(after: string, queryExit = 0): string[] {
 }
 
 test('the children of a root count only while the root holds the marker', () => {
-	expect(escaped('20 30')).toEqual(['marker-stop', 'stop: 21 6 31 7']);
-	expect(escaped('30')).toEqual(['marker-stop', 'stop: 31 7']);
-	expect(escaped('2 3')).toEqual(['marker-stop']);
+	expect(escaped('20 30')).toEqual(['marker-stop 0', 'stop: 21 6 31 7']);
+	expect(escaped('30')).toEqual(['marker-stop 0', 'stop: 31 7']);
+	expect(escaped('2 3')).toEqual(['marker-stop 0']);
 });
 
 test('the marker stop also runs when the query fails or takes too long', () => {
 	expect(escaped('20', 137)).toEqual([
 		'unconfirmed',
-		'marker-stop',
+		'marker-stop 0',
 		'stop: 21 6',
 	]);
 	expect(fs.readFileSync(SCRIPT, 'utf8')).toContain(
 		'timeout -s KILL 40 powershell.exe',
 	);
+});
+
+test('only a finished scan without a result counts as an empty pass', () => {
+	expect(escaped('', 0, ':')[0]).toBe('marker-stop 1');
+	expect(escaped('', 0, 'return 1')).toEqual(['unconfirmed', 'marker-stop 0']);
 });

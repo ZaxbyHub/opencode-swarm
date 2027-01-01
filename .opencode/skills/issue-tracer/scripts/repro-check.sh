@@ -69,12 +69,12 @@ find_marked() {
 # Stop the check's processes that left its process group (`set -m`, `setsid`,
 # nested `timeout`). Only a process whose own environment holds this run's marker
 # is a target. The marker is read again right before each signal, because a pid
-# can be reused. Two finished empty passes end it: a process in `exec` may be
-# unreadable. From pass 3 and after 10 s, an unfinished empty pass also ends it,
-# with the message. KILL only: Git Bash passes TERM on to the pid's Windows
-# children, and a reused pid can list a stranger there.
+# can be reused. Two finished empty passes end it ($1 are done): a process in
+# `exec` may be unreadable. From pass 3 and after 10 s, an unfinished empty pass
+# also ends it, with the message. KILL only: Git Bash passes TERM on to the pid's
+# Windows children, and a reused pid can list a stranger there.
 stop_marked_processes() {
-  local empty=0 pass files file finished started=$SECONDS
+  local empty="${1:-0}" pass files file finished started=$SECONDS
   [ -n "$REPRO_RUN_MARK" ] || return 0
   [ -r /proc/self/environ ] || { stop_tracked_processes; return 0; }
   for pass in 1 2 3 4 5 6 7 8; do
@@ -146,9 +146,11 @@ ask_windows() {
 # it still holds the marker after the query. The last KILL goes through a handle
 # and compares the start time, because a pid can be reused.
 stop_escaped_processes() {
-  local files roots list="" kids="" root rest
+  local files roots list="" kids="" root rest empty=0
   if [ -r /proc/self/winpid ]; then
-    files="$(find_marked /proc/[0-9]*/environ)" || files="$(find_marked /proc/[0-9]*/environ)" || echo "$REPRO_UNCONFIRMED" >&2
+    empty=1
+    files="$(find_marked /proc/[0-9]*/environ)" || files="$(find_marked /proc/[0-9]*/environ)" || { empty=0; echo "$REPRO_UNCONFIRMED" >&2; }
+    [ -z "$files" ] || empty=0
     roots="$(marked_winpids $files)"
     if [ -n "$roots" ]; then
       list="$(ask_windows "$roots" '
@@ -165,7 +167,7 @@ stop_escaped_processes() {
       done <<< "$list"
     fi
   fi
-  stop_marked_processes
+  stop_marked_processes "$empty"
   [ -z "$kids" ] || ask_windows "$kids" '
     $k = -split $env:REPRO_PIDS; $bad = 0
     for ($i = 0; $i -lt $k.Count; $i += 2) {
