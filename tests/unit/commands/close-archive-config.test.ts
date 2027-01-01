@@ -334,4 +334,17 @@ describe('handleCloseCommand — archive retention config (FR-016)', () => {
 		expect(output.includes('evidence.cache_max_records')).toBe(aborted);
 		expect(output).not.toContain('Evidence retention archive failed');
 	});
+
+	it('warns when the documents-cache prune failed (issue #4331)', async () => {
+		await writePlan();
+		closeInternals.loadPluginConfigWithMeta = () =>
+			makeConfig({ evidence: { cache_max_bytes: 5_000_000 } });
+		closeInternals.archiveEvidence = mock(async () => ({
+			documentsCache: { aborted: false, error: 'ENOSPC: disk full' },
+		}));
+
+		expect(await handleCloseCommand(testDir, [])).toContain(
+			'Documents cache was not pruned: ENOSPC: disk full',
+		);
+	});
 });

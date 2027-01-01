@@ -77,7 +77,7 @@ afterEach(() => {
 });
 
 describe('a cache file above 100 MiB', () => {
-	test('is brought to each cap in bounded memory', async () => {
+	test('is brought to the cap in bounded memory', async () => {
 		const text = 'x'.repeat(4000);
 		const fd = fs.openSync(cache, 'w');
 		let size = 0;
@@ -396,9 +396,24 @@ describe('the copy pass', () => {
 		);
 	});
 
-	test('keeps rows that are appended during the copy', async () => {
-		fs.writeFileSync(cache, content);
-		const added = `${row('old', 0)}\n${row('new', 9)}\n`;
+	const late = row('new', 9);
+	test.each([
+		[
+			'old and new rows',
+			'',
+			`${row('old', 0)}\n${late}\n`,
+			[row('old', 0), late],
+		],
+		[
+			'the second half of a row',
+			late.slice(0, 30),
+			`${late.slice(30)}\n`,
+			[late],
+		],
+		['an LF that was missing', row('b', 1), `\n${late}\n`, [late]],
+		['a row and a half', '', `${late}\n${late.slice(0, 30)}`, [late]],
+	])('keeps the complete rows that are appended during the copy: %s', async (_name, tail, added, kept) => {
+		fs.writeFileSync(cache, content + tail);
 		let syncs = 0;
 		_internals.fsyncSync = (fd) => {
 			if (++syncs === 1) fs.appendFileSync(cache, added);
@@ -411,7 +426,7 @@ describe('the copy pass', () => {
 		});
 
 		expect(fs.readFileSync(cache, 'utf8')).toBe(
-			`${row('a', 3)}\n${row('c', 2)}\n${added}`,
+			`${[row('a', 3), row('c', 2), ...kept].join('\n')}\n`,
 		);
 		expect(result.bytesAfter).toBe(fs.statSync(cache).size);
 		expect(syncs).toBe(2);

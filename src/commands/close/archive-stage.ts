@@ -547,7 +547,11 @@ export async function runArchiveEvidenceRetention(
 			{ report: true, cacheMaxBytes, cacheMaxRecords },
 		);
 		// Many close tests stub this call without a report.
-		if (report?.documentsCache?.aborted) {
+		const cache = report?.documentsCache;
+		if (cache?.error) {
+			ctx.warnings.push(`Documents cache was not pruned: ${cache.error}`);
+		}
+		if (cache?.aborted) {
 			ctx.warnings.push(
 				'Documents cache was not pruned: too many records fit the byte cap. Set `evidence.cache_max_records` and prune again with /swarm archive.',
 			);

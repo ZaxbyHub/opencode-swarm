@@ -257,4 +257,15 @@ describe('handleArchiveCommand — aborted documents-cache prune (issue #4331)',
 			'**Pruned**: 2 record(s)',
 		);
 	});
+
+	test('a failed prune → the error is reported, not an empty cache', async () => {
+		managerInternals.pruneEvidenceDocuments = async () => {
+			throw new Error('ENOSPC: disk full');
+		};
+
+		const report = await handleArchiveCommand(tempDir, []);
+
+		expect(report).toContain('**Failed**: ENOSPC: disk full.');
+		expect(report).not.toContain('**Inventory**');
+	});
 });

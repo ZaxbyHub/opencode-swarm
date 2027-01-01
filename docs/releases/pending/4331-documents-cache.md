@@ -8,11 +8,11 @@
   100 MiB was never pruned.
 - The prune no longer loads the rows into memory. It keeps a small index of the
   rows that survive, and then copies them.
-- The prune now stops without a change only when more than 500,000 records fit
-  the byte cap. Set `evidence.cache_max_records` to resolve this.
-- `/swarm finalize` now shows a warning when the prune stopped this way.
-  `/swarm archive` now shows it also when no evidence bundle was archived, and no
-  longer advises a tighter cap.
+- One size limit is left: the prune stops without a change when more than 500,000
+  records fit the byte cap. Set `evidence.cache_max_records` to resolve this.
+- `/swarm finalize` now shows a warning when the prune stopped this way or failed.
+  `/swarm archive` now shows both, also when no evidence bundle was archived. It no
+  longer advises a tighter cap, and no longer reports 0 records after a failure.
 
 ## Why
 

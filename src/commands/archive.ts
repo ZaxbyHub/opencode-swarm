@@ -35,6 +35,7 @@ function formatDocumentsCacheSection(
 		bytesAfter: number;
 		dryRun: boolean;
 		aborted: boolean;
+		error?: string;
 	},
 	maxBytes?: number,
 	maxRecords?: number,
@@ -48,6 +49,10 @@ function formatDocumentsCacheSection(
 		'',
 		'### Documents cache (`.swarm/evidence-cache/documents.jsonl`)',
 	];
+	if (cache.error) {
+		lines.push(`**Failed**: ${cache.error}. The file was left untouched.`);
+		return lines.join('\n');
+	}
 	if (cache.aborted) {
 		lines.push(`**Aborted**: ${DOCUMENTS_CACHE_ABORT_NOTICE}`);
 		return lines.join('\n');
@@ -210,7 +215,7 @@ export async function handleArchiveCommand(
 					: inventoryCount === 0
 						? 'No evidence bundles to archive.'
 						: `No evidence bundles older than ${maxAgeDays} days found.`;
-		return report.documentsCache.aborted
+		return report.documentsCache.aborted || report.documentsCache.error
 			? `${baseMsg}\n${cacheSection}`
 			: baseMsg;
 	}
