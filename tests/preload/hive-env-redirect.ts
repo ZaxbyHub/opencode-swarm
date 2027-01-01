@@ -42,3 +42,14 @@ const scratch = fs.realpathSync(
 for (const key of REDIRECT_KEYS) {
 	process.env[key] = scratch;
 }
+
+// #4240 FC-7: the redirected scratch dir is per-process; remove it on exit so
+// repeated test runs do not leak swarm-hive-env-* directories under tmpdir.
+// Best-effort: a failure here must never fail the test process.
+process.on('exit', () => {
+	try {
+		fs.rmSync(scratch, { recursive: true, force: true });
+	} catch {
+		// ignore — the dir is scratch, not authoritative state
+	}
+});
