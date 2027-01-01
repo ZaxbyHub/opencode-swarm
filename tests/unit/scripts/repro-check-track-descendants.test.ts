@@ -117,3 +117,13 @@ test('the stop tells that a process may be left when no reading worked before', 
 	expect(stop([], ps)).toBe('');
 	expect(stop([record(40, 3)], ps)).toBe('-KILL 40');
 });
+
+test('a reading after the check has ended does not hide that none worked before', () => {
+	const ps = list([40, 1, 'S', 3]);
+	const late = shell([NO_READING], ps, '20', [
+		'REPRO_UNCONFIRMED=unconfirmed; sleep() { :; }',
+		'track_descendants; track_descendants "$1"',
+		'stop_tracked_processes 2>&1',
+	]);
+	expect(late).toBe('unconfirmed');
+});

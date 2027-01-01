@@ -99,7 +99,7 @@ stop_marked_processes() {
 
 # macOS has no /proc. Record the live descendants of the check as "pid
 # start-time": an orphan stays known, a reused pid does not match. Pid $1, the
-# check, starts the record. Status 1: no reading, and the record is unchanged.
+# check, starts the record. Status 1: no reading, same record.
 track_descendants() {
   local list root="${1:-}"
   [ ! -r /proc/self/environ ] || return 0
@@ -111,11 +111,11 @@ track_descendants() {
       if ($1 == root || id[$1] in known) mine[$1] = 1 }
     END { do { more = 0; for (p in up) if (!(p in mine) && up[p] in mine) more = mine[p] = 1 } while (more)
       for (p in mine) print id[p] }')" || return 1
-  REPRO_TRACKED="$list"
+  [ "$REPRO_TRACKED$list" = "?" ] || REPRO_TRACKED="$list"
 }
 
 # Each pass reads the list again right before its signals. Record "?": no reading
-# has worked.
+# found the check.
 stop_tracked_processes() {
   local pass pid rest
   [ "$REPRO_TRACKED" != "?" ] || { echo "$REPRO_UNCONFIRMED" >&2; return 0; }
