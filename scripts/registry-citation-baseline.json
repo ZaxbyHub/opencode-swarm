@@ -479,13 +479,6 @@
 		},
 		{
 			"rowId": "task-gate-evidence",
-			"file": "src/evidence/task-gate-repair.ts",
-			"identifier": "atomicWriteFile",
-			"kind": "absent-from-file",
-			"note": "Pre-existing debt, not approved drift: \"atomicWriteFile\" does not occur anywhere in src/evidence/task-gate-repair.ts (cited as :1006 in task-gate-evidence.writerCitations[1])."
-		},
-		{
-			"rowId": "task-gate-evidence",
 			"file": "src/evidence/task-gate-requirements.ts",
 			"identifier": "readTaskGateRequirementsReceipts",
 			"kind": "out-of-range",

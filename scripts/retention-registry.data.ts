@@ -2037,7 +2037,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		writerModules: ['src/evidence/task-gate-repair.ts', 'src/evidence/task-gate-requirements.ts'],
 		writerCitations: [
 			'src/evidence/task-gate-requirements.ts:470 appendTaskGateRequirementsReceiptIfNeeded via writeAuthenticatedFiles (schemaVersion 1 records); :488 read-back before append; :530 authenticated pair write',
-			'src/evidence/task-gate-repair.ts:499 fileHandle.writeFile repaired evidence under withTaskEvidenceLock; :1006 atomicWriteFile; quarantine moves into task-gate-quarantine/ (:32-35)',
+			'src/evidence/task-gate-repair.ts:502 fileHandle.writeFile repaired evidence under withTaskEvidenceLock; :1112 writeAuthenticatedFiles publishes the repaired authenticated pair; quarantine moves into task-gate-quarantine/ (:35)',
 		],
 		readerCitations: [
 			'src/evidence/task-gate-requirements.ts:245 readTaskGateRequirementsReceipts — bounded read (256 KiB cap enforced :149-175), async',
