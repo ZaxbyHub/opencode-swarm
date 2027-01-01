@@ -7,6 +7,13 @@
   `.swarm/knowledge-receipts-v2-quarantine.<sha256>.jsonl`. Before this change a
   corrupt journal above 4 MiB could not be repaired. A repair that stopped halfway
   can be run again and continues with the same copy.
+- **Open directives of other sessions after a repair**: open critical directives of
+  other sessions on or after the damaged line no longer block their phase close.
+  Above 4 MiB the store previously stayed blocked for all sessions, so for these
+  sizes this is new. The result of the repair says it and lists, as far as it can
+  read them, the sessions and phases of the dropped critical receipts.
+- **Recall after a repair**: the `knowledge_recall` that ends a repair now also works
+  when critical receipts keep the journal above the limit for new receipts.
 - **Journals full of critical receipts**: the refusal and the repair result now
   name the session and the phase whose close frees space. They no longer advise a
   repair that moves nothing. At the 32 MiB limit, `phase_complete` no longer tells
@@ -32,6 +39,11 @@ No migration is required. Existing quarantine entries stay readable.
 - Critical child receipts from before this release name no parent, so they stay in
   the journal. So do receipts of a child whose parent is unknown or contradictory,
   of a grandchild, and of a session that has gates of its own.
+- Receipts of a child stay when its architect session does not finish the phase
+  itself, for example because a new architect session took over. Receipts that a
+  child gets after the last close of the phase stay too.
+- After a parent closed the phase, its children's critical receipts also leave the
+  reviewer lists of other architects in that phase.
 - After a parent closed the phase, the old receipts of the child no longer block a
   gate, also when that session becomes an architect session later. Receipts that it
   gets after the close do block.
@@ -41,5 +53,8 @@ No migration is required. Existing quarantine entries stay readable.
   refuses. Restore the journal from a backup.
 - Receipts in the corrupt part of a journal are kept only in the quarantine copy,
   also those of other sessions.
+- The repair of a large corrupt journal takes time and memory: about 5.5 seconds and
+  0.6 GB for 17.5 MiB, and about 41 seconds and 2.5 GB for 127 MiB. Other receipt
+  calls time out meanwhile.
 - Do not downgrade after a repair: older versions do not read the new index
   entries.
