@@ -19,9 +19,18 @@ export const RECEIPT_CUTOVER_VERSION = 1;
 const LOCK_RETRY_MS = 25;
 const LOCK_TIMEOUT_MS = 500;
 // One elapsed deadline covers stale-owner inspection, bounded Linux zombie
-// probes, and retry waits. Individual probes cannot multiply the lock budget.
+// probes, and retry waits of an acquisition. Individual probes cannot multiply
+// the lock budget. A release has its own budget of the same length.
 const UNINITIALIZED_LOCK_STALE_MS = 30_000;
 const PROC_STATE_READ_TIMEOUT_MS = 25;
+const MAX_ABANDONED_LOCKS = 32;
+
+/**
+ * #4366: owner tokens of locks that this process no longer uses but could not
+ * delete. Its pid stays alive, so without this record every later call would
+ * wait for a holder that does not exist. A token names one lock only.
+ */
+const abandonedLockTokens = new Set<string>();
 
 export interface ReceiptLedgerPaths {
 	root: string;
@@ -106,7 +115,8 @@ export function resolveReceiptLedgerPaths(
 
 function validateExistingRegularFile(filePath: string): void {
 	if (!fs.existsSync(filePath)) return;
-	const info = fs.lstatSync(filePath);
+	const info = fs.lstatSync(filePath, { throwIfNoEntry: false });
+	if (!info) return;
 	if (info.isSymbolicLink() || !info.isFile()) {
 		throw new ReceiptStoreError(
 			'store_unavailable',
@@ -339,6 +349,83 @@ async function isProcessAlive(pid: number): Promise<boolean> {
 	}
 }
 
+/**
+ * #4366: Windows can answer EPERM or EBUSY for a short time while another
+ * process deletes or scans the file.
+ */
+function isTransientLockError(error: unknown): boolean {
+	const code = (error as NodeJS.ErrnoException).code;
+	return (
+		_internals.platform() === 'win32' && (code === 'EPERM' || code === 'EBUSY')
+	);
+}
+
+async function waitForLockRetry(remainingMs: number): Promise<void> {
+	await new Promise((resolve) =>
+		setTimeout(resolve, Math.min(LOCK_RETRY_MS, remainingMs)),
+	);
+}
+
+/**
+ * Wait out a short error on a file that only this caller uses. Do not use it
+ * where the operation relies on an earlier check of a shared path.
+ */
+async function retryTransientLockError<T>(
+	operation: () => Promise<T>,
+	deadline: number,
+): Promise<T> {
+	for (;;) {
+		try {
+			return await operation();
+		} catch (error) {
+			const remainingMs = deadline - performance.now();
+			if (!isTransientLockError(error) || remainingMs <= 0) throw error;
+			await waitForLockRetry(remainingMs);
+		}
+	}
+}
+
+function recordAbandonedLock(ownerToken: string): void {
+	abandonedLockTokens.add(ownerToken);
+	if (abandonedLockTokens.size > MAX_ABANDONED_LOCKS) {
+		const oldest = abandonedLockTokens.values().next().value;
+		if (oldest !== undefined) abandonedLockTokens.delete(oldest);
+	}
+}
+
+/**
+ * Delete a lock of this process. If it is not deleted, record its token so that
+ * a later call can take it: the delete failed, or a recovery moved the lock
+ * aside and may put it back. `created` also identifies a lock file whose
+ * content was not fully written.
+ */
+async function releaseOwnLock(
+	paths: ReceiptLedgerPaths,
+	ownerToken: string,
+	parent: string,
+	created?: FileIdentity,
+): Promise<void> {
+	const lockPath = paths.lockTarget;
+	let removed = false;
+	try {
+		await retryTransientLockError(async () => {
+			const current = await readLockOwner(lockPath, paths.root);
+			const own = current
+				? current.owner_token === ownerToken
+				: created !== undefined &&
+					sameIdentity(await existingFileIdentity(lockPath), created);
+			if (!own) return;
+			// No `force`: a recovery can move the lock after the read above, and a
+			// missing file must then count as not deleted.
+			await _internals.rm(lockPath);
+			removed = true;
+		}, performance.now() + _internals.lockTimeoutMs);
+	} finally {
+		if (!removed) recordAbandonedLock(ownerToken);
+	}
+	if (removed) await syncParentDirectory(parent);
+}
+
 async function readLockOwner(
 	lockPath: string,
 	expectedRoot?: string,
@@ -346,7 +433,7 @@ async function readLockOwner(
 	try {
 		validateExistingRegularFile(lockPath);
 		const parsed = JSON.parse(
-			await readFile(lockPath, 'utf8'),
+			await _internals.readLockFile(lockPath),
 		) as Partial<LockOwner>;
 		if (
 			typeof parsed.owner_token !== 'string' ||
@@ -369,61 +456,107 @@ async function readLockOwner(
 	}
 }
 
-async function recoverLockIfSafe(paths: ReceiptLedgerPaths): Promise<void> {
+/**
+ * One recovery attempt. An error before the claim leaves this function, so that
+ * the caller repeats the checks and the claim together: a claim that waits on
+ * its own could move the lock of a new live holder.
+ */
+async function recoverLockIfSafe(
+	paths: ReceiptLedgerPaths,
+	deadline = performance.now() + _internals.lockTimeoutMs,
+): Promise<void> {
 	const lockPath = paths.lockTarget;
 	const expectedRoot = paths.root;
-	const recoveryOwner: LockOwner = {
-		owner_token: randomUUID(),
-		pid: process.pid,
-		created_at_ms: Date.now(),
-		root_identity: expectedRoot,
-	};
 	const parent = await validateMutationParent(lockPath);
-	let claimedPath: string | undefined;
-	let info: Awaited<ReturnType<typeof stat>>;
-	try {
-		info = await stat(lockPath);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-		throw error;
-	}
+	// Read the owner before the age: an old age must never be paired with the
+	// still empty lock file of a new holder.
 	const owner = await readLockOwner(lockPath, expectedRoot);
-	if (owner && (await _internals.isProcessAlive(owner.pid))) return;
-	if (!owner && Date.now() - info.mtimeMs < UNINITIALIZED_LOCK_STALE_MS) return;
+	if (owner) {
+		// Taking the token out is the right to recover an abandoned lock. Only one
+		// call of this process gets it: a second one could move the lock of the
+		// next holder. Other processes see a live pid and wait. The first read can
+		// be older than an earlier recovery, so read again under this right.
+		if (abandonedLockTokens.delete(owner.owner_token)) {
+			let recovered = false;
+			try {
+				const current = await readLockOwner(lockPath, expectedRoot);
+				recovered =
+					current?.owner_token === owner.owner_token &&
+					(await claimAndRemoveLock(paths, parent, owner, true, deadline));
+			} finally {
+				if (!recovered) recordAbandonedLock(owner.owner_token);
+			}
+			return;
+		}
+		if (await _internals.isProcessAlive(owner.pid)) return;
+	} else {
+		try {
+			const info = await _internals.stat(lockPath);
+			if (Date.now() - info.mtimeMs < UNINITIALIZED_LOCK_STALE_MS) return;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+			throw error;
+		}
+	}
+	await claimAndRemoveLock(paths, parent, owner, false, deadline);
+}
 
+/** Returns true when the inspected lock was claimed and deleted. */
+async function claimAndRemoveLock(
+	paths: ReceiptLedgerPaths,
+	parent: string,
+	owner: LockOwner | null,
+	abandoned: boolean,
+	deadline: number,
+): Promise<boolean> {
+	const lockPath = paths.lockTarget;
 	// Rename is the recovery CAS: it atomically claims the exact inode we
 	// inspected. We only ever delete the claimed path, never lockPath, so a
 	// successor created after the rename cannot be removed by this recovery.
-	claimedPath = `${lockPath}.${recoveryOwner.owner_token}.recovering`;
+	const claimTarget = `${lockPath}.${randomUUID()}.recovering`;
 	try {
-		await _internals.rename(lockPath, claimedPath);
+		await _internals.rename(lockPath, claimTarget);
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
 		throw error;
 	}
-	await _internals.afterRecoveryRename(paths, claimedPath);
+	await _internals.afterRecoveryRename(paths, claimTarget);
 
-	const claimedInfo = await stat(claimedPath);
-	const claimedOwner = await readLockOwner(claimedPath, expectedRoot);
+	const claimedInfo = await retryTransientLockError(
+		() => _internals.stat(claimTarget),
+		deadline,
+	);
+	const claimedOwner = await retryTransientLockError(
+		() => readLockOwner(claimTarget, paths.root),
+		deadline,
+	);
 	const sameObservedOwner = owner
 		? claimedOwner?.owner_token === owner.owner_token
 		: claimedOwner === null;
 	const stillRecoverable = owner
-		? sameObservedOwner && !(await _internals.isProcessAlive(owner.pid))
+		? sameObservedOwner &&
+			(abandoned || !(await _internals.isProcessAlive(owner.pid)))
 		: sameObservedOwner &&
 			Date.now() - claimedInfo.mtimeMs >= UNINITIALIZED_LOCK_STALE_MS;
 	if (stillRecoverable) {
-		await _internals.rm(claimedPath, { force: true });
-		claimedPath = undefined;
+		await retryTransientLockError(
+			() => _internals.rm(claimTarget, { force: true }),
+			deadline,
+		);
 		await syncParentDirectory(parent);
-		return;
+		return true;
 	}
 
-	if (!fs.existsSync(lockPath)) {
-		await _internals.rename(claimedPath, lockPath);
-		claimedPath = undefined;
+	// Check again before each attempt: a successor lock can appear while waiting,
+	// and a rename on Windows would replace it.
+	const restored = await retryTransientLockError(async () => {
+		if (fs.existsSync(lockPath)) return false;
+		await _internals.rename(claimTarget, lockPath);
+		return true;
+	}, deadline);
+	if (restored) {
 		await syncParentDirectory(parent);
-		return;
+		return false;
 	}
 	throw new ReceiptStoreError(
 		'store_unavailable',
@@ -444,12 +577,20 @@ async function acquireReceiptLock(
 	// Use a monotonic clock for the elapsed contention budget. Receipt tests and
 	// callers may freeze wall-clock time for deterministic lifecycle timestamps;
 	// that must never disable the correctness-lock timeout.
-	const deadline = performance.now() + LOCK_TIMEOUT_MS;
+	const deadline = performance.now() + _internals.lockTimeoutMs;
+	let contended = false;
 	for (;;) {
 		let handle: Awaited<ReturnType<typeof open>> | undefined;
+		let createdIn: string | undefined;
+		let created: FileIdentity | undefined;
 		try {
 			const parent = await validateMutationParent(lockPath);
-			handle = await open(lockPath, 'wx');
+			handle = await _internals.openLock(lockPath);
+			createdIn = parent;
+			// The identity only helps to clean up a partial write. Without it, go on:
+			// a complete record is also found by its token.
+			const opened = await handle.stat().catch(() => undefined);
+			if (opened) created = { dev: opened.dev, ino: opened.ino };
 			await writeAll(handle, `${JSON.stringify(owner)}\n`);
 			await handle.sync();
 			const info = await handle.stat();
@@ -458,22 +599,37 @@ async function acquireReceiptLock(
 			handle = undefined;
 			validateExistingRegularFile(lockPath);
 			await syncParentDirectory(parent);
-			return async () => {
-				const current = await readLockOwner(lockPath, paths.root);
-				if (current?.owner_token === owner.owner_token) {
-					await rm(lockPath, { force: true });
-					await syncParentDirectory(parent);
-				}
-			};
+			return () => releaseOwnLock(paths, owner.owner_token, parent);
 		} catch (error) {
 			await handle?.close().catch(() => undefined);
-			if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-			await _internals.recoverLockIfSafe(paths);
+			if (createdIn !== undefined) {
+				await releaseOwnLock(
+					paths,
+					owner.owner_token,
+					createdIn,
+					created,
+				).catch(() => undefined);
+				throw error;
+			}
+			let attemptFailure: unknown;
+			try {
+				if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+				await _internals.recoverLockIfSafe(paths, deadline);
+				// Keep an earlier sighting: the holder can release just before this
+				// check. A recovered lock is gone and does not count.
+				contended ||= fs.existsSync(lockPath);
+			} catch (attemptError) {
+				if (!isTransientLockError(attemptError)) throw attemptError;
+				attemptFailure = attemptError;
+			}
 			const remainingMs = deadline - performance.now();
+			// A lasting error keeps its own text. A short one at the end of a wait
+			// for a live holder is still contention.
+			if (remainingMs <= 0 && attemptFailure && !contended) {
+				throw attemptFailure;
+			}
 			if (remainingMs <= 0) break;
-			await new Promise((resolve) =>
-				setTimeout(resolve, Math.min(LOCK_RETRY_MS, remainingMs)),
-			);
+			await waitForLockRetry(remainingMs);
 		}
 	}
 	throw new ReceiptStoreError(
@@ -711,7 +867,11 @@ export const _internals = {
 	},
 	readLinuxProcStat,
 	procStateReadTimeoutMs: PROC_STATE_READ_TIMEOUT_MS,
+	lockTimeoutMs: LOCK_TIMEOUT_MS,
 	isProcessAlive,
+	openLock: (lockPath: string) => open(lockPath, 'wx'),
+	readLockFile: (lockPath: string) => readFile(lockPath, 'utf8'),
+	stat: (filePath: string) => stat(filePath),
 	rename,
 	rm,
 	afterRecoveryRename: async (
