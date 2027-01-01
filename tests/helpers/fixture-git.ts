@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import path from 'node:path';
 import { envWithoutGitRedirects } from './hermetic-git-env';
 
 export function spawnFailure(
@@ -12,7 +13,18 @@ export function spawnFailure(
 	);
 }
 
-/** Git for a fixture repository: bounded, and blind to an inherited GIT_DIR. */
+/** Git env for a fixture repository: no inherited GIT_DIR, no host git config. */
+export function fixtureGitEnv(directory: string): NodeJS.ProcessEnv {
+	return {
+		...envWithoutGitRedirects(),
+		// A missing file is ignored by git; Windows cannot open NUL here.
+		GIT_CONFIG_GLOBAL: path.join(directory, '__no_global_gitconfig__'),
+		GIT_CONFIG_NOSYSTEM: '1',
+		LC_ALL: 'C',
+	};
+}
+
+/** Git for a fixture repository: bounded, with the environment above. */
 export function fixtureGit(
 	directory: string,
 	args: readonly string[],
@@ -21,7 +33,7 @@ export function fixtureGit(
 	const started = performance.now();
 	const result = spawnSync('git', ['-C', directory, ...args], {
 		cwd: directory,
-		env: envWithoutGitRedirects(),
+		env: fixtureGitEnv(directory),
 		stdio: ['ignore', 'pipe', 'pipe'],
 		encoding: 'utf8',
 		timeout: timeoutMs,

@@ -21,13 +21,18 @@ function git(directory: string, args: string[]): string {
  * git hook. Bun does not pass a process.env change on to a spawn without `env`,
  * so setting it in this process would prove nothing.
  */
-function runWithDecoyGitDir(body: string): { out: string; commits: string } {
+function runWithDecoyGitDir(
+	body: string,
+	globalConfig = '',
+): { out: string; commits: string } {
 	const { dir, cleanup } = createSafeTestDir('journey-git-decoy-');
 	try {
 		git(dir, ['init']);
 		const helper = (name: string) =>
 			pathToFileURL(path.resolve(import.meta.dir, '../../helpers', name)).href;
 		const script = path.join(dir, 'child.ts');
+		const config = path.join(dir, 'host.gitconfig');
+		writeFileSync(config, globalConfig);
 		writeFileSync(
 			script,
 			`import * as d from '${helper('execute-journey-driver.ts')}';\nimport * as f from '${helper('fixture-git.ts')}';\n${body}\n`,
@@ -35,7 +40,11 @@ function runWithDecoyGitDir(body: string): { out: string; commits: string } {
 		const started = performance.now();
 		const child = spawnSync(process.execPath, [script], {
 			cwd: dir,
-			env: { ...envWithoutGitRedirects(), GIT_DIR: path.join(dir, '.git') },
+			env: {
+				...envWithoutGitRedirects(),
+				GIT_DIR: path.join(dir, '.git'),
+				GIT_CONFIG_GLOBAL: config,
+			},
 			stdio: ['ignore', 'pipe', 'pipe'],
 			encoding: 'utf8',
 			timeout: 25_000,
@@ -157,6 +166,24 @@ describe('execute-journey staged-change probe', () => {
 				`${at} ['init'], 15_000);\n${at} ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '--allow-empty', '-m', 'x'], 15_000);`,
 			);
 			expect(commits).toBe('0');
+			expect(git(dir, ['rev-list', '--all', '--count'])).toBe('1');
+		} finally {
+			cleanup();
+		}
+	});
+
+	test('host git config does not reach the fixture git or the probe', () => {
+		const { dir, cleanup } = createSafeTestDir('journey-git-config-');
+		try {
+			const at = JSON.stringify(dir);
+			const { out } = runWithDecoyGitDir(
+				`f.fixtureGit(${at}, ['init'], 15_000);
+f.fixtureGit(${at}, ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '--allow-empty', '-m', 'x'], 15_000);
+console.log('staged', d.hasStagedChanges(${at}));`,
+				// Any git that reads this file exits 128.
+				'[broken\n',
+			);
+			expect(out).toContain('staged false');
 			expect(git(dir, ['rev-list', '--all', '--count'])).toBe('1');
 		} finally {
 			cleanup();

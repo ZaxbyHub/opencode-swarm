@@ -27,8 +27,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fixtureGit, spawnFailure } from './fixture-git';
-import { envWithoutGitRedirects } from './hermetic-git-env';
+import { fixtureGit, fixtureGitEnv, spawnFailure } from './fixture-git';
 import { type BootedPluginHost, bootSwarmPluginHost } from './plugin-host';
 import { safeRmRecursive } from './safe-test-dir';
 import { canonicalMkdtemp } from './tmpdir';
@@ -250,7 +249,7 @@ export function hasStagedChanges(
 	const args = ['diff', '--cached', '--quiet'];
 	const started = performance.now();
 	const result = spawnSync(bin, [...prefix, '-C', directory, ...args], {
-		env: envWithoutGitRedirects(),
+		env: fixtureGitEnv(directory),
 		stdio: ['ignore', 'ignore', 'pipe'],
 		encoding: 'utf8',
 		maxBuffer: 256 * 1024,

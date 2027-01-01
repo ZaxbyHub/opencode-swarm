@@ -557,18 +557,19 @@ or the coverage-only skip above.
 
 **Rollback.** Revert the raise. The allowance stands again at 30 s.
 
-### Slow Windows test limits — raise (2026-12-25)
+### Slow Windows test limits — raise (2026-12-25, approved 2027-01-01)
 
 **Decision: raise test limits in three test files.** In
 `delegation-gate-claim-partial-commit` the git child limit goes from 5 s to
-15 s, the eight tests that set 30 s now set 90 s, and "a claimant overtaken by
-the winner of another process" goes from 60 s to 110 s. In
+15 s, the eight 30 s timeout declarations (ten test cases, because one is a
+`test.each`) go to 90 s, and "a claimant overtaken by the winner of another
+process" goes from 60 s to 110 s. In
 `pr-feedback-transition`, "mismatched handoff content is rejected fail-closed"
 goes from 15 s to 60 s. In `pr-subscriptions-checkpoint`, "hundreds of poll
 updates keep the store inside documented bounds" goes from 30 s to 90 s. The
-new limits apply on every OS. The change takes effect only with the repository
-owner's approval, recorded on the pull request that carries it; until that
-approval is given the pull request is not enqueued.
+new limits apply on every OS. The repository owner approved 15 s, 60 s, 90 s and
+110 s on 2027-01-01; the approval is recorded on the pull request that carries
+the change.
 
 **Not raised.** The git child limits of `retry-sounding-board-manual` and
 `doc-only-evidence` (5 s) and of `tests/helpers/execute-journey-driver.ts`
@@ -622,7 +623,8 @@ its own unchanged 20 s limit (`commitInGap` in
 which 60 s no longer holds. 110 s keeps the margin of 15 s, the same margin that
 90 s leaves over 75 s. That margin also has to hold the production git snapshots
 and the fixture cleanup named above, so it does not cover every worst case at
-once. No failed attempt is cited for this test. In the seven full merge-group
+once. No failed attempt is cited for this test. Checked later, before the
+approval and not part of the 2026-12-25 sizing: in the seven full merge-group
 runs created from 2026-12-31 21:03 to 2027-01-01 13:12 UTC (53037931356,
 53056163820, 53072447942, 53090147277, 53103553697, 53108672498, 53143343772),
 at the old limits, the whole file took 6.8 to 11.3 s on hosted Windows, from the
@@ -667,9 +669,9 @@ reports.
 **Stop rule.** A timeout at these values is not answered with a higher number
 on this record. Profile the step first and bring a new record.
 
-**Rollback.** Restore the git child limit to 5 s, the eight tests to 30 s, the
-claimant test to 60 s, the handoff test to 15 s and the poll test to 30 s. Keep
-the diagnostics and the probe fix.
+**Rollback.** Restore the git child limit to 5 s, the eight declarations
+(ten test cases) to 30 s, the claimant test to 60 s, the handoff test to 15 s and
+the poll test to 30 s. Keep the diagnostics and the probe fix.
 
 ### Build concurrency
 
