@@ -3144,10 +3144,11 @@ export function isUnsettledWorktreeOwner(
 
 /**
  * #4331: two readers need a body that a closed summary drops, after the parent
- * notice was delivered: the sounding-board proof of a manual retry approval
- * reads the verdict text of a record without a task, and `pre_check_batch`
- * reads the change context of a stale or failed coder. Bounded by the time that
- * an unread notice kept these records full before.
+ * notice was delivered. The proof of a manual retry approval reads the verdict
+ * text of a sounding board; with a task and without the text, it would accept a
+ * REJECTED verdict. `pre_check_batch` reads the change context of a coder round
+ * that was settled wrongly (never of a cancelled or rejected one). Bounded by
+ * the time that an unread notice kept these records full before.
  */
 function hasBodyReaderAfterDelivery(
 	record: BackgroundDelegationRecord,
@@ -3161,12 +3162,13 @@ function hasBodyReaderAfterDelivery(
 		return false;
 	}
 	if (record.normalizedAgent === 'critic_sounding_board') {
-		return record.planTaskId === null && terminal.status === 'completed';
+		return terminal.status === 'completed';
 	}
 	return (
 		record.normalizedAgent === 'coder' &&
 		record.taskChangeContext !== undefined &&
-		(terminal.status === 'stale' || terminal.status === 'error')
+		terminal.status !== 'cancelled' &&
+		terminal.status !== 'rejected'
 	);
 }
 

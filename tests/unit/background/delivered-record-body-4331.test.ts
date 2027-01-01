@@ -1,7 +1,7 @@
 /**
  * Issue #4331 part B: a delivered notice no longer keeps its record full, but
  * two readers still need the record body for some time: the sounding-board proof
- * of a manual retry approval, and the repair of a stale coder round.
+ * of a manual retry approval, and the repair of a coder round that was settled wrongly.
  */
 import {
 	afterEach,
@@ -16,6 +16,8 @@ import * as path from 'node:path';
 import {
 	type BackgroundDelegationRecord,
 	buildBackgroundCompletionEventId,
+	claimCoderSettlement,
+	claimDelegationIngestion,
 	claimTerminalResult,
 	commitPreparedBackgroundAdvisoryOffers,
 	compactBackgroundDelegations,
@@ -23,9 +25,11 @@ import {
 	preparePendingBackgroundAdvisories,
 	putPendingBackgroundAdvisory,
 	type RecordPendingInput,
+	recordDelegationIngestionResult,
 	recordPendingDelegation,
 	STALE_TERMINAL_ADVISORY_TTL_MS,
 	sweepStaleDelegations,
+	updateCoderSettlement,
 } from '../../../src/background/pending-delegations';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 
@@ -60,6 +64,7 @@ describe('record body after delivery (#4331)', () => {
 		agent: string,
 		status: 'completed' | 'stale',
 		extra: Partial<RecordPendingInput> = {},
+		settle: (eventId: string) => Promise<void> = async () => {},
 	): Promise<BackgroundDelegationRecord> {
 		await recordPendingDelegation(directory, {
 			correlationId: agent,
@@ -99,6 +104,7 @@ describe('record body after delivery (#4331)', () => {
 		const eventId = findByCorrelationId(directory, agent)?.terminalResult
 			?.eventId;
 		if (!eventId) throw new Error(`${agent} has no terminal result`);
+		await settle(eventId);
 		advance(1);
 		await putPendingBackgroundAdvisory(directory, agent, {
 			eventId,
@@ -136,10 +142,14 @@ describe('record body after delivery (#4331)', () => {
 		expect(record.terminalResult?.result.text).toBeUndefined();
 	});
 
-	test('a sounding board without a task keeps its verdict text for 7 days', async () => {
+	test.each([
+		null,
+		'1.1',
+	])('a sounding board (task %p) keeps its verdict text for 7 days', async (planTaskId) => {
 		const record = await deliverAndCompact(
 			'critic_sounding_board',
 			'completed',
+			{ planTaskId, evidenceTaskId: planTaskId },
 		);
 		expect(record.terminalResult?.result.text).toBe(TEXT);
 
@@ -155,28 +165,53 @@ describe('record body after delivery (#4331)', () => {
 			planTaskId: null,
 			evidenceTaskId: null,
 		});
-		await compactBackgroundDelegations(directory, { force: true });
-		expect(
-			findByCorrelationId(directory, 'critic_sounding_board')?.terminalResult
-				?.result.text,
-		).toBeUndefined();
+		const old = await compacted('critic_sounding_board');
+		expect(old.terminalResult?.result.text).toBeUndefined();
 	});
 
-	test('a stale coder keeps its change context', async () => {
-		const record = await deliverAndCompact('coder', 'stale', {
-			planTaskId: '1.1',
-			evidenceTaskId: '1.1',
-			taskChangeContext: {
-				baseline: {
-					directory,
-					gitHead: null,
-					dirtyHash: null,
-					prHeadSha: null,
-					scope: null,
+	test.each([
+		'completed',
+		'stale',
+	] as const)('a %s coder keeps its change context', async (status) => {
+		const record = await deliverAndCompact(
+			'coder',
+			status,
+			{
+				planTaskId: '1.1',
+				evidenceTaskId: '1.1',
+				taskChangeContext: {
+					baseline: {
+						directory,
+						gitHead: null,
+						dirtyHash: null,
+						prHeadSha: null,
+						scope: null,
+					},
+					declaredFiles: ['src/feature.ts'],
 				},
-				declaredFiles: ['src/feature.ts'],
 			},
-		});
+			async (eventId) => {
+				advance(1);
+				await claimCoderSettlement(directory, 'coder', eventId);
+				advance(1);
+				await updateCoderSettlement(directory, 'coder', {
+					operationId: eventId,
+					state: 'settled',
+					observedFiles: [],
+					outcome: { kind: 'shared-root', result: 'unchanged' },
+				});
+				advance(1);
+				const claim = await claimDelegationIngestion(directory, 'coder', {
+					claimantId: 'test',
+				});
+				const token = claim?.record.ingestion?.claimToken;
+				if (!token) return; // a stale round is never ingested
+				advance(1);
+				await recordDelegationIngestionResult(directory, 'coder', token, true, {
+					outcome: 'accepted',
+				});
+			},
+		);
 		expect(record.taskChangeContext?.declaredFiles).toEqual(['src/feature.ts']);
 	});
 });
