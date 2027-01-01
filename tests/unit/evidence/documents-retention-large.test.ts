@@ -429,6 +429,7 @@ describe('the copy pass', () => {
 			`${[row('a', 3), row('c', 2), ...kept].join('\n')}\n`,
 		);
 		expect(result.bytesAfter).toBe(fs.statSync(cache).size);
+		expect(result.corrupt).toBe(0);
 		expect(syncs).toBe(2);
 	});
 

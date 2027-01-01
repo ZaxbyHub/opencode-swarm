@@ -22,14 +22,15 @@
  *     `withEvidenceLock`: web_search/web_fetch are hot paths and forcing a
  *     lockfile round-trip on every capture is an unjustified latency tax
  *     (issue-tracer critic item #2). Rows appended during the prune are copied
- *     directly before the rename; the next prune applies the caps to them. A row appended between that copy and the rename is silently lost
- *     from the cache. This short window is accepted because refs are
+ *     directly before the rename; the next prune applies the caps to them. A
+ *     row appended between that copy and the rename is silently lost from the
+ *     cache. This short window is accepted because refs are
  *     content-addressed (`evd_<sha256[:16]>`) so a lost row's ref
  *     re-materializes on the next capture of the same content, and because
  *     the prune runs only via explicit `/swarm archive` / `/swarm finalize`,
  *     not on every write.
  *   - Two passes over one open file. The first pass keeps a small index entry
- *     per surviving row (sort key, position, length), never the row text; the
+ *     per row (sort key with the first 64 bytes, position, length); the
  *     second pass copies the surviving rows. Memory follows the caps, not the
  *     file size, so a file of any size can be pruned (issue #4331: a prune that
  *     refused files above 100 MiB could never recover one).
@@ -350,8 +351,13 @@ async function selectSurvivors(
 	survivors: RowEntry[] | null;
 	inventory: number;
 	corrupt: number;
-	/** Where to look for rows that were appended during the prune. */
-	appendStart: number;
+	/** Where the scan ended. Later rows were appended during the prune. */
+	end: number;
+	/**
+	 * Position of a corrupt last row. It can be an append that was only partly
+	 * visible.
+	 */
+	corruptTail: number | null;
 }> {
 	const index = new SurvivorIndex(
 		maxRecords,
@@ -361,7 +367,6 @@ async function selectSurvivors(
 	let inventory = 0;
 	let corrupt = 0;
 	let fits = true;
-	// A last row that is corrupt can be an append that was only partly visible.
 	let corruptTail: number | null = null;
 	const end = await scanRows(file, 0, (row, offset) => {
 		const capturedAt = row && readCapturedAt(row);
@@ -384,7 +389,8 @@ async function selectSurvivors(
 		survivors: fits ? index.finish() : null,
 		inventory,
 		corrupt,
-		appendStart: corruptTail ?? end,
+		end,
+		corruptTail,
 	};
 }
 
@@ -430,28 +436,31 @@ async function copyRows(
 }
 
 /**
- * Copies the valid rows after `start`, which were appended during the prune.
- * Returns the number of written bytes.
+ * Copies the valid rows that were appended during the prune. `recovered` is true
+ * when the row at `corruptTail` is complete now.
  */
 async function copyAppendedRows(
 	file: fsp.FileHandle,
 	fd: number,
-	start: number,
-): Promise<number> {
+	end: number,
+	corruptTail: number | null,
+): Promise<{ bytes: number; recovered: boolean }> {
 	let bytes = 0;
-	await scanRows(file, start, (row) => {
+	let recovered = false;
+	await scanRows(file, corruptTail ?? end, (row, offset) => {
 		if (row && readCapturedAt(row) !== null) {
 			writeAll(fd, Buffer.concat([row, Buffer.from('\n')]));
 			bytes += row.length + 1;
+			if (offset === corruptTail) recovered = true;
 		}
 		return true;
 	});
-	return bytes;
+	return { bytes, recovered };
 }
 
 /**
- * Atomically rewrite the cache file with the surviving rows and the valid rows
- * after `appendStart`. Returns the number of bytes of the latter.
+ * Atomically rewrite the cache file with the surviving rows and the rows that
+ * were appended during the prune. Returns what `copyAppendedRows` returns.
  *
  * Writes to `${filePath}.tmp.${ts}.${pid}`, fsyncs, then renames over the
  * target with Windows-safe retry. On ANY failure the temp file is removed and
@@ -463,18 +472,19 @@ async function rewriteAtomic(
 	filePath: string,
 	file: fsp.FileHandle,
 	survivors: RowEntry[],
-	appendStart: number,
-): Promise<number> {
+	end: number,
+	corruptTail: number | null,
+): ReturnType<typeof copyAppendedRows> {
 	const tmpPath = `${filePath}.tmp.${Date.now()}.${process.pid}`;
 	try {
-		let appended = 0;
+		let appended: Awaited<ReturnType<typeof copyAppendedRows>>;
 		const fd = _internals.openSync(tmpPath, 'w');
 		try {
 			await copyRows(file, fd, survivors);
 			_internals.fsyncSync(fd);
 			// After the slow copy and fsync, so that few rows can still be lost.
-			appended = await copyAppendedRows(file, fd, appendStart);
-			if (appended > 0) _internals.fsyncSync(fd);
+			appended = await copyAppendedRows(file, fd, end, corruptTail);
+			if (appended.bytes > 0) _internals.fsyncSync(fd);
 		} finally {
 			_internals.closeSync(fd);
 		}
@@ -550,7 +560,7 @@ export async function pruneEvidenceDocuments(
 			warn(`documents-cache prune: read failed: ${msg}`);
 			throw err;
 		}
-		const { survivors, inventory, corrupt, appendStart } = selection;
+		const { survivors, inventory, corrupt, end, corruptTail } = selection;
 		const unchanged: DocumentsRetentionResult = {
 			inventory,
 			selected: 0,
@@ -575,13 +585,15 @@ export async function pruneEvidenceDocuments(
 			filePath,
 			file,
 			survivors,
-			appendStart,
+			end,
+			corruptTail,
 		);
 		return {
 			...unchanged,
 			selected,
 			archived: selected,
-			bytesAfter: bytesAfter + appended,
+			corrupt: appended.recovered ? corrupt - 1 : corrupt,
+			bytesAfter: bytesAfter + appended.bytes,
 		};
 	} finally {
 		// A second close is a no-op.

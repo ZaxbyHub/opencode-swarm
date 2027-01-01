@@ -13,7 +13,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
@@ -245,6 +245,8 @@ describe('handleArchiveCommand — aborted documents-cache prune (issue #4331)',
 
 	test('a real abort, and the advised record cap resolves it', async () => {
 		managerInternals.pruneEvidenceDocuments = realPrune;
+		// Above the largest record cap, so that the advice always works.
+		expect(realMaxIndexRows).toBe(500_000);
 		retentionInternals.maxIndexRows = 11;
 		for (let i = 0; i < 12; i++) writeCacheRow(`evd_${100 + i}`, 30 - i);
 
@@ -267,5 +269,19 @@ describe('handleArchiveCommand — aborted documents-cache prune (issue #4331)',
 
 		expect(report).toContain('**Failed**: ENOSPC: disk full.');
 		expect(report).not.toContain('**Inventory**');
+	});
+
+	test('only corrupt rows dropped → the cleanup is reported', async () => {
+		managerInternals.pruneEvidenceDocuments = realPrune;
+		writeCacheRow('evd_a', 1);
+		appendFileSync(
+			path.join(tempDir, '.swarm', 'evidence-cache', 'documents.jsonl'),
+			'not json\n',
+		);
+
+		const report = await handleArchiveCommand(tempDir, []);
+
+		expect(report).toStartWith('No evidence bundles to archive.\n');
+		expect(report).toContain('**Corrupt rows dropped**: 1');
 	});
 });

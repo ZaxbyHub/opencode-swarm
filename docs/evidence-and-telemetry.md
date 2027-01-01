@@ -89,13 +89,15 @@ unless you opt in to one or both of the cache retention caps:
 
 When either cap is set, `/swarm archive` and `/swarm finalize` also sweep the
 documents cache (in addition to evidence bundles). The `/swarm archive` report
-includes a **Documents cache** section showing inventory, pruned count, and byte
-size before/after; `/swarm finalize` shows only a warning when the prune stopped
-or failed. The prune is:
+shows a **Documents cache** section with inventory, pruned count, and byte size
+before/after when it is a dry run, when bundles were archived, or when the prune
+removed rows, stopped or failed. `/swarm finalize` shows only a warning when the
+prune stopped or failed. The prune is:
 
 - **Bounded in memory, not in file size:** the prune reads the file in 256 KiB
-  parts and keeps only the position of each surviving row, then copies those rows
-  in file order. A line above 16 MiB is dropped as corrupt.
+  parts and keeps only a small index entry per row (sort key, position, and
+  length), then copies the surviving rows in file order. A line above 16 MiB is
+  dropped as corrupt.
 - **Aborted only at the index limit:** when more than 500 000 rows fit the byte
   cap, the prune aborts and leaves the file byte-identical. `/swarm archive` and
   `/swarm finalize` report this. Set `evidence.cache_max_records` to resolve it.
@@ -113,8 +115,9 @@ or failed. The prune is:
 
 > **Append-vs-rewrite race (known, accepted):** the cache is NOT locked during
 > a prune. Rows that a `web_search`/`web_fetch` capture adds during the prune are
-> copied directly before the rename; the next prune applies the caps to them. A row that is added between that copy and the rename is silently lost
-> from the cache. A rename that contends on Windows is retried. This window is
+> copied directly before the rename; the next prune applies the caps to them, so
+> the file can be a little above a cap until then. A row that is added between
+> that copy and the rename is silently lost from the cache. A rename that contends on Windows is retried. This window is
 > accepted because (a) evidence refs are content-addressed
 > (`evd_<sha256[:16]>`), so a lost row's ref re-materializes on the next capture
 > of the same content, and (b) the prune runs only via explicit `/swarm archive`

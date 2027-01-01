@@ -2342,8 +2342,8 @@ The web_search / web_fetch evidence cache (`.swarm/evidence-cache/documents.json
 is **append-only by default**. Set `evidence.cache_max_bytes` and/or
 `evidence.cache_max_records` to opt in to bounded retention — both `/swarm archive`
 and `/swarm finalize` will then prune oldest cache rows (by `capturedAt`) until
-the surviving file is within the configured cap(s). When neither cap is set, the
-cache grows without bound exactly as before. See
+the file is within the configured cap(s), apart from rows added during the
+prune. When neither cap is set, the cache grows without bound exactly as before. See
 [docs/evidence-and-telemetry.md](evidence-and-telemetry.md#documents-cache-retention-issue-1184)
 for the full bounded-prune contract (atomic rewrite, corrupt-row handling,
 index limit, append-vs-rewrite race tradeoff). The cache file can have any size.

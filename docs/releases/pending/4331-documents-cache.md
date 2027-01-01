@@ -6,13 +6,15 @@
   `/swarm archive` and `/swarm finalize` now prune
   `.swarm/evidence-cache/documents.jsonl` at any file size. Before, a file above
   100 MiB was never pruned.
-- The prune no longer loads the rows into memory. It keeps a small index of the
-  rows that survive, and then copies them.
-- One size limit is left: the prune stops without a change when more than 500,000
-  records fit the byte cap. Set `evidence.cache_max_records` to resolve this.
+- The prune no longer loads the rows into memory. It keeps a small index entry
+  per row, and then copies the rows that survive.
+- One size limit is left: with only a byte cap, the prune stops without a change
+  when more than 500,000 records fit it. Set `evidence.cache_max_records` to
+  resolve this.
 - `/swarm finalize` now shows a warning when the prune stopped this way or failed.
   `/swarm archive` now shows both, also when no evidence bundle was archived. It no
   longer advises a tighter cap, and no longer reports 0 records after a failure.
+  It also reports when only corrupt rows were dropped.
 
 ## Why
 

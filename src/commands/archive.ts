@@ -198,7 +198,8 @@ export async function handleArchiveCommand(
 		// When the cache was swept, surface a full report even if no bundles
 		// were archived (issue #1184 — cache retention is independent of bundle
 		// retention). Otherwise preserve the terse "nothing to archive" message.
-		if (cacheSection && report.documentsCache.archived > 0) {
+		const cache = report.documentsCache;
+		if (cacheSection && cache.archived > 0) {
 			const lines = [
 				'## Documents Cache Pruned',
 				'',
@@ -215,7 +216,7 @@ export async function handleArchiveCommand(
 					: inventoryCount === 0
 						? 'No evidence bundles to archive.'
 						: `No evidence bundles older than ${maxAgeDays} days found.`;
-		return report.documentsCache.aborted || report.documentsCache.error
+		return cache.aborted || cache.error || cache.corrupt > 0
 			? `${baseMsg}\n${cacheSection}`
 			: baseMsg;
 	}
