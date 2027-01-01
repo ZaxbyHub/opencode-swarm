@@ -3,8 +3,9 @@
  *
  * The host rebuilds the message array from its stored history for each request
  * and never stores inserted guidance. Each request here does the same, so an
- * inserted notice never comes back. On the old code the oldest notice was
- * offered every time and no notice was ever delivered.
+ * inserted notice never comes back. The old code offered the oldest notice each
+ * time (requests further apart than the lease) or rotated among a few (closer
+ * together), and no notice was ever delivered.
  *
  * Delivery rule (maintainer): offer every notice once before any repeats; the
  * second offer marks a notice delivered.

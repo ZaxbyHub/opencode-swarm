@@ -231,6 +231,10 @@ closeout: {
 - The second offer marks the notice `delivered`. The host does not store inserted
   guidance, so a later request cannot prove that the text was shown. If the text
   does come back in the history, the notice is delivered at once.
+- A delivered notice lets compaction drop the bodies of its record. Two kinds
+  keep them until 7 days after their terminal result, because a later step reads
+  them: a finished sounding board without a task (proof for a manual retry
+  approval), and a stale or failed coder (repair in `pre_check_batch`).
 - Accepted limit: two failed requests in a row can lose a notice. A v2 message
   transform that times out is such a failed request, also when its late insertion
   is counted after the timeout. A compaction request of the v1 host counts as an

@@ -3143,6 +3143,34 @@ export function isUnsettledWorktreeOwner(
 }
 
 /**
+ * #4331: two readers need a body that a closed summary drops, after the parent
+ * notice was delivered: the sounding-board proof of a manual retry approval
+ * reads the verdict text of a record without a task, and `pre_check_batch`
+ * reads the change context of a stale or failed coder. Bounded by the time that
+ * an unread notice kept these records full before.
+ */
+function hasBodyReaderAfterDelivery(
+	record: BackgroundDelegationRecord,
+	now: number,
+): boolean {
+	const terminal = record.terminalResult;
+	if (
+		!terminal ||
+		now - terminal.recordedAt >= STALE_TERMINAL_ADVISORY_TTL_MS
+	) {
+		return false;
+	}
+	if (record.normalizedAgent === 'critic_sounding_board') {
+		return record.planTaskId === null && terminal.status === 'completed';
+	}
+	return (
+		record.normalizedAgent === 'coder' &&
+		record.taskChangeContext !== undefined &&
+		(terminal.status === 'stale' || terminal.status === 'error')
+	);
+}
+
+/**
  * A record stays FULL in the checkpoint while any consumer still derives
  * behavior from its bodies: non-terminal, pending advisory, unfinished coder
  * settlement, unsettled worktree ownership, or admission-active coder owner
@@ -3150,7 +3178,8 @@ export function isUnsettledWorktreeOwner(
  * predicate so compaction never changes a consumer's view of live state),
  * or a drivable un-consumed ingestion ({@link hasDrivableUnconsumedIngestion}:
  * the re-drive ingests from the record's own result body, which a closed
- * summary drops).
+ * summary drops), or a body that is still read after delivery
+ * ({@link hasBodyReaderAfterDelivery}).
  */
 function isCheckpointLiveRecord(
 	record: BackgroundDelegationRecord,
@@ -3168,7 +3197,7 @@ function isCheckpointLiveRecord(
 		return true;
 	}
 	if (isActiveCoderOwner(record)) return true;
-	return false;
+	return hasBodyReaderAfterDelivery(record, now);
 }
 
 /** Most protected first: selection keeps in this order, pruning deletes in reverse. */
@@ -9418,7 +9447,8 @@ export interface PreparePendingBackgroundAdvisoriesOptions {
 
 /**
  * `updatedAt` for a write that only takes or returns the delivery lease of an
- * advisory. For a closeout advisory it is bookkeeping on a closed record: `now`
+ * advisory or counts its offer. For a closeout advisory it is bookkeeping on a
+ * closed record: `now`
  * would restart the 72 h window each time. The `+ 1` is needed: the fold admits
  * only a strictly newer line, and an event with an equal payload is dropped as
  * already written. A record with a pending `advisoryInbox` slot is live, so the
