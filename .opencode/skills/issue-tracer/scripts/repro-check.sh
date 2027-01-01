@@ -42,7 +42,7 @@ REPRO_RELAY_ARTIFACTS=()
 REPRO_CHECK_PID=""
 REPRO_RUN_MARK=""
 REPRO_INTERRUPTED=""
-REPRO_TRACKED=""
+REPRO_TRACKED="?"
 REPRO_UNCONFIRMED="repro-check: could not confirm that every process of the check has stopped"
 # Teardown-test seam: record the shell PID when REPRO_RUN_PIDFILE is set, so a
 # test can signal it (a harness kill misses the trap on Windows).
@@ -103,7 +103,7 @@ stop_marked_processes() {
 track_descendants() {
   local list root="${1:-}"
   [ ! -r /proc/self/environ ] || return 0
-  [ -z "$REPRO_TRACKED" ] || root=""
+  [ "$REPRO_TRACKED" = "?" ] || root=""
   list="$(TZ=UTC0 LC_ALL=C ps -axo pid=,ppid=,stat=,lstart= 2>/dev/null)" && [ -n "$list" ] || return 1
   list="$(printf '%s\n' "$list" | KNOWN="$REPRO_TRACKED" awk -v root="$root" '
     BEGIN { n = split(ENVIRON["KNOWN"], k, "\n"); for (i = 1; i <= n; i++) known[k[i]] = 1 }
@@ -114,9 +114,11 @@ track_descendants() {
   REPRO_TRACKED="$list"
 }
 
-# Each pass reads the process list again directly before its signals.
+# Each pass reads the list again right before its signals. Record "?": no reading
+# has worked.
 stop_tracked_processes() {
   local pass pid rest
+  [ "$REPRO_TRACKED" != "?" ] || { echo "$REPRO_UNCONFIRMED" >&2; return 0; }
   for pass in 1 2 3 4 5 6 7 8; do
     if track_descendants; then
       [ -n "$REPRO_TRACKED" ] || return 0
@@ -753,7 +755,7 @@ run_one() {
   # the child never inherits them. The child-side call below remains a backstop.
   close_reserved_fds
   started=$SECONDS
-  REPRO_TRACKED=""
+  REPRO_TRACKED="?"
   # Without /proc only the watchdog can record the descendants of the check.
   if [ "${REPRO_CHECK_FORCE_FALLBACK:-0}" != "1" ] && [ -r /proc/self/environ ] && command -v timeout >/dev/null 2>&1; then
     # Background job plus wait, so a trapped signal is handled at once; own

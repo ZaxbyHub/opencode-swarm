@@ -10,9 +10,13 @@ import { SCRIPT } from '../../helpers/bounded-log';
  */
 
 const source = fs.readFileSync(SCRIPT, 'utf8');
-const body = /^track_descendants\(\) \{\n[\s\S]*?^\}\n/m
-	.exec(source)?.[0]
+const body = ['track_descendants', 'stop_tracked_processes']
+	.map((name) => new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?^\\}\\n`, 'm'))
+	.map((pattern) => pattern.exec(source)?.[0] ?? 'exit 99')
+	.join('')
 	.replaceAll('/proc/self/environ', '/nonexistent/environ');
+/** What the script puts into the record before a run. */
+const NO_READING = /^ +REPRO_TRACKED="([^$]*)"$/m.exec(source)?.[1] ?? 'none';
 
 const at = (second: number) => `Fri Jan  1 10:00:0${second} 2027`;
 const list = (...rows: [number, number, string, number][]) =>
@@ -20,6 +24,19 @@ const list = (...rows: [number, number, string, number][]) =>
 
 /** Run one reading; prints its status and the pids of the new record. */
 function track(known: string[], ps: string[], root = '', extra = ''): string {
+	return shell(known, ps, root, [
+		extra,
+		'rc=0; track_descendants "$1" || rc=$?',
+		'echo "$rc:" $(printf \'%s\\n\' "$REPRO_TRACKED" | cut -d" " -f1 | sort -n)',
+	]);
+}
+
+function shell(
+	known: string[],
+	ps: string[],
+	root: string,
+	[extra, ...commands]: string[],
+): string {
 	const proc = Bun.spawnSync({
 		cmd: bashCommand(
 			'-c',
@@ -27,9 +44,8 @@ function track(known: string[], ps: string[], root = '', extra = ''): string {
 				'set -eu',
 				extra,
 				'ps() { [ -n "$PS_TEXT" ] && printf \'%s\\n\' "$PS_TEXT"; }',
-				body ?? 'exit 99',
-				'rc=0; track_descendants "$1" || rc=$?',
-				'echo "$rc:" $(printf \'%s\\n\' "$REPRO_TRACKED" | cut -d" " -f1 | sort -n)',
+				body,
+				...commands,
 			].join('\n'),
 			'sh',
 			root,
@@ -39,6 +55,7 @@ function track(known: string[], ps: string[], root = '', extra = ''): string {
 			...process.env,
 			REPRO_TRACKED: known.join('\n'),
 			PS_TEXT: ps.join('\n'),
+			REST: at(1),
 		},
 		stdin: 'ignore',
 		stdout: 'pipe',
@@ -60,7 +77,7 @@ test('the first reading takes the check and all its live descendants', () => {
 		[31, 20, 'Z', 2],
 		[50, 1, 'S', 1],
 	);
-	expect(track([], ps, '20')).toBe('0: 20 30 40');
+	expect(track([NO_READING], ps, '20')).toBe('0: 20 30 40');
 });
 
 test('a recorded process stays known after its parent has ended', () => {
@@ -82,4 +99,21 @@ test('a reading that fails does not change the record', () => {
 	expect(track([record(40, 3)], [], '20')).toBe('1: 40');
 	const ps = list([40, 1, 'S', 3]);
 	expect(track([record(40, 3)], ps, '20', 'awk() { return 2; }')).toBe('1: 40');
+});
+
+/** Run the stop with a stand-in `kill`; prints its KILLs and its message. */
+const stop = (known: string[], ps: string[]) =>
+	shell(known, ps, '', [
+		'kill() { echo "$*"; PS_TEXT="99 1 S $REST"; }; sleep() { :; }',
+		'REPRO_UNCONFIRMED=unconfirmed',
+		'stop_tracked_processes 2>&1',
+	]);
+
+test('the stop tells that a process may be left when no reading worked before', () => {
+	const ps = list([40, 1, 'S', 3]);
+	expect(stop([NO_READING], ps)).toBe('unconfirmed');
+	expect(stop([NO_READING], [])).toBe('unconfirmed');
+	// A reading found that all had ended.
+	expect(stop([], ps)).toBe('');
+	expect(stop([record(40, 3)], ps)).toBe('-KILL 40');
 });

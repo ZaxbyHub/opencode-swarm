@@ -2063,9 +2063,7 @@ pr_owner_grants() {
 # `trace-check.sh ladder --slug <slug> [--reply <path>]`: read-only loop report.
 # Exit 0 report, 1 history unreadable or incomplete (history-error line; other
 # lines still print), 2 usage or reply problem. Each line is "ladder: <key> ...",
-# printed below. Stable keys (record-round.sh reads them): trace-dir, live-round,
-# reply-round, reply-progress, history-error (the plan-rounds-complete problems),
-# label, unconsulted, breaker.
+# printed below. Keep the lines stable: record-round.sh reads some of them.
 ladder_report() {
   local p="" line
   if [ "$protocol_320" -ne 1 ]; then
