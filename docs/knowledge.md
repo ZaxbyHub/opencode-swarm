@@ -750,8 +750,8 @@ sessions and phases with critical receipts in the dropped lines. It takes them o
 from lines with a valid hash and payload of their own, so the list can be
 incomplete. An intact line that only follows a lost one is listed too. Receipts that
 are still in the journal are not listed. Some of the receipts may already be answered
-or closed. The list blocks nobody: tell those sessions to
-check their directives again.
+or closed. The list blocks nobody: tell those sessions to check their directives
+again.
 
 If the process is killed after the journal was replaced, nobody gets this warning
 or the list, and the next repair does not repeat them. The dropped records are then

@@ -248,6 +248,21 @@ describe('the direct parent of a session (#4364)', () => {
 		expect(signals.map((signal) => signal?.aborted)).toEqual([true, true]);
 	});
 
+	test('at most 512 lookups are shared, and the oldest goes first', async () => {
+		resolverInternals.parentLookupTimeoutMs = 20;
+		resolverInternals.recordedParent = () => undefined;
+		const asked: string[] = [];
+		const resolver = resolverFor(({ path: { id } }) => {
+			asked.push(id);
+			return new Promise(() => {});
+		});
+		const children = Array.from({ length: 513 }, (_, index) => `c-${index}`);
+		await Promise.all(
+			[...children, 'c-1', 'c-0'].map((child) => resolver.resolveParent(child)),
+		);
+		expect(asked).toEqual([...children, 'c-0']);
+	});
+
 	test('the host gets one second at most', () => {
 		expect(resolverDefaults.parentLookupTimeoutMs).toBe(1_000);
 	});

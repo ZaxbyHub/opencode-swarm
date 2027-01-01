@@ -93,7 +93,7 @@ interface Flow {
 	before?: string;
 	/** Label of a repair after that, new or repeated. */
 	after?: string;
-	/** Label that the block has. */
+	/** Label that the block has, and that the text of the repair must name. */
 	stored: string;
 	/** Label of the recall, when it is not the one from the text. */
 	recallAs?: string;
@@ -151,7 +151,7 @@ describe('a repair block and the status of the phase (#4364)', () => {
 				}
 				expect(repaired).toMatchObject({ success: true, phase: flow.stored });
 				const proof = proofOf(repaired as { message: string });
-				expect(proof.phase).toBe(flow.stored === '1' ? '1' : 'Phase 1');
+				expect(proof.phase).toBe(flow.stored);
 
 				expect(await completePhase(directory, 'architect')).toMatchObject({
 					success: false,

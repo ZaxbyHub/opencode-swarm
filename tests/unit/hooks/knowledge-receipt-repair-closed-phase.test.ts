@@ -326,7 +326,7 @@ test('a repair of closed phase 1 while the plan is at phase 2, in enforce mode (
 	);
 	expect(recalled).toMatchObject({ total: 1 });
 	const [row] = await openRecallRows(directory);
-	expect(row).toMatchObject({ phase: 'Phase 1', phase_id: 1 });
+	expect(row).toMatchObject({ phase: PHASE, phase_id: 1 });
 	await expect(gate()).rejects.toThrow('own-0:own-0');
 	const text = [0, 1, 2]
 		.map((index) => `KNOWLEDGE_APPLIED:own-${index}:own-${index}`)

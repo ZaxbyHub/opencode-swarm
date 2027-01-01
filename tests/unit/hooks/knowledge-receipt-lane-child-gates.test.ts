@@ -283,7 +283,7 @@ describe('the advice for a journal that child rows fill (#4364)', () => {
 		// Ten KiB for the recall, one for the answer and one for the close.
 		const first = [waiting('Phase 1: Work')];
 		expect(advice(first, 100_000 + 12 * 1024)).toContain(
-			'phase 1 (2 receipts, 218 bytes): in that session run knowledge_recall with a comprehensive query and repair_re_evaluation {"repair_id":"repair of Phase 1: Work","phase":"Phase 1","task_id":"2.1","scope_complete":true}, answer',
+			'phase 1 (2 receipts, 218 bytes): in that session run knowledge_recall with a comprehensive query and repair_re_evaluation {"repair_id":"repair of Phase 1: Work","phase":"Phase 1: Work","task_id":"2.1","scope_complete":true}, answer',
 		);
 		expect(advice(first, 100_000 + 12 * 1024 - 1)).toContain(
 			'Next step for session "second", phase 2',
@@ -341,7 +341,7 @@ describe('the advice for a journal that child rows fill (#4364)', () => {
 		}
 		expect(stuck).toContain('The largest group belongs to session "?s');
 		const recalls = [...step.matchAll(/repair_re_evaluation (\{.*?\})/g)];
-		// An old label without a number matches only itself.
+		// These labels are too long for the recall.
 		expect(recalls.map(([, proof]) => JSON.parse(proof as string))).toEqual(
 			['Bootstrap', 'Phase 1', 'Phase 2', 'Phase 3', 'Phase 4'].map(
 				(phase, index) => ({

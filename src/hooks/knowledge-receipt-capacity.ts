@@ -26,6 +26,8 @@ const MAX_LISTED_GROUPS = 5;
 /** Longest list of recalls for one session in one message. */
 const MAX_LISTED_RECALLS = 5;
 const MAX_SCOPE_FIELD_CHARS = 128;
+/** Longest phase label that knowledge_recall accepts. */
+const MAX_RECALL_PHASE_CHARS = 256;
 
 const REPAIR = 'repair_knowledge_receipt_ledger';
 
@@ -42,8 +44,9 @@ export const scopeText = (value: string): string =>
 
 /**
  * The arguments of the recall that ends a repair, never cut: they must match.
- * `Phase N` stands for each label with that number and always fits the recall.
- * An old label without a number matches only itself.
+ * The receipts of the recall get this label, and some readers compare only the
+ * label, so it is the stored one. `Phase N` stands for a label that is too long
+ * for the recall.
  */
 export const recallProof = ({
 	repair_id,
@@ -53,7 +56,10 @@ export const recallProof = ({
 	ReceiptRepairUncertainty,
 	'repair_id' | 'phase' | 'task_id'
 >): string => {
-	const phaseId = extractPhaseIdFromLabel(phase);
+	const phaseId =
+		phase.length > MAX_RECALL_PHASE_CHARS
+			? extractPhaseIdFromLabel(phase)
+			: undefined;
 	return JSON.stringify({
 		repair_id,
 		phase: phaseId === undefined ? phase : `Phase ${phaseId}`,
