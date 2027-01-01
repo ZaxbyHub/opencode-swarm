@@ -71,7 +71,7 @@ export const knowledge_recall: ReturnType<typeof createSwarmTool> =
 				})
 				.optional()
 				.describe(
-					'Architect-only explicit completion of a repaired receipt scope. The query must comprehensively re-evaluate the exact affected phase/session scope.',
+					'Architect-only explicit completion of a repaired receipt scope. The query must comprehensively re-evaluate the repaired phase (same label or same phase number) for the exact session.',
 				),
 		},
 		execute: async (args: unknown, directory, ctx): Promise<string> => {

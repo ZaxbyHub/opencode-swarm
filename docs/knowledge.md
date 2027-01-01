@@ -712,8 +712,8 @@ open on the same project.
 Receipt reads never repair authority as a side effect. An unterminated final
 line, interior corruption, hash mismatch, unsupported schema, permission error,
 or unavailable store fails receipt gates closed with a typed recovery action.
-The architect may then call `repair_knowledge_receipt_ledger` for the exact
-phase and session with a substantive reason. Repair of readable authority
+The architect may then call `repair_knowledge_receipt_ledger` for the phase (by
+its label or number) and the exact session with a substantive reason. Repair of readable authority
 rebuilds the derived snapshot. If the journal is larger than 3 MiB, also above
 the 32 MiB read limit, repair moves its history to the archive files too. It
 reports `recovered_oversized` when it moved receipts. The tool replaces the
@@ -765,8 +765,9 @@ journal would not match them. Restore the journal from a backup in that case.
 
 The repaired phase/session remains explicitly uncertain and blocked until the
 architect performs a comprehensive `knowledge_recall` for the affected scope
-and supplies the exact `repair_id`, phase, optional task, and
-`scope_complete: true` in `repair_re_evaluation`. Ordinary recall, automatic
+and supplies the exact `repair_id`, the phase (same label or same phase number),
+the task if the repair named one, and `scope_complete: true` in
+`repair_re_evaluation`. Ordinary recall, automatic
 injection, partial searches, wrong repair IDs, and unrelated empty retrievals
 remain untagged and cannot clear the uncertainty.
 

@@ -3267,7 +3267,7 @@ interface ExposureInput {
 	repair_re_evaluation?: ReceiptRepairReevaluationProof;
 }
 
-/** The repair that a retrieval re-evaluates, only with the exact proof for it. */
+/** The repair that a retrieval re-evaluates, only with a proof that names it. */
 function repairAnsweredBy(
 	state: LedgerState,
 	input: ExposureInput,
@@ -3673,7 +3673,7 @@ export async function repairKnowledgeReceiptLedger(
 			) {
 				throw new ReceiptStoreError(
 					'receipt_policy_rejected',
-					'receipt repair requires exact phase/session identity and a substantive reason',
+					'receipt repair requires a phase, the exact session and a substantive reason',
 				);
 			}
 			let state: LedgerState;
