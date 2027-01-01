@@ -6,7 +6,7 @@
  * the #3036 benign path (reviewer/test-engineer children returning at
  * SCOPE_NOT_DECLARED) keeps its lineage byte-identically.
  */
-import { spawnSync } from 'node:child_process';
+import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { PluginConfig } from '../../../src/config';
@@ -14,7 +14,10 @@ import {
 	_internals,
 	createDelegationGateHook,
 } from '../../../src/hooks/delegation-gate';
-import { _scopePersistenceInternals } from '../../../src/scope/scope-persistence';
+import {
+	_scopePersistenceInternals,
+	flushScopeBindingMaintenance,
+} from '../../../src/scope/scope-persistence';
 import {
 	getAgentSession,
 	resetSwarmState,
@@ -24,27 +27,16 @@ import {
 } from '../../../src/state';
 import { executeDeclareScope } from '../../../src/tools/declare-scope';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
+import { fixtureGit } from '../../helpers/fixture-git';
+import {
+	safeRmRecursive,
+	_internals as safeTestDirInternals,
+} from '../../helpers/safe-test-dir';
 import { COMMITTED, commitInGap } from '../../helpers/scope-torn-read';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 function git(directory: string, args: string[]): void {
-	const result = spawnSync('git', ['-C', directory, ...args], {
-		cwd: directory,
-		stdin: 'ignore',
-		stdout: 'pipe',
-		stderr: 'pipe',
-		encoding: 'utf8',
-		timeout: 5_000,
-		maxBuffer: 128 * 1024,
-	});
-	if (result.status !== 0) {
-		throw new Error(
-			result.error?.message ||
-				result.stderr ||
-				result.stdout ||
-				`git ${args.join(' ')} exited ${result.status}`,
-		);
-	}
+	fixtureGit(directory, args, 15_000); // ETIMEDOUT seen at 5 s on Windows; cause not established
 }
 
 const config = {
@@ -58,33 +50,20 @@ const config = {
 interface Fixture {
 	directory: string;
 	hook: ReturnType<typeof createDelegationGateHook>;
-	cleanup: () => void;
+	cleanup: () => Promise<void>;
 }
 
 function makeFixture(testId: string): Fixture {
 	resetSwarmState();
 	const directory = canonicalMkdtemp(`claim-partial-${testId}-`);
-	fs.mkdirSync(path.join(directory, '.swarm'), { recursive: true });
-	git(directory, ['init']);
-	git(directory, ['config', 'user.email', 'tests@example.com']);
-	git(directory, ['config', 'user.name', 'Tests']);
-	fs.writeFileSync(path.join(directory, 'base.txt'), 'base\n');
-	git(directory, ['add', 'base.txt']);
-	git(directory, ['commit', '-m', 'test: seed repository']);
-	fs.appendFileSync(
-		path.join(directory, '.git', 'info', 'exclude'),
-		'\n.swarm/\n',
-	);
 	return {
 		directory,
 		hook: null as unknown as Fixture['hook'],
-		cleanup: () => {
+		cleanup: async () => {
 			resetSwarmState();
-			try {
-				fs.rmSync(directory, { recursive: true, force: true });
-			} catch {
-				/* best-effort */
-			}
+			// declare-scope queues maintenance that re-creates a removed .swarm/.
+			await flushScopeBindingMaintenance(directory);
+			safeRmRecursive(directory);
 		},
 	};
 }
@@ -123,14 +102,69 @@ async function claimChild(
 	});
 }
 
-async function setup(testId: string): Promise<Fixture> {
+function seedRepository(directory: string, run: typeof git): void {
+	fs.mkdirSync(path.join(directory, '.swarm'), { recursive: true });
+	run(directory, ['init']);
+	run(directory, ['config', 'user.email', 'tests@example.com']);
+	run(directory, ['config', 'user.name', 'Tests']);
+	fs.writeFileSync(path.join(directory, 'base.txt'), 'base\n');
+	run(directory, ['add', 'base.txt']);
+	run(directory, ['commit', '-m', 'test: seed repository']);
+	fs.appendFileSync(
+		path.join(directory, '.git', 'info', 'exclude'),
+		'\n.swarm/\n',
+	);
+}
+
+/** A setup that throws never reaches `runThenCleanup`, so it cleans up here. */
+async function setup(testId: string, run = git): Promise<Fixture> {
 	const fixture = makeFixture(testId);
-	await writeApprovedPlan(fixture.directory, [
+	try {
+		seedRepository(fixture.directory, run);
+		await declareScopes(fixture.directory);
+		fixture.hook = createDelegationGateHook(config, fixture.directory);
+	} catch (error) {
+		try {
+			await fixture.cleanup();
+		} catch (cleanupError) {
+			throw new AggregateError(
+				[error, cleanupError],
+				`${error}; fixture cleanup also failed: ${cleanupError}`,
+			);
+		}
+		throw error;
+	}
+	return fixture;
+}
+
+/** Runs body, then cleanup; a cleanup failure must not hide a body failure. */
+async function runThenCleanup(
+	cleanup: Fixture['cleanup'],
+	body: () => Promise<void>,
+): Promise<void> {
+	try {
+		await body();
+	} catch (error) {
+		try {
+			await cleanup();
+		} catch (cleanupError) {
+			throw new AggregateError(
+				[error, cleanupError],
+				`${error}; fixture cleanup also failed: ${cleanupError}`,
+			);
+		}
+		throw error;
+	}
+	await cleanup();
+}
+
+async function declareScopes(directory: string): Promise<void> {
+	await writeApprovedPlan(directory, [
 		{ id: '1.1', files: ['src/feature.ts'] },
 		{ id: '1.2', files: ['src/other.ts'] },
 	]);
 	const parent = await import('../../../src/state').then((m) =>
-		m.ensureAgentSession('parent', 'architect', fixture.directory),
+		m.ensureAgentSession('parent', 'architect', directory),
 	);
 	parent.currentTaskId = '1.1';
 	parent.lastCoderDelegationTaskId = '1.1';
@@ -139,15 +173,13 @@ async function setup(testId: string): Promise<Fixture> {
 		['1.2', 'src/other.ts'],
 	] as const) {
 		const declared = await executeDeclareScope(
-			{ taskId, files: [file], working_directory: fixture.directory },
-			fixture.directory,
+			{ taskId, files: [file], working_directory: directory },
+			directory,
 			{ sessionID: 'parent', messageID: `m-${taskId}` },
 		);
 		if (!declared.success)
 			throw new Error(`declare-scope failed for ${taskId}`);
 	}
-	fixture.hook = createDelegationGateHook(config, fixture.directory);
-	return fixture;
 }
 
 /**
@@ -164,9 +196,67 @@ async function publishAmbiguous(
 }
 
 describe('#3403 claim partial-commit atomicity', () => {
+	test('a setup that fails removes its fixture folder', async () => {
+		let directory = '';
+		await expect(
+			setup('setup-fails', (dir) => {
+				directory = dir;
+				throw new Error('forced git failure');
+			}),
+		).rejects.toThrow('forced git failure');
+		expect(directory).toContain('claim-partial-setup-fails-');
+		expect(fs.existsSync(directory)).toBe(false);
+	});
+
+	test('a failed setup cleanup does not hide the setup error', async () => {
+		const { rmSync } = safeTestDirInternals;
+		// Removes the folder, then fails, so nothing is left behind.
+		safeTestDirInternals.rmSync = (target, options) => {
+			rmSync(target, options);
+			throw new Error('forced cleanup failure');
+		};
+		try {
+			await expect(
+				setup('cleanup-fails', () => {
+					throw new Error('forced git failure');
+				}),
+			).rejects.toThrow(/forced git failure.*forced cleanup failure/s);
+		} finally {
+			safeTestDirInternals.rmSync = rmSync;
+		}
+	});
+
+	test('a test body failure and a cleanup failure are both reported', async () => {
+		const bodyError = new Error('forced body failure');
+		const cleanupError = new Error('forced cleanup failure');
+		let cleanups = 0;
+		const run = (bodyFails: boolean, cleanupFails: boolean) =>
+			runThenCleanup(
+				async () => {
+					cleanups += 1;
+					if (cleanupFails) throw cleanupError;
+				},
+				async () => {
+					if (bodyFails) throw bodyError;
+				},
+			).catch((error: unknown) => error);
+
+		const both = (await run(true, true)) as AggregateError;
+		expect(both).toBeInstanceOf(AggregateError);
+		expect(both.errors).toHaveLength(2);
+		expect(both.errors[0]).toBe(bodyError);
+		expect(both.errors[1]).toBe(cleanupError);
+		expect(both.message).toMatch(
+			/forced body failure.*forced cleanup failure/s,
+		);
+		expect(await run(true, false)).toBe(bodyError);
+		expect(await run(false, true)).toBe(cleanupError);
+		expect(cleanups).toBe(3);
+	});
+
 	test('a second claimant throws AND its lineage write is rolled back (no half-applied activation)', async () => {
 		const fixture = await setup('already-claimed');
-		try {
+		await runThenCleanup(fixture.cleanup, async () => {
 			await publish(fixture, 'call-1', '1.1');
 			await claimChild(fixture, 'call-1', 'child-winner');
 			expect(resolveDispatchParent('child-winner')).toBe('parent');
@@ -191,55 +281,52 @@ describe('#3403 claim partial-commit atomicity', () => {
 				}),
 			).rejects.toThrow('SCOPE_BINDING_ALREADY_CLAIMED');
 			expect(resolveDispatchParent('child-loser')).toBeUndefined();
-		} finally {
-			fixture.cleanup();
-		}
-	}, 30_000);
+		});
+	}, 90_000); // five fixture git children, 15 s each
 
 	test('a claimant overtaken by the winner of another process rolls its lineage back', async () => {
 		const fixture = await setup('claim-race');
 		const originalHook = _scopePersistenceInternals.beforeDenyLedgerRead;
-		try {
-			await publish(fixture, 'call-1', '1.1');
-			// The winner commits after the loser's scan, before its ledger read.
-			const other = commitInGap({
-				1: {
-					fn: 'claimScopeBindingForChildDurably',
-					args: [
-						{
-							directory: fixture.directory,
-							parentSessionId: 'parent',
-							childSessionId: 'child-winner',
-							dispatchCallId: 'call-1',
-						},
-					],
-				},
-			});
+		await runThenCleanup(fixture.cleanup, async () => {
+			try {
+				await publish(fixture, 'call-1', '1.1');
+				// The winner commits after the loser's scan, before its ledger read.
+				const other = commitInGap({
+					1: {
+						fn: 'claimScopeBindingForChildDurably',
+						args: [
+							{
+								directory: fixture.directory,
+								parentSessionId: 'parent',
+								childSessionId: 'child-winner',
+								dispatchCallId: 'call-1',
+							},
+						],
+					},
+				});
 
-			await expect(
-				claimChild(fixture, 'call-1', 'child-loser'),
-			).rejects.toThrow('SCOPE_BINDING_ALREADY_CLAIMED');
-			expect(other.results).toMatchObject(COMMITTED);
-			expect(resolveDispatchParent('child-loser')).toBeUndefined();
-		} finally {
-			_scopePersistenceInternals.beforeDenyLedgerRead = originalHook;
-			fixture.cleanup();
-		}
-	}, 60_000);
+				await expect(
+					claimChild(fixture, 'call-1', 'child-loser'),
+				).rejects.toThrow('SCOPE_BINDING_ALREADY_CLAIMED');
+				expect(other.results).toMatchObject(COMMITTED);
+				expect(resolveDispatchParent('child-loser')).toBeUndefined();
+			} finally {
+				_scopePersistenceInternals.beforeDenyLedgerRead = originalHook;
+			}
+		});
+	}, 110_000); // five fixture git children, 15 s each, plus one 20 s claim worker
 
 	test('an AMBIGUOUS claim (multiple live generations) rolls its lineage write back', async () => {
 		const fixture = await setup('ambiguous');
-		try {
+		await runThenCleanup(fixture.cleanup, async () => {
 			await publishAmbiguous(fixture, 'call-amb');
 			await expect(
 				claimChild(fixture, 'call-amb', 'child-amb'),
 			).rejects.toThrow('SCOPE_BINDING_AMBIGUOUS');
 			expect(resolveDispatchParent('child-amb')).toBeUndefined();
 			expect(getAgentSession('child-amb')).toBeUndefined();
-		} finally {
-			fixture.cleanup();
-		}
-	}, 30_000);
+		});
+	}, 90_000); // five fixture git children, 15 s each
 
 	test.each([
 		'SCOPE_BINDING_PERSISTENCE_FAILED',
@@ -255,16 +342,17 @@ describe('#3403 claim partial-commit atomicity', () => {
 			code,
 			message: 'injected typed failure',
 		})) as never;
-		try {
-			await expect(
-				claimChild(fixture, `call-${code}`, `child-${code}`),
-			).rejects.toThrow(code);
-			expect(resolveDispatchParent(`child-${code}`)).toBeUndefined();
-		} finally {
-			_internals.claimScopeBindingForChildDurably = original;
-			fixture.cleanup();
-		}
-	}, 30_000);
+		await runThenCleanup(fixture.cleanup, async () => {
+			try {
+				await expect(
+					claimChild(fixture, `call-${code}`, `child-${code}`),
+				).rejects.toThrow(code);
+				expect(resolveDispatchParent(`child-${code}`)).toBeUndefined();
+			} finally {
+				_internals.claimScopeBindingForChildDurably = original;
+			}
+		});
+	}, 90_000); // five fixture git children, 15 s each
 
 	test('a THROWN claim rolls its lineage write back before the exception propagates', async () => {
 		const fixture = await setup('thrown-claim');
@@ -272,20 +360,21 @@ describe('#3403 claim partial-commit atomicity', () => {
 		_internals.claimScopeBindingForChildDurably = async () => {
 			throw new Error('scope store unavailable');
 		};
-		try {
-			await expect(
-				claimChild(fixture, 'call-throw', 'child-throw'),
-			).rejects.toThrow('scope store unavailable');
-			expect(resolveDispatchParent('child-throw')).toBeUndefined();
-		} finally {
-			_internals.claimScopeBindingForChildDurably = original;
-			fixture.cleanup();
-		}
-	}, 30_000);
+		await runThenCleanup(fixture.cleanup, async () => {
+			try {
+				await expect(
+					claimChild(fixture, 'call-throw', 'child-throw'),
+				).rejects.toThrow('scope store unavailable');
+				expect(resolveDispatchParent('child-throw')).toBeUndefined();
+			} finally {
+				_internals.claimScopeBindingForChildDurably = original;
+			}
+		});
+	}, 90_000); // five fixture git children, 15 s each
 
 	test('overlapping failed taskMetadata attempts for one child leave NO lineage (serialized)', async () => {
 		const fixture = await setup('overlap-both-fail');
-		try {
+		await runThenCleanup(fixture.cleanup, async () => {
 			await publishAmbiguous(fixture, 'call-overlap');
 			// Two attempts for the SAME child in flight at once — the shape
 			// message.part.updated ticks produce. Serialized, the second attempt
@@ -299,14 +388,12 @@ describe('#3403 claim partial-commit atomicity', () => {
 				expect(outcome.status).toBe('rejected');
 			}
 			expect(resolveDispatchParent('child-both')).toBeUndefined();
-		} finally {
-			fixture.cleanup();
-		}
-	}, 30_000);
+		});
+	}, 90_000); // five fixture git children, 15 s each
 
 	test('#3036 preservation: a SCOPE_NOT_DECLARED taskMetadata still records lineage', async () => {
 		const fixture = await setup('scope-not-declared');
-		try {
+		await runThenCleanup(fixture.cleanup, async () => {
 			// No toolBefore publish for call-none: the claim finds no pending
 			// generation and returns early — the reviewer/test-engineer shape.
 			await fixture.hook.taskMetadata({
@@ -315,14 +402,12 @@ describe('#3403 claim partial-commit atomicity', () => {
 				childSessionID: 'child-reviewer',
 			});
 			expect(resolveDispatchParent('child-reviewer')).toBe('parent');
-		} finally {
-			fixture.cleanup();
-		}
-	}, 30_000);
+		});
+	}, 90_000); // five fixture git children, 15 s each
 
 	test('a failed claim restores PRE-EXISTING adopted lineage instead of deleting it', async () => {
 		const fixture = await setup('adopted-restore');
-		try {
+		await runThenCleanup(fixture.cleanup, async () => {
 			// Pre-existing best-effort adopted lineage for the loser.
 			writeDispatchParentEntry('child-loser', 'adopted-parent');
 			await publish(fixture, 'call-1', '1.1');
@@ -331,10 +416,8 @@ describe('#3403 claim partial-commit atomicity', () => {
 				claimChild(fixture, 'call-1', 'child-loser'),
 			).rejects.toThrow('SCOPE_BINDING_ALREADY_CLAIMED');
 			expect(resolveDispatchParent('child-loser')).toBe('adopted-parent');
-		} finally {
-			fixture.cleanup();
-		}
-	}, 30_000);
+		});
+	}, 90_000); // five fixture git children, 15 s each
 
 	test('stale-race (i): an older failure never clobbers a newer DIFFERENT-parent write', () => {
 		resetSwarmState();
@@ -359,7 +442,7 @@ describe('#3403 claim partial-commit atomicity', () => {
 
 	test('a retry after a competing-claim failure converges to the uninterrupted state', async () => {
 		const fixture = await setup('retry-converge');
-		try {
+		await runThenCleanup(fixture.cleanup, async () => {
 			await publish(fixture, 'call-1', '1.1');
 			await claimChild(fixture, 'call-1', 'child-winner');
 			await expect(
@@ -374,8 +457,6 @@ describe('#3403 claim partial-commit atomicity', () => {
 			const session = getAgentSession('child-later');
 			expect(session?.agentName).toBe('coder');
 			expect(session?.currentTaskId).toBe('1.2');
-		} finally {
-			fixture.cleanup();
-		}
-	}, 30_000);
+		});
+	}, 90_000); // five fixture git children, 15 s each
 });

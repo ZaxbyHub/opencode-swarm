@@ -27,6 +27,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fixtureGit, fixtureGitEnv, spawnFailure } from './fixture-git';
 import { type BootedPluginHost, bootSwarmPluginHost } from './plugin-host';
 import { safeRmRecursive } from './safe-test-dir';
 import { canonicalMkdtemp } from './tmpdir';
@@ -236,22 +237,37 @@ export interface JourneyProject {
 	cleanup: () => void;
 }
 
-function git(directory: string, args: string[]): void {
-	const result = spawnSync('git', ['-C', directory, ...args], {
-		cwd: directory,
-		stdin: 'ignore',
-		stdout: 'pipe',
-		stderr: 'pipe',
+const GIT_TIMEOUT_MS = 10_000;
+
+/** `diff --quiet` exits 1 for "differs"; a killed child must not read as that. */
+export function hasStagedChanges(
+	directory: string,
+	command: readonly string[] = ['git'],
+	timeoutMs = GIT_TIMEOUT_MS,
+): boolean {
+	const [bin = 'git', ...prefix] = command;
+	const args = ['diff', '--cached', '--quiet'];
+	const started = performance.now();
+	const result = spawnSync(bin, [...prefix, '-C', directory, ...args], {
+		env: fixtureGitEnv(directory),
+		stdio: ['ignore', 'ignore', 'pipe'],
 		encoding: 'utf8',
-		timeout: 10_000,
 		maxBuffer: 256 * 1024,
+		timeout: timeoutMs,
 		windowsHide: true,
 	});
-	if (result.status !== 0) {
-		throw new Error(
-			`git ${args.join(' ')} failed: ${result.stderr || result.stdout}`,
-		);
+	if (result.status !== 0 && result.status !== 1) {
+		throw spawnFailure(`git ${args.join(' ')}`, result, started);
 	}
+	return result.status === 1;
+}
+
+function git(directory: string, args: string[]): void {
+	fixtureGit(directory, args, GIT_TIMEOUT_MS);
+}
+
+function commitIfStaged(directory: string, message: string): void {
+	if (hasStagedChanges(directory)) git(directory, ['commit', '-m', message]);
 }
 
 /**
@@ -308,12 +324,7 @@ export function createJourneyProject(prefix: string): JourneyProject {
  * architect/coder performs before the next dispatch needs a clean baseline). */
 export function commitWorkingTree(directory: string, message: string): void {
 	git(directory, ['add', '-A', 'src']);
-	const staged = spawnSync(
-		'git',
-		['-C', directory, 'diff', '--cached', '--quiet'],
-		{ stdio: 'ignore', timeout: 10_000, windowsHide: true },
-	);
-	if (staged.status !== 0) git(directory, ['commit', '-m', message]);
+	commitIfStaged(directory, message);
 }
 
 /** Journey defaults merged under any test-provided config overrides. */
@@ -350,18 +361,10 @@ export async function bootJourneyHost(options: {
 	// over the same project re-writes an identical file — nothing stages, so
 	// the commit is conditional.
 	git(options.directory, ['add', '.opencode/opencode-swarm.json']);
-	const staged = spawnSync(
-		'git',
-		['-C', options.directory, 'diff', '--cached', '--quiet'],
-		{ stdio: 'ignore', timeout: 10_000, windowsHide: true },
+	commitIfStaged(
+		options.directory,
+		'test: commit journey host config for clean settlement baseline',
 	);
-	if (staged.status !== 0) {
-		git(options.directory, [
-			'commit',
-			'-m',
-			'test: commit journey host config for clean settlement baseline',
-		]);
-	}
 	return { host, directory: options.directory, client };
 }
 

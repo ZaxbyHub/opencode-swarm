@@ -357,7 +357,7 @@ describe('pr-subscriptions checkpoint store', () => {
 			expect(Object.keys(cp.records)).toHaveLength(1);
 			// Audit carries transitions only — a subscribe and nothing else here.
 			expect(cp.maintenance.compactions).toBe(0);
-		}, 30_000);
+		}, 90_000);
 
 		test('subscribe/unsubscribe churn keeps terminal records bounded', async () => {
 			for (let i = 1; i <= 80; i++) {

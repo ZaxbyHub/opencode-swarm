@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { PluginConfig } from '../../../src/config';
@@ -14,6 +13,7 @@ import {
 } from '../../../src/hooks/delegation-gate';
 import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
+import { fixtureGit } from '../../helpers/fixture-git';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 
 const config = {
@@ -25,17 +25,7 @@ const config = {
 } as PluginConfig;
 
 function git(directory: string, args: string[]): void {
-	const result = spawnSync('git', ['-C', directory, ...args], {
-		cwd: directory,
-		stdin: 'ignore',
-		stdout: 'pipe',
-		stderr: 'pipe',
-		encoding: 'utf8',
-		timeout: 5_000,
-		maxBuffer: 128 * 1024,
-		windowsHide: true,
-	});
-	if (result.status !== 0) throw new Error(result.stderr || result.stdout);
+	fixtureGit(directory, args, 5_000);
 }
 
 interface RetryEvent {
