@@ -519,11 +519,11 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			pattern: 'indexed (checkpoint+tail) with full-fold fallback',
 			bound: 'legacy/tail reads hard-bounded at 4 MiB (MAX_RECOVERY_LEDGER_BYTES); a marked projection of the rows without a manifest at 64 MiB (MAX_RECOVERY_PROJECTION_BYTES, #4204)',
 			sync: true,
-			citation: 'src/background/pending-delegations.ts:142-153,2895',
+			citation: 'src/background/pending-delegations.ts:142-153,2908',
 		},
 		lockModel: 'withEvidenceLock agent=background on every mutation (:221-224); reads lock-free',
 		crashBehavior:
-			'torn append tolerated by lenient fold, strict recovery fails closed; manifest-gated checkpoint publication — checkpoint without manifest ignored (:2613-2625); an over-budget pass (:4090) stages the full ledger under a temporary name, then removes the checkpoint, renames the ledger into place, and removes the manifest and the rows — a crash leaves every row in SQLite, and a manifest without checkpoint fails closed for file readers',
+			'torn append tolerated by lenient fold, strict recovery fails closed; manifest-gated checkpoint publication — checkpoint without manifest ignored (:2626-2638); an over-budget pass (:4103) stages the full ledger under a temporary name, then removes the checkpoint, renames the ledger into place, and removes the manifest and the rows — a crash leaves every row in SQLite, and a manifest without checkpoint fails closed for file readers',
 		closePolicy: 'archived-only — ARCHIVE_ARTIFACTS (src/commands/close/constants.ts:75-77); deliberately NOT cleaned (cross-session store; compaction is the bounded-retention mechanism, src/commands/close/constants.ts:70-78 docblock); the ledger is written from the rows, and checkpoint and manifest are removed, before swarm.db is unlinked; on a failure swarm.db is kept with a warning, and the closed plan and session state that the archive also has are removed from it, but if another session changed the plan after the archive, the plan and all session state stay and close warns (removeDatabaseAfterDelegationRefresh, clearKeptDatabase, #4204)',
 		closeArrayMembership: {
 			'background-delegations.jsonl': 'archive-only',
@@ -532,7 +532,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		},
 		resetPolicy: 'reset/reset-session do not delete',
 		legacyCompatibility:
-			'legacy checkpoint/ledger is validated and imported once into SQLite (:2091), then cold-archived with JSON retained as a compatibility projection (:2895)',
+			'legacy checkpoint/ledger is validated and imported once into SQLite (:2104), then cold-archived with JSON retained as a compatibility projection (:2908)',
 		issue2487Legacy: { path: '.swarm/background-delegations.jsonl (+ checkpoint and manifest)', sourceFile: 'src/background/pending-delegations.ts', tokens: ['BACKGROUND_DELEGATIONS_FILE', 'loadLegacyLedger', 'ensureDelegationCoordinationImported'], readers: ['src/background/pending-delegations.ts:loadLegacyLedger', 'src/background/pending-delegations.ts:ensureDelegationCoordinationImported'], writers: ['src/background/pending-delegations.ts:BACKGROUND_DELEGATIONS_FILE'] },
 		healthSignal: 'delegation-health artifact + #2034 recovery observations',
 		owner: '#2034 (merged)',
