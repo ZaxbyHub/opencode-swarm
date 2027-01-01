@@ -45,6 +45,8 @@ None.
   next and ends before a scan can read it, and a native Windows process that another native
   program started when that program has already ended (for example with `Start-Process`) or ends
   in this step.
+- If Windows refuses to start new processes at that moment, for example at a process limit, the
+  runner can end before the stop is complete and without the message.
 - The stop of the process group did not change. It sends TERM first, and Git Bash passes TERM on
   to every process that Windows lists as a child of a native process in the group. Windows
   reuses process numbers, so in rare cases that can be an unrelated process.

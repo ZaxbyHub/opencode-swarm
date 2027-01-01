@@ -52,7 +52,7 @@ usage() { echo "usage: repro-check.sh {run|checkpoint|verify-checkpoint|verify-s
 
 # Print the given /proc files that hold this run's marker. Git Bash `grep` can
 # crash (status 129) on one process: halve the list, so that this process cannot
-# hide the others. Status 1: some file could not be read to the end.
+# hide the others. Status 1: the scan is not complete.
 find_marked() {
   local rc=0 half=$(($# / 2))
   grep -lzxF -- "$REPRO_RUN_MARK=1" "$@" 2>/dev/null || rc=$?
@@ -68,8 +68,8 @@ find_marked() {
 # (`set -m`, nested `timeout`). Only a process whose own environment holds this
 # run's marker is a target. The marker is read again right before each signal,
 # because a pid can be reused. Two finished empty passes end it: a process in
-# `exec` may be unreadable. After 10 s, an unfinished empty pass ends it too, with
-# the message. KILL only: Git Bash passes TERM on to the pid's
+# `exec` may be unreadable. From pass 3 and after 10 s, an unfinished empty pass
+# also ends it, with the message. KILL only: Git Bash passes TERM on to the pid's
 # Windows children, and a reused pid can list a stranger there.
 stop_marked_processes() {
   local empty=0 pass files file finished started=$SECONDS
@@ -80,7 +80,7 @@ stop_marked_processes() {
     if [ -z "$files" ]; then
       empty=$((empty + finished))
       [ "$empty" -lt 2 ] || return 0
-      [ "$finished" -eq 1 ] || [ "$((SECONDS - started))" -lt 10 ] || break
+      [ "$finished" -eq 1 ] || [ "$pass" -lt 3 ] || [ "$((SECONDS - started))" -lt 10 ] || break
       continue
     fi
     empty=0
@@ -362,9 +362,8 @@ validate_manifest() {
   local file="$1" allow_conflicts="${2:-}" allow_legacy_format_only="${3:-}" problem counts header
   trace_path_safe "$file" file || { echo "repro-check: checkpoint manifest missing or unsafe" >&2; exit 2; }
   # `awk` on some supported shells normalizes CRLF records, so inspect the
-  # raw header first. A CRLF manifest is not byte-valid for the checkpoint
-  # format and must fail as a malformed header rather than reaching replay and
-  # reporting a stale digest.
+  # raw header first: a CRLF manifest must fail as a malformed header, not as a
+  # stale digest in the replay.
   header=""
   IFS= read -r header < "$file" || true
   case "$header" in
@@ -399,10 +398,8 @@ validate_manifest() {
     END {
       if (bad != "") { print bad; exit }
       if (NR == 0) { print "header"; exit }
-      # The effective manifest is one latest row per pair. A checkpoint tree
-      # has one blob per path, so identical blobs for multiple checks are
-      # safely deduplicable but divergent effective blobs are invalid rather
-      # than silently becoming last-writer-wins by path.
+      # The latest row per pair counts. A tree has one blob per path, so checks
+      # that share a path must agree on its blob.
       for (pair in latest_path) {
         path = latest_path[pair]
         if (effective_seen[path] && effective_blob[path] != latest_blob[pair] && allow_conflicts != "allow-conflicts") {
@@ -505,9 +502,8 @@ close_exclusive_target() {
 # from the harness. The log lives at 20+.
 close_reserved_fds() {
   local fd before after
-  # Close the entire reserved range with a single exec, highest descriptor
-  # first: per-descriptor closes in a forward loop were observed to leave
-  # fd 10 and fd 11 open on macOS bash 3.2 while fd 9 closed cleanly.
+  # One exec, highest descriptor first: closing in a forward loop left fd 10 and
+  # fd 11 open on macOS bash 3.2.
   exec 19>&- 18>&- 17>&- 16>&- 15>&- 14>&- 13>&- 12>&- 11>&- 10>&- 9>&- || true
   # Verify each descriptor; redirect any survivor to /dev/null so the child
   # can never write to it.
@@ -518,9 +514,7 @@ close_reserved_fds() {
     if [ "$before" -eq 1 ]; then
       eval "exec $fd>&-" || true
       true 2>/dev/null >&"$fd" && after=1
-      # bash 3.2 on macOS can report a successful close yet leave the
-      # descriptor open; redirect the survivor to /dev/null so the child can
-      # never write to it.
+      # bash 3.2 on macOS can report a close yet leave the descriptor open.
       if [ "$after" -eq 1 ]; then
         eval "exec $fd>/dev/null" || true
       fi
@@ -688,8 +682,6 @@ run_one() {
   # the child never inherits them. The child-side call below remains a backstop.
   close_reserved_fds
   started=$SECONDS
-  # Redirect the reserved range to /dev/null in the child: on macOS bash 3.2
-  # closing alone was observed to leave the log descriptor open.
   if [ "${REPRO_CHECK_FORCE_FALLBACK:-0}" != "1" ] && command -v timeout >/dev/null 2>&1; then
     # Background job plus wait, so a trapped signal is handled at once; own
     # process group, so teardown stops the whole tree.
@@ -1132,9 +1124,8 @@ do_checkpoint() (
   trace_path_safe "$trace_dir/repro" dir || { echo "repro-check: repro directory is missing or unsafe" >&2; exit 2; }
   trace_path_safe "$manifest" file || true
   refuse_nonregular_target "$manifest"
-  # validate_manifest owns the header check: it is strictly stronger than the
-  # old `grep -Fx` (which matched the string on ANY line) and additionally
-  # proves the recorded count, the seq run, and the field count.
+  # validate_manifest proves the header, the row count, the seq run and the
+  # field count.
   if [ -f "$manifest" ]; then
     original="$(git hash-object --no-filters "$manifest")"
     seq="$(awk 'END {print NR - 1}' "$manifest")"

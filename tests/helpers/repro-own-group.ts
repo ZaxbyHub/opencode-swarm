@@ -313,6 +313,9 @@ export async function signalRun(
 /** Stop the run, then everything that holds the scene's token. */
 export async function teardown(scene: Scene): Promise<void> {
 	if (scene.proc) await stopRun(scene.proc, scene.runPidFile);
+	// The cleanup removes this file, and a failed run needs it as evidence.
+	if (fs.existsSync(scene.errFile))
+		console.error(`runner: ${fs.readFileSync(scene.errFile, 'utf8').trim()}`);
 	stopScene(scene.token);
 	cleanupFixtures();
 	if (scene.bystander)
