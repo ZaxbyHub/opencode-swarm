@@ -1,7 +1,11 @@
 import { afterEach, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { pidGoneBash, survivorsOfRun } from '../../helpers/bounded-log';
+import {
+	pidAliveBash,
+	pidGoneBash,
+	survivorsOfRun,
+} from '../../helpers/bounded-log';
 import {
 	cleanupScenes,
 	newScene,
@@ -26,19 +30,19 @@ afterEach(() => {
 	});
 });
 
-/** The runner's first `crashes` scans end as the real crash does: status 129. */
-function crashingGrep(scene: Scene, crashes: number) {
+/** A scan of the runner for which the shell test `when` holds ends with `status`. */
+function failingGrep(scene: Scene, when: string, status: number) {
 	const dir = path.dirname(scene.errFile);
 	const log = path.join(dir, 'crashes');
-	const file = path.join(dir, 'crashing-grep.sh');
+	const file = path.join(dir, 'failing-grep.sh');
 	fs.writeFileSync(log, '');
 	fs.writeFileSync(
 		file,
 		[
 			'grep() {',
-			`	if [ "$1" = -lzxF ] && [ "$(wc -c < "$GREP_LOG")" -lt ${crashes} ]; then`,
+			`	if [ "$1" = -lzxF ] && ${when}; then`,
 			'		printf x >> "$GREP_LOG"',
-			'		return 129',
+			`		return ${status}`,
 			'	fi',
 			'	command grep "$@"',
 			'}',
@@ -48,6 +52,7 @@ function crashingGrep(scene: Scene, crashes: number) {
 	const env = {
 		BASH_ENV: file.replaceAll('\\', '/'),
 		GREP_LOG: log.replaceAll('\\', '/'),
+		GREP_BAD_PID_FILE: scene.bystanderPidFile.replaceAll('\\', '/'),
 	};
 	return { env, count: () => fs.readFileSync(log, 'utf8').length };
 }
@@ -57,7 +62,12 @@ test.skipIf(process.platform !== 'win32')(
 	async () => {
 		const scene = newScene();
 		try {
-			const grep = crashingGrep(scene, 2);
+			// 129 is the status of the real crash.
+			const grep = failingGrep(
+				scene,
+				'[ "$(wc -c < "$GREP_LOG")" -lt 2 ]',
+				129,
+			);
 			const run = await signalRun(scene, '0', grep.env);
 			expect(run.exited, 'the run must stop after TERM').not.toBeNull();
 			expect(
@@ -74,16 +84,43 @@ test.skipIf(process.platform !== 'win32')(
 );
 
 test.skipIf(process.platform !== 'win32')(
+	'a process that crashes every scan does not hide the others',
+	async () => {
+		const scene = newScene();
+		try {
+			const grep = failingGrep(
+				scene,
+				'[[ " $* " = *" /proc/$(< "$GREP_BAD_PID_FILE")/environ "* ]]',
+				129,
+			);
+			const run = await signalRun(scene, '0', grep.env);
+			expect(run.exited, 'the run must stop after TERM').not.toBeNull();
+			expect(
+				await survivorsOfRun(run.escaped),
+				'escaped processes survived because one process crashed every scan',
+			).toEqual([]);
+			expect(pidAliveBash(run.bystander), 'the bystander must live').toBe(true);
+			expect(grep.count(), 'the scans must have crashed').toBeGreaterThan(7);
+			expect(fs.readFileSync(scene.errFile, 'utf8')).toContain(MESSAGE);
+		} finally {
+			await teardown(scene);
+		}
+	},
+	120_000,
+);
+
+test.skipIf(process.platform !== 'win32')(
 	'the runner says so when no scan can finish',
 	async () => {
 		const scene = newScene();
 		try {
-			const grep = crashingGrep(scene, 1000);
+			// 126: the system refuses to start the program.
+			const grep = failingGrep(scene, 'true', 126);
 			const run = await signalRun(scene, '0', grep.env);
 			expect(run.exited, 'the run must stop after TERM').not.toBeNull();
 			expect(await pidGoneBash(run.control), 'the control must die').toBe(true);
 			expect(fs.readFileSync(scene.errFile, 'utf8')).toContain(MESSAGE);
-			expect(grep.count(), 'every scan must have crashed').toBe(8);
+			expect(grep.count(), 'every scan must have failed').toBe(8);
 		} finally {
 			await teardown(scene);
 		}

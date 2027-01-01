@@ -13,6 +13,8 @@ group stayed alive after the runner had ended. A `set -m` job and a nested `time
 - The runner does not select a process by its name, its folder or its command line. This new
   step sends KILL only, and to one process at a time, so a process that the check did not start
   stays alive.
+- Git Bash `grep` can crash while it reads one process. The runner then scans the other
+  processes in smaller groups, so that one process cannot hide the rest.
 - If the scans still find marked processes at the end, or cannot finish, the runner prints a
   message.
 
@@ -34,7 +36,8 @@ None.
 
 - After a signal on Windows, the runner takes some seconds longer to end, because it reads
   the running processes several times. We measured about 4 to 6 seconds for this step on a
-  quiet host, and up to 24 seconds under heavy CPU load. This is not an upper limit. A caller that
+  quiet host, and up to 24 seconds under heavy CPU load. When one process made every scan
+  crash, it took about 10 seconds on a quiet host. These are not upper limits. A caller that
   sends TERM and then KILL must leave enough time for it. If not, the runner can end before it
   removes its disposable worktree and its temporary folder.
 - Some processes are not found, and no message tells you: a process that clears its environment

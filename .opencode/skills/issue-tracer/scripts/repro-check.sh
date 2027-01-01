@@ -50,20 +50,37 @@ fi
 
 usage() { echo "usage: repro-check.sh {run|checkpoint|verify-checkpoint|verify-semantics|verify-generated|anchor|verify-anchor} --slug <slug> ..." >&2; exit 2; }
 
+# Print the given /proc files that hold this run's marker. Git Bash `grep` can
+# crash (status 129) on one process: halve the list, so that this process cannot
+# hide the others. Status 1: some file could not be read to the end.
+find_marked() {
+  local rc=0 half=$(($# / 2))
+  grep -lzxF -- "$REPRO_RUN_MARK=1" "$@" 2>/dev/null || rc=$?
+  [ "$rc" -gt 2 ] || return 0
+  [ "$rc" -ge 128 ] && [ "$half" -gt 0 ] || return 1
+  rc=0
+  find_marked "${@:1:half}" || rc=1
+  find_marked "${@:half+1}" || rc=1
+  return "$rc"
+}
+
 # Windows: after a signal, stop the check's processes that left its process group
 # (`set -m`, nested `timeout`). Only a process whose own environment holds this
 # run's marker is a target. The marker is read again right before each signal,
 # because a pid can be reused. Two finished empty passes end it: a process in
-# `exec` may be unreadable. KILL only: Git Bash passes TERM on to the pid's
+# `exec` may be unreadable. After 10 s, an unfinished empty pass ends it too, with
+# the message. KILL only: Git Bash passes TERM on to the pid's
 # Windows children, and a reused pid can list a stranger there.
 stop_marked_processes() {
-  local empty=0 pass files file
+  local empty=0 pass files file finished started=$SECONDS
   [ -n "$REPRO_RUN_MARK" ] && [ -r /proc/self/winpid ] || return 0
   for pass in 1 2 3 4 5 6 7 8; do
-    files="$(grep -lzxF -- "$REPRO_RUN_MARK=1" /proc/[0-9]*/environ 2>/dev/null)" || [ $? -le 2 ] || continue
+    finished=1
+    files="$(find_marked /proc/[0-9]*/environ)" || finished=0
     if [ -z "$files" ]; then
-      empty=$((empty + 1))
+      empty=$((empty + finished))
       [ "$empty" -lt 2 ] || return 0
+      [ "$finished" -eq 1 ] || [ "$((SECONDS - started))" -lt 10 ] || break
       continue
     fi
     empty=0
