@@ -50,6 +50,7 @@ import {
 } from './knowledge-receipt-observability.js';
 import { captureCorruptJournal } from './knowledge-receipt-quarantine.js';
 import {
+	isGateRow,
 	planRetention,
 	selectArchivableLifecycles,
 } from './knowledge-receipt-retention.js';
@@ -321,6 +322,13 @@ interface JournalRecord {
 	timestamp: string;
 	kind: ReceiptTransitionKind;
 	payload: Record<string, unknown>;
+	/**
+	 * Parent of each child session that has critical rows (#4364); null when two
+	 * sources disagree. It is on the envelope, not in the payload, because
+	 * released versions accept an unknown envelope key and refuse an unknown
+	 * payload key as corruption.
+	 */
+	session_parents?: Record<string, string | null>;
 	hash: string;
 }
 
@@ -334,6 +342,8 @@ interface LedgerState {
 	legacyUnverifiableTraceIds: Set<string>;
 	phaseLifecycle: Map<string, PhaseLifecycle>;
 	repairUncertainties: Map<string, ReceiptRepairUncertainty>;
+	/** See `JournalRecord.session_parents`. */
+	sessionParents: Map<string, string | null>;
 	auditTail: ReceiptAuditSummary[];
 	archiveCommitments: ArchiveCommitments;
 	/** Loaded and checked archive files; undefined until a caller needs them. */
@@ -416,6 +426,10 @@ const MAX_ARCHIVE_RECORDS = 10_000;
 const MAX_ARCHIVE_BYTES = 16 * 1024 * 1024;
 const MAX_LEGACY_BYTES = 32 * 1024 * 1024;
 const DEFAULT_RECEIPT_GRACE_DAYS = 7;
+/** Children beyond this get no parent, so their critical rows stay live. */
+const MAX_SESSION_PARENTS = 1_000;
+/** Event id prefix of a phase close that a parent session made for a child. */
+const PARENT_CLOSE_PREFIX = 'parent-close:';
 const keyOf = (traceId: string, entryId: string): string =>
 	`${traceId.length}:${traceId}${entryId}`;
 const emptyKeyOf = (traceId: string, sessionId: string): string =>
@@ -579,6 +593,24 @@ function findClosedLifecycleForPhase(
 	return undefined;
 }
 
+/** True when only a parent session closed this phase for the session. */
+function isClosedByParent(lifecycle: PhaseLifecycle): boolean {
+	return lifecycle.closed_event_id?.startsWith(PARENT_CLOSE_PREFIX) === true;
+}
+
+/**
+ * The close that the session made itself. A close by its parent releases old
+ * rows, but it must not refuse the session's new rows or its own close: a gate
+ * of the session would then open without an answer.
+ */
+function ownCloseEventId(
+	lifecycle: PhaseLifecycle | undefined,
+): string | undefined {
+	return lifecycle && !isClosedByParent(lifecycle)
+		? lifecycle.closed_event_id
+		: undefined;
+}
+
 /** Closed phases beyond the newest ones live in the archive files (#4328). */
 function findArchivedLifecycleForPhase(
 	state: LedgerState,
@@ -587,6 +619,7 @@ function findArchivedLifecycleForPhase(
 	// One label can be archived several times under different phase ids, so look
 	// at each record, newest first.
 	for (const lifecycle of archivedLifecycles(state).reverse()) {
+		if (isClosedByParent(lifecycle)) continue;
 		const found = findClosedLifecycleForPhase(
 			{
 				phaseLifecycle: new Map([
@@ -660,6 +693,7 @@ function emptyState(
 		legacyUnverifiableTraceIds: new Set(),
 		phaseLifecycle: new Map(),
 		repairUncertainties: new Map(),
+		sessionParents: new Map(),
 		auditTail: [],
 		archiveCommitments: { segments: [] },
 		journalBytes: 0,
@@ -1066,6 +1100,8 @@ interface ArchiveDerived {
 		}
 	>;
 	lifecycles: PhaseLifecycle[];
+	/** Sessions with a row that only an architect session gets. */
+	architectSessions: Set<string>;
 }
 
 type ReceiptArchives = LoadedArchives<ArchiveSummary, ArchiveDerived>;
@@ -1356,6 +1392,7 @@ const archiveCodec: ArchiveCodec<ArchiveSummary, ArchiveDerived> = {
 		lifecycles: [],
 		hasV2Rows: false,
 		unansweredTraces: new Map(),
+		architectSessions: new Set(),
 	}),
 	derive: (derived, summary) => {
 		if (!isMembershipSummary(summary)) {
@@ -1369,6 +1406,9 @@ const archiveCodec: ArchiveCodec<ArchiveSummary, ArchiveDerived> = {
 				derived.legacyTraceIds.add(summary.trace_id);
 			} else {
 				derived.hasV2Rows = true;
+			}
+			if (isArchitectRow(summary)) {
+				derived.architectSessions.add(summary.session_id);
 			}
 			if (summary.archive_revision === undefined) {
 				derived.shownCounts.set(
@@ -1490,6 +1530,64 @@ function archivedLifecycles(state: LedgerState): PhaseLifecycle[] {
 	);
 }
 
+/** Legacy rows of an unknown kind predate delegate injection. */
+function isArchitectRow(row: ReceiptMembership): boolean {
+	return (
+		row.exposure_kind === 'architect_directive' ||
+		row.exposure_kind === 'legacy_unknown'
+	);
+}
+
+/**
+ * Every session that can have gates of its own, live or archived: it was shown
+ * architect directives, or it closed a phase itself.
+ */
+function architectSessions(state: LedgerState): Set<string> {
+	const sessions = new Set<string>();
+	for (const row of state.memberships.values()) {
+		if (isArchitectRow(row)) sessions.add(row.session_id);
+	}
+	for (const lifecycle of [
+		...state.phaseLifecycle.values(),
+		...archivedLifecycles(state),
+	]) {
+		if (lifecycle.intent_event_id || !isClosedByParent(lifecycle)) {
+			sessions.add(lifecycle.session_id);
+		}
+	}
+	for (const view of state.archives?.views ?? []) {
+		for (const session of view.derived.architectSessions) sessions.add(session);
+	}
+	return sessions;
+}
+
+/**
+ * The parent of a lane child. Undefined, so that the rows stay live, when the
+ * parent is unknown or contradictory, when the session has gates of its own, or
+ * when the archive files were not read.
+ */
+function provenParent(
+	state: LedgerState,
+	architects: ReadonlySet<string>,
+	session: string,
+): string | undefined {
+	if (!state.archives || architects.has(session)) return undefined;
+	return state.sessionParents.get(session) ?? undefined;
+}
+
+function rememberSessionParent(
+	parents: Map<string, string | null>,
+	child: string,
+	parent: string | null,
+): void {
+	const known = parents.get(child);
+	if (known === undefined) {
+		if (parents.size < _internals.maxSessionParents) parents.set(child, parent);
+	} else if (known !== parent) {
+		parents.set(child, null);
+	}
+}
+
 /**
  * One digest over live and archived authority. Rows enter as a sum, so moving a
  * row between the journal and any archive file does not change the result.
@@ -1532,6 +1630,18 @@ function receiptIdentity(
 }
 
 function applyRecord(state: LedgerState, record: JournalRecord): void {
+	applyRecordPayload(state, record);
+	if (!isPlainRecord(record.session_parents)) return;
+	for (const [child, parent] of Object.entries(record.session_parents)) {
+		rememberSessionParent(
+			state.sessionParents,
+			child,
+			typeof parent === 'string' && parent ? parent : null,
+		);
+	}
+}
+
+function applyRecordPayload(state: LedgerState, record: JournalRecord): void {
 	const memberships = record.payload.memberships;
 	if (record.kind === 'checkpoint') {
 		state.memberships.clear();
@@ -1541,6 +1651,7 @@ function applyRecord(state: LedgerState, record: JournalRecord): void {
 		state.legacyUnverifiableTraceIds.clear();
 		state.phaseLifecycle.clear();
 		state.repairUncertainties.clear();
+		state.sessionParents.clear();
 		state.auditTail = [];
 		if (Array.isArray(memberships)) {
 			for (const value of memberships) {
@@ -1800,7 +1911,10 @@ function applyRecord(state: LedgerState, record: JournalRecord): void {
 			if (record.kind === 'phase_close_intent' && !lifecycle.intent_event_id) {
 				lifecycle.intent_event_id = record.event_id;
 				lifecycle.intent_at = record.timestamp;
-			} else if (record.kind === 'phase_closed' && !lifecycle.closed_event_id) {
+			} else if (
+				record.kind === 'phase_closed' &&
+				(!lifecycle.closed_event_id || isClosedByParent(lifecycle))
+			) {
 				lifecycle.closed_event_id = record.event_id;
 				lifecycle.closed_at = record.timestamp;
 			}
@@ -2310,7 +2424,8 @@ function makeRecord(
 	state: LedgerState,
 	kind: ReceiptTransitionKind,
 	payload: Record<string, unknown>,
-	eventId = randomUUID(),
+	eventId: string = randomUUID(),
+	sessionParents: ReadonlyMap<string, string | null> = new Map(),
 ): JournalRecord {
 	const withoutHash = {
 		schema_version: RECEIPT_SCHEMA_VERSION as 2,
@@ -2321,6 +2436,9 @@ function makeRecord(
 		timestamp: nowIso(),
 		kind,
 		payload,
+		...(sessionParents.size > 0
+			? { session_parents: Object.fromEntries(sessionParents) }
+			: {}),
 	};
 	return { ...withoutHash, hash: receiptRecordHash(withoutHash) };
 }
@@ -2981,6 +3099,20 @@ function buildCheckpointPayload(
 	};
 }
 
+function makeCheckpoint(
+	base: LedgerState,
+	state: LedgerState,
+	commitments: ArchiveCommitments,
+): JournalRecord {
+	return makeRecord(
+		base,
+		'checkpoint',
+		buildCheckpointPayload(state, commitments),
+		undefined,
+		state.sessionParents,
+	);
+}
+
 async function clearRepairUncertaintyIfFresh(
 	paths: ReceiptLedgerPaths,
 	state: LedgerState,
@@ -3181,10 +3313,10 @@ async function replaceCorruptJournal(
 		repairId: string,
 	): { fresh: LedgerState; checkpointBytes: number; content: string } => {
 		const fresh = emptyState(observations);
-		const checkpoint = makeRecord(
+		const checkpoint = makeCheckpoint(
 			fresh,
-			'checkpoint',
-			buildCheckpointPayload(salvaged.state, commitViews(archives.views)),
+			salvaged.state,
+			commitViews(archives.views),
 		);
 		applyRecord(fresh, checkpoint);
 		let content = `${JSON.stringify(checkpoint)}\n`;
@@ -3464,6 +3596,11 @@ export interface CommitDisplayedMembershipInput {
 	exposure_kind?: ReceiptExposureKind;
 	/** Explicit repair-bound proof; ordinary retrievals intentionally omit this. */
 	repair_re_evaluation?: ReceiptRepairReevaluationProof;
+	/**
+	 * Direct parent of the session, from a proven source (#4364). A phase close
+	 * by that parent releases the critical rows of this session.
+	 */
+	parent_session_id?: string;
 }
 
 export async function commitDisplayedMembership(
@@ -3542,7 +3679,7 @@ export async function commitDisplayedMembership(
 					});
 					continue;
 				}
-				if (input.phase && closedLifecycle?.closed_event_id) {
+				if (input.phase && ownCloseEventId(closedLifecycle)) {
 					throw new ReceiptStoreError(
 						'receipt_policy_rejected',
 						`cannot add receipt membership to closed lifecycle ${input.session_id}/${input.phase}`,
@@ -3571,6 +3708,11 @@ export async function commitDisplayedMembership(
 				newMemberships.push(membership);
 			}
 			if (newMemberships.length) {
+				const parent = input.parent_session_id?.trim();
+				const recordsParent =
+					parent &&
+					parent !== input.session_id &&
+					newMemberships.some((row) => row.critical);
 				await appendRecord(
 					paths,
 					state,
@@ -3579,6 +3721,7 @@ export async function commitDisplayedMembership(
 						'membership_committed',
 						{ memberships: newMemberships },
 						eventId,
+						recordsParent ? new Map([[input.session_id, parent]]) : undefined,
 					),
 				);
 				await clearRepairUncertaintyIfFresh(paths, state, input, {
@@ -4735,6 +4878,75 @@ export async function compactKnowledgeReceiptLedger(
 	return runLocked(directory, undefined, async () => ({ compacted: true }));
 }
 
+/**
+ * After a session closed a phase, close it for the critical rows of its direct
+ * lane children too (#4364). A child never closes a phase, so its rows would
+ * stay live for ever. This runs on every close, also when the parent's own scope
+ * was closed before: a new plan can use the same phase id again.
+ */
+async function closeForLaneChildren(
+	paths: ReceiptLedgerPaths,
+	state: LedgerState,
+	close: {
+		phase: string;
+		phase_id?: number;
+		session_id: string;
+		task_id?: string;
+	},
+): Promise<void> {
+	const { phase } = close;
+	const phaseId = close.phase_id ?? extractPhaseIdFromLabel(phase);
+	const architects = architectSessions(state);
+	const scopes = new Map<
+		string,
+		{ session_id: string; task_id?: string; samePhase: boolean }
+	>();
+	for (const row of state.memberships.values()) {
+		if (
+			!isGateRow(row) ||
+			(close.task_id !== undefined && row.task_id !== close.task_id) ||
+			!membershipMatchesPhaseIdentity(row, phase, phaseId) ||
+			provenParent(state, architects, row.session_id) !== close.session_id
+		)
+			continue;
+		const key = phaseLifecycleKey(phase, row.session_id, row.task_id);
+		// The close record also matches by label. When a row has this label but
+		// another phase id, no row of the scope is closed.
+		const samePhase =
+			(row.phase_id ?? extractPhaseIdFromLabel(row.phase)) === phaseId &&
+			scopes.get(key)?.samePhase !== false;
+		scopes.set(key, {
+			session_id: row.session_id,
+			task_id: row.task_id,
+			samePhase,
+		});
+	}
+	for (const { samePhase, ...scope } of scopes.values()) {
+		if (!samePhase) continue;
+		try {
+			await appendRecord(
+				paths,
+				state,
+				makeRecord(
+					state,
+					'phase_closed',
+					{
+						phase,
+						...(phaseId !== undefined ? { phase_id: phaseId } : {}),
+						...scope,
+					},
+					`${PARENT_CLOSE_PREFIX}${randomUUID()}`,
+				),
+			);
+		} catch (error) {
+			// The parent's own close is durable. The rows of the child stay live and
+			// the next close of the phase releases them.
+			if (error instanceof ReceiptJournalFullError) return;
+			throw error;
+		}
+	}
+}
+
 async function phaseTransition(
 	directory: string,
 	phase: string,
@@ -4857,7 +5069,7 @@ async function phaseTransition(
 			const existingEventId =
 				kind === 'phase_close_intent'
 					? lifecycle?.intent_event_id
-					: lifecycle?.closed_event_id;
+					: ownCloseEventId(lifecycle);
 			if (existingEventId) {
 				eventId ||= existingEventId;
 				continue;
@@ -4899,7 +5111,17 @@ async function phaseTransition(
 			}
 			eventId ||= row.event_id;
 		}
-		if (kind === 'phase_closed') await compactIfNeeded(paths, state);
+		if (kind === 'phase_closed') {
+			if (sessionId !== undefined) {
+				await closeForLaneChildren(paths, state, {
+					phase,
+					phase_id: effectivePhaseId,
+					session_id: sessionId,
+					task_id: taskId,
+				});
+			}
+			await compactIfNeeded(paths, state);
+		}
 		return { event_id: eventId };
 	});
 }
@@ -5018,11 +5240,19 @@ async function rewriteJournal(
 		),
 	);
 
-	const checkpoint = makeRecord(
-		emptyState(),
-		'checkpoint',
-		buildCheckpointPayload(next, plan.commitments),
+	const gated = new Set(
+		[...next.memberships.values()]
+			.filter(isGateRow)
+			.map((row) => row.session_id),
 	);
+	// A contradiction is kept; a parent is recorded again with the next row.
+	next.sessionParents = new Map(
+		[...state.sessionParents].filter(
+			([child, parent]) => parent === null || gated.has(child),
+		),
+	);
+
+	const checkpoint = makeCheckpoint(emptyState(), next, plan.commitments);
 	const line = `${JSON.stringify(checkpoint)}\n`;
 	const lineBytes = Buffer.byteLength(line, 'utf8');
 	if (lineBytes > _internals.maxJournalBytes) return false;
@@ -5105,10 +5335,10 @@ function explainFullJournal(
 ): string {
 	const { settled, pressure } = movableByRepair(state);
 	const movable = settled.concat(pressure);
-	const checkpoint = makeRecord(
+	const checkpoint = makeCheckpoint(
 		emptyState(),
-		'checkpoint',
-		buildCheckpointPayload(state, state.archiveCommitments),
+		state,
+		state.archiveCommitments,
 	);
 	let repairedBytes = sizeOf(checkpoint);
 	const leaving = new Set(movable.map(archiveKey));
@@ -5116,17 +5346,10 @@ function explainFullJournal(
 	const staying = [...state.memberships.values()].filter(
 		(row) => !leaving.has(archiveKey(row)),
 	);
-	// Only an architect session can run phase_complete. A session is one when it
-	// was shown architect directives, closed a phase, or runs this repair.
-	const architects = new Set(repairSession ? [repairSession] : []);
-	for (const row of state.memberships.values()) {
-		if (row.exposure_kind === 'architect_directive') {
-			architects.add(row.session_id);
-		}
-	}
-	for (const lifecycle of state.phaseLifecycle.values()) {
-		architects.add(lifecycle.session_id);
-	}
+	// Only an architect session can run phase_complete. The session that runs
+	// this repair is one.
+	const architects = architectSessions(state);
+	if (repairSession) architects.add(repairSession);
 	return describeFullJournal({
 		staying,
 		journalBytes: state.journalBytes,
@@ -5135,8 +5358,10 @@ function explainFullJournal(
 		limit,
 		newReceiptLimit: _internals.exposureJournalBytes,
 		hardLimit: _internals.maxJournalBytes,
-		closingSession: (row) =>
-			architects.has(row.session_id) ? row.session_id : undefined,
+		closingSession: ({ session_id: session }) => {
+			const closer = provenParent(state, architects, session) ?? session;
+			return architects.has(closer) ? closer : undefined;
+		},
 	});
 }
 
@@ -5395,6 +5620,7 @@ export const _internals = {
 	journalLowBytes: JOURNAL_LOW_BYTES,
 	pressureRerunBytes: PRESSURE_RERUN_BYTES,
 	maxLiveClosedLifecycles: MAX_LIVE_CLOSED_LIFECYCLES,
+	maxSessionParents: MAX_SESSION_PARENTS,
 	maxArchiveRecords: MAX_ARCHIVE_RECORDS,
 	maxArchiveBytes: MAX_ARCHIVE_BYTES,
 	maxRecoveryJournalBytes: MAX_RECOVERY_JOURNAL_BYTES,

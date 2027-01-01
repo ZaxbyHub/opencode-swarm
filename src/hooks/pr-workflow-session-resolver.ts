@@ -1,5 +1,6 @@
 import { findByCorrelationId } from '../background/pending-delegations.js';
 import { warn } from '../utils/logger.js';
+import { withTimeout } from '../utils/timeout.js';
 import { readPrWorkflowGateState } from './pr-workflow-gate.js';
 
 /** Bounded to a short, loggable message — never store the raw error object. */
@@ -26,6 +27,10 @@ function describeSessionGetError(error: unknown): string {
 
 const MAX_PARENT_DEPTH = 16;
 const MAX_TRACKED_SESSION_PARENTS = 512;
+/** Longest wait for the host in `resolveParent`. */
+const PARENT_LOOKUP_TIMEOUT_MS = 1_000;
+/** `resolveParent` does not ask the host again about a session this soon. */
+const PARENT_LOOKUP_RETRY_MS = 60_000;
 
 interface SessionGetResult {
 	data?: { id?: unknown; parentID?: unknown };
@@ -47,17 +52,17 @@ interface SessionEvent {
 	};
 }
 
-function rememberBounded(
-	parents: Map<string, string>,
-	childSessionID: string,
-	parentSessionID: string,
+function rememberBounded<T>(
+	sessions: Map<string, T>,
+	sessionID: string,
+	value: T,
 ): void {
-	parents.delete(childSessionID);
-	parents.set(childSessionID, parentSessionID);
-	while (parents.size > MAX_TRACKED_SESSION_PARENTS) {
-		const oldest = parents.keys().next().value;
+	sessions.delete(sessionID);
+	sessions.set(sessionID, value);
+	while (sessions.size > MAX_TRACKED_SESSION_PARENTS) {
+		const oldest = sessions.keys().next().value;
 		if (typeof oldest !== 'string') break;
-		parents.delete(oldest);
+		sessions.delete(oldest);
 	}
 }
 
@@ -198,6 +203,8 @@ export function createPrWorkflowSessionResolver(options: {
 }) {
 	const session = options.client?.session as SessionClient | undefined;
 	const parents = new Map<string, string>();
+	/** Sessions that the host had no parent for, and when to ask again. */
+	const unresolved = new Map<string, number>();
 
 	const observeEvent = (input: { event: unknown }): void => {
 		const event = input.event as SessionEvent | undefined;
@@ -240,5 +247,54 @@ export function createPrWorkflowSessionResolver(options: {
 		return original;
 	};
 
-	return { observeEvent, resolve };
+	/**
+	 * The direct parent of a session, or null when it is unknown or when two
+	 * sources disagree (issue #4364). One hop only, bounded in time, never throws.
+	 */
+	const resolveParent = async (sessionID: string): Promise<string | null> => {
+		const child = sessionID.trim();
+		if (!child) return null;
+		const askHost = (unresolved.get(child) ?? 0) <= _internals.now();
+		try {
+			const observed = parents.get(child);
+			const recorded = findByCorrelationId(
+				options.directory,
+				child,
+			)?.parentSessionId?.trim();
+			if (observed && recorded && observed !== recorded) return null;
+			const parent = await withTimeout(
+				lookupSessionParent({
+					directory: options.directory,
+					sessionID: child,
+					parents,
+					session,
+					allowHostFallback: askHost,
+				}),
+				_internals.parentLookupTimeoutMs,
+				new Error('session parent lookup timed out'),
+			);
+			if (parent && parent !== child) {
+				rememberBounded(parents, child, parent);
+				return parent;
+			}
+		} catch {
+			// Unknown, like a session without a parent.
+		}
+		if (askHost) {
+			rememberBounded(
+				unresolved,
+				child,
+				_internals.now() + PARENT_LOOKUP_RETRY_MS,
+			);
+		}
+		return null;
+	};
+
+	return { observeEvent, resolve, resolveParent };
 }
+
+/** Test seam for the bounds of `resolveParent`. */
+export const _internals = {
+	now: (): number => Date.now(),
+	parentLookupTimeoutMs: PARENT_LOOKUP_TIMEOUT_MS,
+};
