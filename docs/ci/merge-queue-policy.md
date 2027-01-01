@@ -640,7 +640,7 @@ slow for several tests of one file still fails. The Windows container lane
 (`windows-container-ci.yml`, not a required context) applies the same 180 s
 file limit with no retry, so one timed-out attempt fails that lane.
 
-**Why only these limits.** The two single-test raises rest on failed attempts
+**Why only these limits.** The handoff and poll raises rest on failed attempts
 that reached their own limit. The `claim-partial-commit` child raise rests on
 `spawnSync git ETIMEDOUT` in four runs; as above, that text does not prove a
 slow child. The eight 90 s limits have no failed attempt of their own: this
