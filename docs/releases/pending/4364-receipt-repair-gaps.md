@@ -11,7 +11,8 @@
   other sessions on or after the damaged line no longer block their phase close.
   Above 4 MiB the store previously stayed blocked for all sessions, so for these
   sizes this is new. The result of the repair says it and lists, as far as it can
-  read them, the sessions and phases of the dropped critical receipts.
+  read them, the sessions and phases of the dropped critical receipts. Some of those
+  may already be answered or closed.
 - **Recall after a repair**: the `knowledge_recall` that ends a repair now also works
   when critical receipts keep the journal above the limit for new receipts.
 - **Journals full of critical receipts**: the refusal and the repair result now
@@ -52,7 +53,8 @@ No migration is required. Existing quarantine entries stay readable.
 - When the first journal record is corrupt and archive files exist, the repair
   refuses. Restore the journal from a backup.
 - Receipts in the corrupt part of a journal are kept only in the quarantine copy,
-  also those of other sessions.
+  also those of other sessions. If the process is killed after the journal was
+  replaced, nobody gets the warning about them. Look in the newest quarantine copy.
 - The repair of a large corrupt journal takes time and memory: about 5.5 seconds and
   0.6 GB for 17.5 MiB, and about 41 seconds and 2.5 GB for 127 MiB. Other receipt
   calls time out meanwhile.

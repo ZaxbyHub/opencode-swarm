@@ -625,12 +625,15 @@ A parent is kept while the child has a critical row that can block a gate. While
 the child has only other rows in the journal, its parent is normally kept too (the
 newest 500 at most). After that the parent is forgotten, and a different parent
 that is recorded later does not count as a second one. A contradiction is never
-forgotten.
+forgotten. The journal holds 1,000 parents. A new child above that replaces the
+oldest child without such a critical row. If there is none, no parent is recorded
+for the new child, and its critical rows stay.
 
 The close of the parent and the closes of its children are one write. If not all
 child closes fit at the 32 MiB limit, the parent's own close is still recorded and
 `phase_complete` warns with the number of closes that are missing. Run the repair
-and then `phase_complete` for the same phase again.
+and then `phase_complete` for the same phase again. `/swarm close` gives the same
+warning.
 
 Reviewer lists contain the directives of all sessions in a phase. After parent A
 closes the phase, the critical rows of its children are closed, so they also leave
@@ -655,8 +658,8 @@ Rows that can still block a gate can fill the journal to 28 MiB on their own.
 Repair cannot move those. The refusal and the repair result then name the next
 step: the session and the phase to close. In that session, answer the open
 critical directives, run `phase_complete` for the phase, and then run the repair.
-If a repair still waits for its re-evaluation in that phase, the first step is the
-`knowledge_recall` that ends it. Only that one recall may use the space between
+If a repair of that session, in any phase, still waits for its re-evaluation, the
+first step is the `knowledge_recall` that ends it. Only that one recall may use the space between
 28 MiB and 32 MiB, once for each repair.
 An answer alone frees no space. `phase_complete` succeeds only for a phase of the
 current plan without unfinished tasks. If no phase close can free enough space,
@@ -712,8 +715,14 @@ longer block their phase close.** Only the phase and session of the repair stay
 blocked. The result says so in `salvage_note`. `dropped_scopes` lists up to 20
 sessions and phases with critical receipts in the later lines. It takes them only
 from lines with a valid hash and payload of their own, and never from the damaged
-line, so the list can be incomplete. It blocks nobody: tell those sessions to
-check their directives again.
+line, so the list can be incomplete. Some of the receipts may already be answered
+or closed. The list blocks nobody: tell those sessions to check their directives
+again.
+
+If the process is killed after the journal was replaced, nobody gets this warning
+or the list, and the next repair does not repeat them. The dropped records are then
+only in the newest `knowledge-receipts-v2-quarantine.<sha256>.jsonl` file. Look
+there for critical receipts of other sessions.
 
 The cost of this repair grows with the size of the journal. The process does no
 other work for part of that time, and the receipt lock is held until the end.

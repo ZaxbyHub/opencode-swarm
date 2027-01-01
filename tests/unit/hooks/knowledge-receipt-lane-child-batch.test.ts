@@ -7,6 +7,7 @@ import { closeAllProjectDbs } from '../../../src/db/project-db.js';
 import {
 	_internals,
 	commitPhaseClosed,
+	reconcilePhaseClose,
 	recordPhaseCloseIntent,
 } from '../../../src/hooks/knowledge-receipt-ledger.js';
 import {
@@ -135,6 +136,14 @@ describe('the close of a phase with many lane children (#4364)', () => {
 
 		expect(closesOfPhase1(directory)).toHaveLength(3);
 		expect(closed.skipped_child_closes).toBe(3);
+		// `/swarm close` gets the number through this call.
+		const reconcile = () =>
+			reconcilePhaseClose(directory, PHASE, true, PARENT, undefined, 1);
+		expect(await reconcile()).toEqual({
+			ok: true,
+			reconciled: true,
+			skipped_child_closes: 3,
+		});
 		expect(journalSize(directory)).toBeLessThanOrEqual(
 			_internals.maxJournalBytes,
 		);
@@ -144,6 +153,7 @@ describe('the close of a phase with many lane children (#4364)', () => {
 			event_id: closed.event_id,
 		});
 		expect(closesOfPhase1(directory)).toHaveLength(6);
+		expect(await reconcile()).toEqual({ ok: true, reconciled: true });
 	});
 
 	test('without room for the own close nothing is written', async () => {
@@ -211,6 +221,12 @@ describe('how long the parent of a child is kept (#4364)', () => {
 		await settle(directory, 1);
 		expect(await liveTraces(directory, 'child')).toEqual(['child-trace']);
 		expect(parents(directory)).toEqual({ child: PARENT });
+		await showChild(directory, 'next-child', PARENT);
+		await settle(directory, 1);
+		expect(parents(directory)).toEqual({
+			child: PARENT,
+			'next-child': PARENT,
+		});
 
 		await showChild(directory, 'child', 'architect-2', { trace_id: 'later' });
 		await closePhase(directory, 'architect-2');
@@ -218,6 +234,45 @@ describe('how long the parent of a child is kept (#4364)', () => {
 		await settle(directory, 400);
 		expect(await liveTraces(directory, 'child')).toEqual(['later']);
 		expect(parents(directory)).toEqual({ child: null });
+	});
+
+	test('with no space a new child replaces the oldest one without gate rows', async () => {
+		const directory = receiptProject('receipt-4364-replace-');
+		_internals.maxSessionParents = 3;
+		await showChild(directory, 'torn', PARENT);
+		await showChild(directory, 'torn', 'architect-2', { trace_id: 'torn-2' });
+		for (const child of ['old', 'middle']) {
+			await showChild(directory, child, PARENT);
+		}
+		await closePhase(directory);
+		await showChild(directory, 'open-1', PARENT);
+		await showChild(directory, 'open-2', PARENT);
+		// Now a contradiction and two open children fill the space.
+		await showChild(directory, 'refused', PARENT);
+		await closePhase(directory);
+		await settle(directory, 400);
+
+		expect(await liveTraces(directory, 'open-1')).toEqual([]);
+		expect(await liveTraces(directory, 'open-2')).toEqual([]);
+		expect(await liveTraces(directory, 'refused')).toEqual(['refused-trace']);
+		expect((await liveTraces(directory, 'torn')).sort()).toEqual([
+			'torn-2',
+			'torn-trace',
+		]);
+		expect(parents(directory)).toEqual({ torn: null });
+	});
+
+	test('a new child never replaces a contradiction', async () => {
+		const directory = receiptProject('receipt-4364-keep-torn-');
+		_internals.maxSessionParents = 1;
+		await showChild(directory, 'torn', PARENT);
+		await showChild(directory, 'torn', 'architect-2', { trace_id: 'torn-2' });
+		await closePhase(directory, 'torn');
+		await showChild(directory, 'new', PARENT);
+		await closePhase(directory);
+		await settle(directory, 400);
+		expect(await liveTraces(directory, 'new')).toEqual(['new-trace']);
+		expect(parents(directory)).toEqual({ torn: null });
 	});
 
 	test('children without gate rows use at most half of the space', async () => {

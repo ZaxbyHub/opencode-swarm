@@ -6,6 +6,11 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import { closeAllProjectDbs } from '../../../src/db/project-db.js';
+import { DEFAULT_KNOWLEDGE_APPLICATION_CONFIG } from '../../../src/hooks/knowledge-application.js';
+import {
+	knowledgeApplicationGateBefore,
+	knowledgeApplicationTransformScan,
+} from '../../../src/hooks/knowledge-application-gate.js';
 import {
 	_internals,
 	commitDisplayedMembership,
@@ -79,10 +84,10 @@ const answer = async (
 	expect(result).toMatchObject({ recorded: true });
 };
 
-const runRepair = (directory: string, task_id?: string) =>
+const runRepair = (directory: string, task_id?: string, phase = PHASE) =>
 	executeRepairKnowledgeReceiptLedger(
 		{
-			phase: PHASE,
+			phase,
 			session_id: 'architect',
 			task_id,
 			reason: 'the receipt journal is corrupt',
@@ -207,6 +212,53 @@ describe('a repaired journal above the new-receipt limit (#4364)', () => {
 			unwrap(await next(directory));
 		});
 	}
+
+	test('in enforce mode a repair of another phase needs its recall first too', async () => {
+		const directory = await corruptAndFull('receipt-4364-enforce-');
+		const gate = () =>
+			knowledgeApplicationGateBefore(
+				directory,
+				{ tool: 'phase_complete', agent: 'architect', sessionID: 'architect' },
+				{ ...DEFAULT_KNOWLEDGE_APPLICATION_CONFIG, mode: 'enforce' },
+			);
+		const later = 'Phase 3: Later';
+		const { next_step: step } = (await runRepair(
+			directory,
+			undefined,
+			later,
+		)) as { next_step: string };
+		expect(step).toContain('phase 1 (6 receipts');
+		const proof = JSON.parse(RECALL.exec(step)?.[1] as string);
+		expect(proof.phase).toBe(later);
+
+		await expect(gate()).rejects.toThrow('receipt_policy_rejected');
+		expect(await recall(directory, proof)).toMatchObject({ total: 0 });
+		await expect(gate()).rejects.toThrow('own-0:entry-0');
+		const text = Array.from(
+			{ length: 6 },
+			(_, index) => `KNOWLEDGE_APPLIED:own-${index}:entry-${index}`,
+		).join('\n');
+		await knowledgeApplicationTransformScan(
+			directory,
+			{
+				messages: [
+					{
+						info: { role: 'assistant', agent: 'architect' },
+						parts: [{ type: 'text', text }],
+					},
+				],
+			},
+			'architect',
+		);
+		await gate();
+		expect(await completePhase(directory, 'architect')).toMatchObject({
+			success: true,
+		});
+		const freed = await runRepair(directory);
+		expect(freed).toMatchObject({ success: true });
+		expect(freed).not.toHaveProperty('next_step');
+		unwrap(await next(directory));
+	});
 
 	for (const again of ['a readable journal', 'a second corrupt line']) {
 		test(`a later repair without the task, on ${again}, still names a recall that works`, async () => {

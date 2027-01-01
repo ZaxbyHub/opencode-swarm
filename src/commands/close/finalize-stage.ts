@@ -701,6 +701,11 @@ export async function runFinalizeStage(ctx: CloseStageContext): Promise<void> {
 				);
 				return;
 			}
+			if (reconciled.skipped_child_closes) {
+				ctx.warnings.push(
+					`The receipt journal is full: ${reconciled.skipped_child_closes} phase close(s) for delegated child sessions of phase ${phase.id} were not recorded, so their critical receipts stay in the journal. Run repair_knowledge_receipt_ledger to make room.`,
+				);
+			}
 		}
 	}
 

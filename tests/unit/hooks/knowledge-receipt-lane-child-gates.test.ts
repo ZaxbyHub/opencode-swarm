@@ -246,10 +246,10 @@ describe('the advice for a journal that child rows fill (#4364)', () => {
 	});
 
 	test('a repair that waits for its recall needs the recall first, and space for it', () => {
-		const row = (phase: number, trace: number) => ({
+		const row = (phase: number, trace: number, session_id = PARENT) => ({
 			trace_id: `trace-${phase}-${trace}`,
 			entry_id: 'entry',
-			session_id: PARENT,
+			session_id,
 			phase: `Phase ${phase}: Work`,
 			critical: true,
 		});
@@ -262,14 +262,19 @@ describe('the advice for a journal that child rows fill (#4364)', () => {
 			}) as never;
 		const advice = (repairs: never[], hardLimit: number, needed = 1) =>
 			describeFullJournal({
-				staying: [row(1, 1), row(1, 2), row(2, 1)] as never[],
+				staying: [
+					row(1, 1),
+					row(1, 2),
+					row(2, 1),
+					row(2, 2, 'second'),
+				] as never[],
 				journalBytes: 100_000,
 				repairedBytes: 100_000,
 				neededBytes: needed,
 				limit: 100_000,
 				newReceiptLimit: 100_000,
 				hardLimit,
-				closingSession: () => PARENT,
+				closingSession: ({ session_id }) => session_id,
 				repairs,
 				repairKnowsMore: false,
 			});
@@ -279,19 +284,25 @@ describe('the advice for a journal that child rows fill (#4364)', () => {
 			'phase 1 (2 receipts, 218 bytes): in that session run knowledge_recall with a comprehensive query and repair_re_evaluation {"repair_id":"repair of Phase 1: Work","phase":"Phase 1: Work","task_id":"2.1","scope_complete":true}, answer',
 		);
 		expect(advice(first, 100_000 + 12 * 1024 - 1)).toContain(
-			'Next step for session "architect", phase 2',
+			'Next step for session "second", phase 2',
 		);
-		const both = advice([waiting('Phase 2: Work')], 200_000, 300);
-		expect(both).toContain('218 bytes): in that session answer');
-		expect(both).toContain(
-			'phase 2 (1 receipts, 109 bytes), for which you first run knowledge_recall',
+		// A repair in another phase of the session counts too: the application
+		// gate reads all of them. Its recall is named once.
+		const all = advice(
+			[waiting('Phase 3: Work'), waiting('Phase 9: Work', 'second')],
+			200_000,
+			400,
 		);
-		for (const other of [
-			waiting('Phase 3: Work'),
-			waiting('Phase 1: Work', 'other'),
-		]) {
-			expect(advice([other], 200_000, 300)).not.toContain('knowledge_recall');
-		}
+		expect(all).toContain(
+			'218 bytes): in that session run knowledge_recall with a comprehensive query and repair_re_evaluation {"repair_id":"repair of Phase 3: Work"',
+		);
+		expect(all).toContain(
+			'Do the same for: session "architect", phase 2 (1 receipts, 109 bytes); session "second", phase 2 (1 receipts, 106 bytes), for which you first run knowledge_recall with a comprehensive query and repair_re_evaluation {"repair_id":"repair of Phase 9: Work"',
+		);
+		expect(all.match(/run knowledge_recall/g)).toHaveLength(2);
+		expect(
+			advice([waiting('Phase 1: Work', 'other')], 200_000, 400),
+		).not.toContain('knowledge_recall');
 	});
 
 	test('names the parent session, and that step frees the journal', async () => {

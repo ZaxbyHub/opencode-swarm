@@ -150,7 +150,9 @@ describe('critical receipts in the dropped lines (#4364)', () => {
 			'Open critical directives of other sessions on or after that line no longer block their phase close',
 		);
 		expect(note).toContain('session "other-1", phase "Phase 3');
-		expect(note).toContain('This list can be incomplete');
+		expect(note).toContain(
+			'This list can be incomplete, and some of them may already be answered or closed',
+		);
 		expect(note).not.toContain('\n');
 		for (const name of ['bad-line', 'bad-h', 'not-critical', 'kept']) {
 			expect(note).not.toContain(name);

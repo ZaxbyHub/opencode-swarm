@@ -1583,13 +1583,29 @@ function provenParent(
 	return state.sessionParents.get(session) ?? undefined;
 }
 
+/** Forget the oldest parent that no gate row needs. A contradiction stays. */
+function forgetOldestParent(state: LedgerState): void {
+	const gated = new Set<string>();
+	for (const row of state.memberships.values()) {
+		if (isGateRow(row)) gated.add(row.session_id);
+	}
+	for (const [child, parent] of state.sessionParents) {
+		if (parent !== null && !gated.has(child)) {
+			state.sessionParents.delete(child);
+			return;
+		}
+	}
+}
+
 function rememberSessionParent(
-	parents: Map<string, string | null>,
+	state: LedgerState,
 	child: string,
 	parent: string | null,
 ): void {
+	const parents = state.sessionParents;
 	const known = parents.get(child);
 	if (known === undefined) {
+		if (parents.size >= _internals.maxSessionParents) forgetOldestParent(state);
 		if (parents.size < _internals.maxSessionParents) parents.set(child, parent);
 	} else if (known !== parent) {
 		parents.set(child, null);
@@ -1676,7 +1692,7 @@ function applyRecord(state: LedgerState, record: JournalRecord): void {
 	if (!isPlainRecord(record.session_parents)) return;
 	for (const [child, parent] of Object.entries(record.session_parents)) {
 		rememberSessionParent(
-			state.sessionParents,
+			state,
 			child,
 			typeof parent === 'string' && parent ? parent : null,
 		);
@@ -3546,7 +3562,9 @@ async function replaceCorruptJournal(
 							(scope) =>
 								`session ${JSON.stringify(scope.session_id)}, phase ${JSON.stringify(scope.phase)}`,
 						)
-						.join('; ')}. This list can be incomplete`,
+						.join(
+							'; ',
+						)}. This list can be incomplete, and some of them may already be answered or closed`,
 				]
 			: []),
 	].join('. ');
@@ -5358,7 +5376,9 @@ export async function reconcilePhaseClose(
 	sessionId?: string,
 	taskId?: string,
 	phaseId?: number,
-): Promise<ReceiptLedgerResult<{ reconciled: boolean }>> {
+): Promise<
+	ReceiptLedgerResult<{ reconciled: boolean; skipped_child_closes?: number }>
+> {
 	if (!durablePlanClosed) return { ok: true, reconciled: false };
 	const result = await commitPhaseClosed(
 		directory,
@@ -5367,7 +5387,13 @@ export async function reconcilePhaseClose(
 		taskId,
 		phaseId,
 	);
-	return result.ok ? { ok: true, reconciled: true } : result;
+	if (!result.ok) return result;
+	const { skipped_child_closes } = result;
+	return {
+		ok: true,
+		reconciled: true,
+		...(skipped_child_closes ? { skipped_child_closes } : {}),
+	};
 }
 
 /**

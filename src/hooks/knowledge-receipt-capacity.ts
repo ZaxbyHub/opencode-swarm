@@ -39,7 +39,10 @@ export interface JournalCapacity {
 	hardLimit: number;
 	/** The session whose phase_complete closes the row, when that is known. */
 	closingSession: (row: ReceiptMembership) => string | undefined;
-	/** Repairs that keep the gate of their phase shut until a recall. */
+	/**
+	 * Repairs that keep the gates of their session shut until a recall. The
+	 * application gate reads all phases of a session, so the phase is no filter.
+	 */
 	repairs: readonly ReceiptRepairUncertainty[];
 	/**
 	 * True for a refused record. A repair in the architect session can know the
@@ -82,10 +85,7 @@ function groupByPhase(capacity: JournalCapacity): PhaseGroup[] {
 			directives: new Map(),
 			closes: new Set(),
 			repairs: capacity.repairs.filter(
-				(repair) =>
-					repair.session_id === session &&
-					phaseId !== undefined &&
-					extractPhaseIdFromLabel(repair.phase) === phaseId,
+				(repair) => repair.session_id === session,
 			),
 		};
 		group.rows++;
@@ -166,11 +166,14 @@ export function describeFullJournal(capacity: JournalCapacity): string {
 		capacity.journalBytes + closingBytes(first) > hardLimit
 			? `run ${REPAIR} to make room for the answers, then `
 			: '';
-	const listed = others
-		.slice(0, MAX_LISTED_GROUPS)
-		.map((group) =>
-			[nameOf(group), ...recallsOf(group)].join(', for which you first '),
+	const listed = others.slice(0, MAX_LISTED_GROUPS).map((group) => {
+		// One recall ends the repair for every phase of the session.
+		const named =
+			steps.find(({ session }) => session === group.session) !== group;
+		return [nameOf(group), ...(named ? [] : recallsOf(group))].join(
+			', for which you first ',
 		);
+	});
 	if (others.length > listed.length) {
 		listed.push(`${others.length - listed.length} more`);
 	}
