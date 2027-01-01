@@ -3894,9 +3894,10 @@ export async function commitDisplayedMembership(
 			const newMemberships: ReceiptMembership[] = [];
 			// Hoisted: the closed-lifecycle guard depends only on the input, not
 			// on the per-entry loop variable (#2947 review).
+			// A recall gives only a label, and the phase can be closed under another.
 			const exactScope = {
 				phase: input.phase,
-				phase_id: input.phase_id,
+				phase_id: input.phase_id ?? receiptFilingPhaseId(input.phase ?? ''),
 				session_id: input.session_id,
 				task_id: input.task_id,
 			};
@@ -3954,9 +3955,7 @@ export async function commitDisplayedMembership(
 					session_id: input.session_id,
 					phase: input.phase,
 					// A repair can name the phase as "1", which no gate reads as a label.
-					phase_id:
-						input.phase_id ??
-						(endsRepair ? receiptFilingPhaseId(input.phase ?? '') : undefined),
+					phase_id: endsRepair ? exactScope.phase_id : input.phase_id,
 					task_id: endsRepair ? undefined : input.task_id,
 					agent: input.agent,
 					critical: entry.critical,

@@ -183,6 +183,28 @@ describe('a repair block and the status of the phase (#4364)', () => {
 	}
 });
 
+for (const label of [PHASE, 'Phase 1', '1']) {
+	test(`a repeated recall as "${label}" cannot add a receipt to the closed phase (#4364)`, async () => {
+		const directory = await damagedProject();
+		const proof = proofOf(
+			(await runRepair(directory)) as unknown as { message: string },
+		);
+		await finishTask(directory);
+		const recalled = await recall(directory, proof);
+		await fileAnswer(directory, recalled.trace_id as string, LESSON);
+		expect(await completePhase(directory, 'architect')).toMatchObject({
+			success: true,
+		});
+		expect(await recall(directory, { ...proof, phase: label })).toMatchObject({
+			total: 0,
+			code: 'receipt_policy_rejected',
+			error: expect.stringContaining('closed lifecycle'),
+		});
+		// A recall without a phase still works.
+		expect(await recall(directory)).toMatchObject({ total: 1 });
+	});
+}
+
 describe('what a repair block matches (#4364)', () => {
 	async function blocked(phase: string): Promise<[string, string]> {
 		const directory = receiptProject('receipt-4364-block-');
