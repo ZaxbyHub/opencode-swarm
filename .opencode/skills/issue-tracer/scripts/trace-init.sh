@@ -122,13 +122,9 @@ esac
 
 # Ensure the trace root is excluded locally.
 #
-# Use --git-common-dir, not --absolute-git-dir: in a linked worktree,
-# --absolute-git-dir resolves to the worktree-private admin dir, which
-# `git status --ignored` / `git check-ignore` do not consult for exclude
-# rules — those read info/exclude from the shared common dir. Prefer
-# --path-format=absolute (git >= 2.31) so the result is unambiguous; fall
-# back to the plain form (resolved against cwd) on older git. Mirrors the
-# fix in src/knowledge/cohort-identity.ts (issue #1846, PR #1851).
+# Use --git-common-dir: in a linked worktree git reads info/exclude from the
+# shared common dir, not from --absolute-git-dir. Prefer --path-format=absolute
+# (git >= 2.31); older git gives a path relative to cwd.
 git_dir="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || git_dir=""
 if [ -z "$git_dir" ]; then
   git_dir="$(git rev-parse --git-common-dir 2>/dev/null)" || {

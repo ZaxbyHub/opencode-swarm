@@ -58,16 +58,12 @@ if ! git rev-parse --verify --quiet "$mb^{commit}" >/dev/null 2>&1; then
   exit 2
 fi
 
-# Scan tracked added lines only, minus diff file headers: "+++ b/<path>" also
-# starts with '+', so a path holding a marker word would hit. A header can ONLY
-# sit between "diff --git" and that file's first "@@", and content never yields
-# either line (it is prefixed +/-/space), so anchor on that span. A content-only
-# match, or "follows a '--- ' line", is spoofable by added "++ b/..." text or a
-# removed "-- ..." line.
-# zmem #309: the four bare-word markers need word boundaries on BOTH sides, or
-# names like ZMEM_MODEL_AUTODOWNLOAD hit. Keep s? on the first one so its plural
-# ("<marker>s:") still hits. Long-form markers stay unbounded: the "!" or the
-# identifier tail already discriminates.
+# Scan tracked added lines only, minus diff file headers: a "+++ b/<path>" can hold
+# a marker word. A header sits only between "diff --git" and the first "@@", and
+# content never yields these lines, so anchor on that span (a content match is
+# spoofable). The four bare-word markers need word boundaries on BOTH sides, or
+# names like ZMEM_MODEL_AUTODOWNLOAD hit. Keep s? on the first one for its plural
+# ("<marker>s:"). Long-form markers stay unbounded.
 # Markers are built from quoted halves so this script's diff cannot trip the gate.
 bare_word_markers='TO''DOs?|FIX''ME|XX''X|HA''CK'
 long_form_markers='NotImple''mented|raise NotImple''mentedError|unimple''mented!|to''do!'

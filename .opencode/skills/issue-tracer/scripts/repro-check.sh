@@ -189,9 +189,8 @@ has_bad_control() {
   fi
   [ "${matches:-0}" -gt 0 ]
 }
-# POSIX pathnames may contain tabs/newlines, but trace paths are also rendered
-# in diagnostics. Reject every C0/DEL byte at the checkpoint boundary so an
-# ANSI escape or other control byte cannot become terminal-visible evidence.
+# Trace paths are rendered in diagnostics, so reject every C0/DEL byte: a control
+# byte must not become terminal-visible evidence.
 has_bad_path() {
   has_bad_control "$1"
 }
@@ -202,10 +201,8 @@ is_inside_root() {
   return 0
 }
 
-# Resolve a repo-relative path refusing a symlink/junction in ANY component:
-# `-f`, `cp` and `git hash-object` follow links, so a link leaf could freeze
-# outside bytes and report a false match. Walk from the canonical repo root so a
-# symlinked checkout path does not weaken the component checks.
+# Resolve a repo-relative path refusing a symlink/junction in ANY component: a
+# link leaf could freeze outside bytes. Walk from the canonical repo root.
 repo_path_safe() {
   local rel="$1" current part
   is_inside_root "$rel" || return 1
@@ -229,10 +226,8 @@ repo_file_safe() {
 }
 issue_traces_base="$root_real/.agents/issue-traces"
 
-# Path-only preflight: trace_dir (default or --trace-dir override) must be
-# textually rooted at <repo>/.agents/issue-traces/ before we touch the
-# filesystem. Runs before any mkdir/write, so a caller cannot point the
-# script at an arbitrary path via that flag.
+# Path-only preflight, before any write: trace_dir must be textually rooted at
+# <repo>/.agents/issue-traces/.
 validate_trace_dir_prefix() {
   has_bad_path "$trace_dir" && {
     echo "repro-check: --trace-dir cannot contain control bytes" >&2
@@ -247,10 +242,8 @@ validate_trace_dir_prefix() {
   esac
 }
 
-# Symlink-escape guard: resolve the deepest EXISTING ancestor of trace_dir
-# (it may not exist yet) and require it to land inside the repo root. Must
-# run before any mkdir -p, since mkdir -p happily follows an existing
-# symlinked ancestor before any later check on the final path can catch it.
+# Symlink-escape guard: the deepest EXISTING ancestor of trace_dir must land
+# inside the repo root. Run it before mkdir -p, which follows a symlink.
 refuse_ancestor_symlink_escape() {
   local check="${1:-$trace_dir}" resolved parent
   while :; do
@@ -275,10 +268,8 @@ refuse_ancestor_symlink_escape() {
   esac
 }
 
-# Post-mkdir, strict resolution check: once a path under trace_dir exists,
-# its pwd -P form must land inside <repo-root>/.agents/issue-traces/. Also
-# refuses the path itself being a symlink (created between the ancestor
-# check above and this call).
+# Post-mkdir check: the pwd -P form of a path under trace_dir must land inside
+# <repo-root>/.agents/issue-traces/, and the path itself must not be a symlink.
 require_contained() {
   local dir="$1" resolved
   [ -e "$dir" ] || return 0
@@ -351,13 +342,10 @@ manifest_for() { trace_for; printf '%s\n' "$trace_dir/repro/checkpoint.manifest"
 
 # Manifest integrity, shared by `checkpoint` and `verify-checkpoint`: line 1 is
 # the version header AND the data-row count; rows have exactly 10 TAB fields;
-# seq runs 1..N. The count matters because seq alone accepts any prefix:
-# truncation would drop checks and un-freeze their paths for re-baselining. The
-# legacy `... v1` header without `rows=` is REJECTED (writing it would bypass).
-# A historical AMEND FORMAT_ONLY reason is accepted only by verification and a
-# later, newly reasoned amendment; do_checkpoint never accepts it as new.
-# Tamper-EVIDENCE only: renumbering plus restamping the count, or deleting and
-# re-running `checkpoint`, still passes. It catches partial writes and hand edits.
+# seq runs 1..N. The count matters because seq alone accepts a truncated file.
+# The legacy `... v1` header without `rows=` is REJECTED. A historical AMEND
+# FORMAT_ONLY reason passes verification, but do_checkpoint never accepts it as
+# new. Tamper-EVIDENCE only: it catches partial writes and hand edits.
 validate_manifest() {
   local file="$1" allow_conflicts="${2:-}" allow_legacy_format_only="${3:-}" problem counts header
   trace_path_safe "$file" file || { echo "repro-check: checkpoint manifest missing or unsafe" >&2; exit 2; }
@@ -383,11 +371,9 @@ validate_manifest() {
       if ($3 ~ /[[:cntrl:]]/) { bad = "unsafe-path"; exit }
       if ($2 != "CHECKPOINT" && $2 != "AMEND") { bad = "kind " NR; exit }
       if (($2 == "CHECKPOINT" && $10 != "-") || ($2 == "AMEND" && $10 != "CHECK_WRONG" && $10 != "AC_CHANGED_BY_USER" && !(allow_legacy_format_only == "allow-legacy-format-only" && $10 == "FORMAT_ONLY"))) { bad = "reason " NR; exit }
-      # A pair is frozen by its first row; every later row for that exact
-      # (path, check-id) pair must be a reasoned AMEND. A path may legitimately
-      # carry multiple checks, so path alone is not an identity key here.
-      # Length-prefix the path so the composite key remains injective even if
-      # a legal path contains the awk SUBSEP byte.
+      # A pair is frozen by its first row; every later row for that exact (path,
+      # check-id) pair must be a reasoned AMEND. Length-prefix the path, so that
+      # the key stays injective even if a path contains the awk SUBSEP byte.
       pair = length($3) ":" $3 ":" $6
       if ($2 == "CHECKPOINT" && seen_pair[pair]) { bad = "duplicate " NR; exit }
       if ($2 == "AMEND" && !seen_pair[pair]) { bad = "orphan " NR; exit }
