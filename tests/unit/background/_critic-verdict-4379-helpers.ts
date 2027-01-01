@@ -67,6 +67,7 @@ export async function seedCriticRecord(
 	role: CriticRole,
 	child: string,
 	generation: number,
+	taskId = TASK,
 ): Promise<void> {
 	await recordPendingDelegation(directory, {
 		correlationId: child,
@@ -76,8 +77,8 @@ export async function seedCriticRecord(
 		callID: `call-${child}`,
 		normalizedAgent: role,
 		swarmPrefixedAgent: role,
-		planTaskId: TASK,
-		evidenceTaskId: TASK,
+		planTaskId: taskId,
+		evidenceTaskId: taskId,
 		workflowGeneration: generation,
 		workspace: captureWorkspaceSnapshot(directory),
 	});

@@ -63,7 +63,10 @@ describe('#4379 AC4: the latest coder round is the one that was dispatched last'
 		return now;
 	}
 
-	async function dispatchCoder(child: string, taskId: string): Promise<void> {
+	async function dispatchCoder(
+		child: string,
+		taskId: string | null,
+	): Promise<void> {
 		await recordPendingDelegation(directory, {
 			correlationId: child,
 			jobId: null,
@@ -146,7 +149,8 @@ describe('#4379 AC4: the latest coder round is the one that was dispatched last'
 		);
 	}
 
-	test('a leased notice of the older round does not pull the sounding board to the older task', async () => {
+	/** A repository with tasks 1.1 and 1.2 at Stage A; returns the one of 1.2. */
+	async function seedProject(): Promise<number> {
 		fixtureGit(directory, ['init'], 5_000);
 		fixtureGit(directory, ['config', 'user.email', 't@example.com'], 5_000);
 		fixtureGit(directory, ['config', 'user.name', 'Tests'], 5_000);
@@ -160,7 +164,11 @@ describe('#4379 AC4: the latest coder round is the one that was dispatched last'
 		await ensureSessionDrained(PARENT, directory);
 		await seedStageAPassed(directory, '1.1');
 		await seedStageAPassed(directory, '1.2');
-		const newerGeneration = await seedStageAPassed(directory, '1.2');
+		return seedStageAPassed(directory, '1.2');
+	}
+
+	test('a leased notice of the older round does not pull the sounding board to the older task', async () => {
+		const newerGeneration = await seedProject();
 		expect(newerGeneration).toBe(2);
 		await seedTwoRoundsAndLeaseOlderNotice();
 
@@ -173,18 +181,45 @@ describe('#4379 AC4: the latest coder round is the one that was dispatched last'
 		expect(bound?.workflowGeneration).toBe(newerGeneration);
 	});
 
-	test('rounds with the same dispatch time: the last one in the store order is used', async () => {
+	test('a newest round without a task leaves the sounding board unbound', async () => {
+		await seedProject();
 		at(1);
-		// The store sorts equal dispatch times by correlation id.
-		await dispatchCoder('ses-b', '1.2');
-		await dispatchCoder('ses-a', '1.1');
-		expect(findByCorrelationId(directory, 'ses-a')?.createdAt).toBe(
-			findByCorrelationId(directory, 'ses-b')!.createdAt,
-		);
+		await dispatchCoder(OLDER, '1.1');
+		at(2);
+		await dispatchCoder(NEWER, null);
+		releaseClock();
 
-		expect(findLatestCoderTaskForParentSession(directory, PARENT)).toEqual({
-			status: 'ok',
-			taskId: '1.2',
-		});
+		await dispatchSoundingBoard();
+
+		const unbound = findByCorrelationId(directory, SOUNDING_BOARD);
+		expect(unbound?.normalizedAgent).toBe('critic_sounding_board');
+		expect(unbound?.planTaskId).toBeNull();
+		expect(unbound?.evidenceTaskId).toBeNull();
 	});
+
+	// The store sorts equal dispatch times by correlation id: ses-0, ses-1, ...
+	for (const [name, tasks, expected] of [
+		['two tasks give no task', ['1.1', '1.2'], null],
+		['one task is used', ['1.1', '1.1'], '1.1'],
+		['a task after a round without a task gives no task', [null, '1.1'], null],
+		['a round without a task after a task gives no task', ['1.1', null], null],
+		['a third round does not undo a tie', ['1.1', '1.2', '1.2'], null],
+	] as const) {
+		test(`rounds with the same dispatch time: ${name}`, async () => {
+			at(1);
+			await dispatchCoder('ses-z-older', '1.3');
+			const tie = at(2);
+			for (const [index, task] of tasks.entries()) {
+				await dispatchCoder(`ses-${index}`, task);
+				expect(findByCorrelationId(directory, `ses-${index}`)?.createdAt).toBe(
+					tie,
+				);
+			}
+
+			expect(findLatestCoderTaskForParentSession(directory, PARENT)).toEqual({
+				status: 'ok',
+				taskId: expected,
+			});
+		});
+	}
 });

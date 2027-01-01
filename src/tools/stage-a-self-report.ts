@@ -340,8 +340,8 @@ function mayOwnLaterEdits(
  * delegation record's baseline re-derived with the fixed directory-aware
  * attribution shows real in-scope changes. Records the accepted mutation the
  * completion should have carried and returns the updated snapshot — or null
- * when nothing reconciles (record missing, later dispatch exists, baseline
- * unreadable, or genuinely no in-scope change). Fail-open, never throws.
+ * when nothing reconciles (record missing, another run may own later edits,
+ * baseline unreadable, or genuinely no in-scope change). Fail-open, never throws.
  *
  * Record resolution by shape: the settlement shape keys on the correlationId
  * embedded in the transition id; the terminal-booking shape keys on the

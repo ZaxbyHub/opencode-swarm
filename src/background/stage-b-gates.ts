@@ -117,7 +117,8 @@ function isVerdictCritic(role: string): boolean {
  * consumed and touches no evidence. A truncated answer keeps only its head, so a
  * later verdict can be lost: it is refused also when the head says APPROVED, as
  * the plan-critic approval does. The reason stays below the 240 characters that
- * the observer shows; {@link criticProofNote} has the explanation.
+ * the observer shows, so a long task id is cut; {@link criticProofNote} has the
+ * explanation.
  */
 function refuseCriticAnswer(
 	role: string,
@@ -135,11 +136,12 @@ function refuseCriticAnswer(
 			: verdict
 				? `verdict ${verdict}`
 				: 'no parseable verdict';
+	const task = taskId.length > 24 ? `${taskId.slice(0, 21)}...` : taskId;
 	return {
 		ok: false,
 		consumed: true,
 		...(empty ? { skipped: true, skipKind: 'capture_loss' as const } : {}),
-		reason: `background ${role} answer for task ${taskId} is not proof (${found}). Remedy: a new ${role} run that returns VERDICT: APPROVED`,
+		reason: `background ${role} answer for task ${task} is not proof (${found}). If the task waits for this gate: a new ${role} run that returns VERDICT: APPROVED`,
 	};
 }
 
@@ -152,7 +154,7 @@ export function criticProofNote(role: string): string {
 	const why =
 		role === 'critic'
 			? 'A MODE: ANALYZE answer has no such verdict and cannot be the proof.'
-			: 'UNNECESSARY, REPHRASE and RESOLVE are not approvals, also when the [SOUNDING_BOARD] notice shows UNNECESSARY as APPROVED (always-surface policy). For a blocked coder retry, approve_retry_sounding_board can record an APPROVED verdict that you already have.';
+			: 'UNNECESSARY, REPHRASE and RESOLVE are not approvals, also when the [SOUNDING_BOARD] notice shows UNNECESSARY as APPROVED (always-surface policy). Never use approve_retry_sounding_board for an answer that is not APPROVED.';
 	return `. ${why} The other gate proofs and the task state are unchanged.`;
 }
 

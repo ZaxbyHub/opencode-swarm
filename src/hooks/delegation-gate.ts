@@ -2181,7 +2181,7 @@ export async function forceRecordPlanCriticApproval(
  * without a persisted generation can not be bound and never qualifies), and
  * (b) durably ACCEPTED — `readDurableIngestionOutcome` must be `accepted`
  * (rejected / skipped / stale / legacy-unverifiable never prove a
- * consultation) and (c) still has its terminal text with the verdict APPROVED,
+ * consultation) and (c) still has its full terminal text with verdict APPROVED,
  * mirroring the mechanical path's `extractPlanCriticVerdict` requirement. An
  * accepted record whose text was compacted away proves nothing (#4379): older
  * versions stored a REJECTED verdict as accepted.
@@ -2239,8 +2239,10 @@ function proveSoundingBoardConsultation(
 		} else if (record.status !== 'completed' || !taskLess) {
 			continue;
 		}
-		const terminalText = record.terminalResult?.result.text;
-		if (extractPlanCriticVerdict(terminalText) !== 'APPROVED') continue;
+		// A truncated answer keeps only its head; a later verdict can be lost.
+		const answer = record.terminalResult?.result;
+		if (!answer || answer.truncated) continue;
+		if (extractPlanCriticVerdict(answer.text) !== 'APPROVED') continue;
 		// Retry-epoch binding: a consultation from an earlier epoch can not
 		// satisfy this epoch's requirement.
 		if (

@@ -174,6 +174,11 @@ describe('#4379: the record that stops a Stage A repair', () => {
 		expect(await repairWith({ ...other, finished: 5, updated: 5 })).toBe(false);
 	});
 
+	test('a closed record without a terminal result refuses the repair by its last update', async () => {
+		const other = { agent: 'docs', status: 'consumed', created: -5 };
+		expect(await repairWith({ ...other, updated: 15 })).toBe(false);
+	});
+
 	for (const agent of ['test_engineer', 'docs', 'designer']) {
 		test(`an older ${agent} run that finished after the round refuses the repair`, async () => {
 			const other = { agent, status: 'consumed', created: -5 };

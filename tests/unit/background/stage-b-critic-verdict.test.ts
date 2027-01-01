@@ -56,14 +56,19 @@ beforeEach(() => {
 afterEach(() => fixture.cleanup());
 
 function expectRemedy(notice: string, role: CriticRole): void {
-	expect(notice).toContain(`new ${role} run that returns VERDICT: APPROVED`);
+	expect(notice).toContain(
+		`If the task waits for this gate: a new ${role} run that returns VERDICT: APPROVED`,
+	);
+	expect(notice).not.toContain('Remedy:');
 	expect(notice).toContain('not proof');
 	expect(notice).not.toContain('Stage B');
 	expect(notice).not.toContain('test gate');
 	expect(notice).not.toContain('…');
 	if (role === 'critic_sounding_board') {
-		expect(notice).toContain('approve_retry_sounding_board');
 		expect(notice).toContain('UNNECESSARY');
+		expect(notice).toContain(
+			'Never use approve_retry_sounding_board for an answer that is not APPROVED.',
+		);
 	} else {
 		expect(notice).toContain('MODE: ANALYZE');
 		expect(notice).not.toContain('approve_retry_sounding_board');
@@ -94,6 +99,21 @@ describe('#4379 AC1: a critic answer that is not APPROVED is no gate proof', () 
 			expectRemedy(stored.notice, role);
 		});
 	}
+
+	test('the longest reason of a long task id is shown without a cut', async () => {
+		const role = 'critic_sounding_board';
+		const longTask = `1${'.12'.repeat(20)}`;
+		const generation = await seedStageAPassed(directory, longTask);
+		await seedCriticRecord(directory, role, 'ses_long', generation, longTask);
+
+		await deliver(directory, 'ses_long', TRUNCATED_APPROVED);
+
+		const { outcome, reason, notice } = storedOutcome(directory, 'ses_long');
+		expect(outcome).toBe('rejected');
+		expect(reason.length).toBeLessThan(240);
+		expect(reason).toContain(longTask.slice(0, 21));
+		expectRemedy(notice, role);
+	});
 
 	for (const role of CRITIC_ROLES) {
 		test(`an empty ${role} answer is a capture loss, stored as skipped`, async () => {

@@ -10562,9 +10562,9 @@ export type CompletionDelegationLookupResult =
  * but a host restart empties that map. The completion ingestion of a record
  * without a task is a no-op, so the sounding-board gate receipt never lands.
  *
- * This helper is the durable substitute: the LATEST DISPATCHED coder delegation
- * of the SAME parent session, the coder chain that the sounding board escalates.
- * Fail-closed: an uncertain store read yields `uncertain`; the caller keeps null.
+ * This helper is the durable substitute: the task of the LATEST DISPATCHED coder
+ * record of the SAME parent session. A round without a task, or a tie of tasks,
+ * gives null; an uncertain store read yields `uncertain`. The caller keeps null.
  */
 export function findLatestCoderTaskForParentSession(
 	directory: string,
@@ -10577,23 +10577,23 @@ export function findLatestCoderTaskForParentSession(
 	return { status: 'ok', taskId };
 }
 
-/** Task of the coder round dispatched last; equal times: last in store order.
- * `updatedAt` cannot decide this, a notice lease raises it (#4379). */
+/** Task of the coder round dispatched last; null: no task, or a tie of tasks. */
 export function latestDispatchedCoderTask(
 	records: readonly BackgroundDelegationRecord[],
 	parentSessionId: string,
 	notAfter = Number.POSITIVE_INFINITY,
 ): string | null {
-	let latest: { taskId: string; createdAt: number } | null = null;
+	let at = Number.NEGATIVE_INFINITY;
+	let task: string | null = null;
 	for (const record of records) {
 		if (record.normalizedAgent !== 'coder') continue;
 		if (record.parentSessionId !== parentSessionId) continue;
+		if (record.createdAt > notAfter || record.createdAt < at) continue;
 		const taskId = record.evidenceTaskId ?? record.planTaskId;
-		if (!taskId || record.createdAt > notAfter) continue;
-		if (latest && record.createdAt < latest.createdAt) continue;
-		latest = { taskId, createdAt: record.createdAt };
+		task = record.createdAt === at && taskId !== task ? null : taskId;
+		at = record.createdAt;
 	}
-	return latest?.taskId ?? null;
+	return task;
 }
 
 /**
