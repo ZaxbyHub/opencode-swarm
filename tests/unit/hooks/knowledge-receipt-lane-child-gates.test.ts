@@ -220,6 +220,7 @@ describe('the advice for a journal that child rows fill (#4364)', () => {
 				newReceiptLimit: 98_000,
 				hardLimit,
 				closingSession: () => PARENT,
+				alreadyClosed: () => false,
 				repairs: [],
 				repairKnowsMore: false,
 			});
@@ -275,6 +276,7 @@ describe('the advice for a journal that child rows fill (#4364)', () => {
 				newReceiptLimit: 100_000,
 				hardLimit,
 				closingSession: ({ session_id }) => session_id,
+				alreadyClosed: () => false,
 				repairs,
 				repairKnowsMore: false,
 			});

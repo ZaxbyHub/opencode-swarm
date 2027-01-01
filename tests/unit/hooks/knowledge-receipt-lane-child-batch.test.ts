@@ -365,6 +365,25 @@ describe('how long the parent of a child is kept (#4364)', () => {
 		expect(await liveTraces(directory, 'child-2')).toEqual(['child-2-trace']);
 	});
 
+	test('within one load a close frees the place of a child for a new one', async () => {
+		const directory = receiptProject('receipt-4364-place-');
+		_internals.maxSessionParents = 1;
+		await showChild(directory, 'old', PARENT);
+		await closePhase(directory);
+		await showChild(directory, 'new', PARENT);
+		const original = _internals.buildParentIndex;
+		const sizes: number[] = [];
+		_internals.buildParentIndex = (state) => {
+			sizes.push(state.sessionParents.size);
+			return original(state);
+		};
+		await liveTraces(directory, 'new');
+		// The load meets both children, with the close between them.
+		expect(sizes).toEqual([0, 1]);
+		await settle(directory, 0);
+		expect(parents(directory)).toEqual({ new: PARENT });
+	});
+
 	test('critical rows without a phase free their place, a contradiction does not', async () => {
 		const directory = receiptProject('receipt-4364-no-phase-');
 		_internals.maxSessionParents = 2;

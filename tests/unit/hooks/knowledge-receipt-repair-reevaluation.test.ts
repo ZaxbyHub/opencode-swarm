@@ -19,10 +19,7 @@ import {
 	queryLiveMemberships,
 } from '../../../src/hooks/knowledge-receipt-ledger.js';
 import { swarmState } from '../../../src/state.js';
-import { knowledge_recall } from '../../../src/tools/knowledge-recall.js';
-import { knowledge_receipt } from '../../../src/tools/knowledge-receipt.js';
 import { executePhaseComplete } from '../../../src/tools/phase-complete.js';
-import { executeRepairKnowledgeReceiptLedger } from '../../../src/tools/repair-knowledge-receipt-ledger.js';
 import { createIsolatedTestEnv } from '../../helpers/isolated-test-env.js';
 import {
 	JOURNAL,
@@ -40,10 +37,15 @@ import {
 	refusal,
 	repair,
 } from '../../helpers/receipt-repair-4364.js';
+import {
+	fileAnswer,
+	LESSON,
+	RECALL,
+	recall,
+	runRepair,
+	writeLesson,
+} from '../../helpers/receipt-repair-tools-4364.js';
 
-const LESSON = 'a1b2c3d4-e2e5-4184-9abc-def012345678';
-const RECALL =
-	/run knowledge_recall with a comprehensive query and repair_re_evaluation (\{.*?\})/;
 let cleanupEnv: () => void;
 
 beforeEach(() => {
@@ -58,48 +60,14 @@ afterEach(() => {
 	cleanupEnv();
 });
 
-const context = (directory: string) =>
-	({ directory, sessionID: 'architect', agent: 'architect' }) as never;
-
-const recall = async (
-	directory: string,
-	repair_re_evaluation?: unknown,
-): Promise<Record<string, unknown>> =>
-	JSON.parse(
-		String(
-			await knowledge_recall.execute(
-				{ query: 'receipt repair lesson', repair_re_evaluation },
-				context(directory),
-			),
-		),
-	);
-
 const answer = async (
 	directory: string,
 	trace_id: string,
 	id: string,
-): Promise<void> => {
-	const result = JSON.parse(
-		String(
-			await knowledge_receipt.execute(
-				{ trace_id, applied: [{ id, how: 'followed in this phase' }] },
-				context(directory),
-			),
-		),
-	);
-	expect(result).toMatchObject({ recorded: true });
-};
-
-const runRepair = (directory: string, task_id?: string, phase = PHASE) =>
-	executeRepairKnowledgeReceiptLedger(
-		{
-			phase,
-			session_id: 'architect',
-			task_id,
-			reason: 'the receipt journal is corrupt',
-		},
-		directory,
-	);
+): Promise<void> =>
+	expect(await fileAnswer(directory, trace_id, id)).toMatchObject({
+		recorded: true,
+	});
 
 const next = (directory: string, trace_id = 'next') =>
 	commitDisplayedMembership(directory, {
@@ -135,32 +103,6 @@ async function corruptAndFull(
 	_internals.journalHighBytes = 1_000;
 	_internals.journalLowBytes = 500;
 	return directory;
-}
-
-function writeLesson(directory: string): void {
-	fs.writeFileSync(
-		receiptFile(directory, 'knowledge.jsonl'),
-		`${JSON.stringify({
-			id: LESSON,
-			tier: 'swarm',
-			lesson: 'receipt repair lesson',
-			category: 'process',
-			tags: [],
-			scope: 'global',
-			confidence: 0.9,
-			status: 'established',
-			confirmed_by: [],
-			retrieval_outcomes: {
-				applied_count: 0,
-				succeeded_after_count: 0,
-				failed_after_count: 0,
-			},
-			schema_version: 2,
-			created_at: '2026-01-01T00:00:00.000Z',
-			updated_at: '2026-01-01T00:00:00.000Z',
-			directive_priority: 'critical',
-		})}\n`,
-	);
 }
 
 describe('a repaired journal above the new-receipt limit (#4364)', () => {
@@ -265,8 +207,7 @@ describe('a repaired journal above the new-receipt limit (#4364)', () => {
 					include_phase_closed: false,
 				}),
 			);
-			// A closed phase stays closed: the row of the recall blocks nothing there.
-			expect(open.memberships).toHaveLength(closed ? 0 : 1);
+			expect(open.memberships).toHaveLength(1);
 			if (closed) {
 				expect(
 					refusal(
@@ -335,7 +276,7 @@ describe('a repaired journal above the new-receipt limit (#4364)', () => {
 		expect(JSON.stringify(tried)).toContain('Phase 7 not found in plan.json');
 		expect(await runRepair(directory)).toMatchObject({ next_step: step });
 		expect(step).toContain(
-			'If the phase is not in the current plan, no supported step exists, and repeating the repair does not help.',
+			'If the phase is not in the current plan, no supported step exists until a plan has this phase again, and repeating the repair does not help.',
 		);
 	});
 

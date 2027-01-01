@@ -94,24 +94,24 @@ export async function largeJournal(directory: string): Promise<void> {
 	_internals.journalHighBytes = journalHighBytes;
 }
 
-/** Write a plan with phase 1 in progress and its only task done. */
-export function writePlan(directory: string, title: string): void {
+/** Write a plan with one phase in progress and its only task done. */
+export function writePlan(directory: string, title: string, phase = 1): void {
 	fs.writeFileSync(
 		receiptFile(directory, 'plan.json'),
 		JSON.stringify({
 			title,
 			swarm: 'default',
 			schema_version: '1.0.0',
-			current_phase: 1,
+			current_phase: phase,
 			phases: [
 				{
-					id: 1,
+					id: phase,
 					name: 'Receipts',
 					status: 'in_progress',
 					tasks: [
 						{
-							id: '1.1',
-							phase: 1,
+							id: `${phase}.1`,
+							phase,
 							status: 'completed',
 							size: 'small',
 							description: 'Finished work',
@@ -140,14 +140,15 @@ export function phaseProject(prefix: string): string {
 	return directory;
 }
 
-/** Close phase 1 through the real phase_complete tool. */
+/** Close a phase through the real phase_complete tool. */
 export async function completePhase(
 	directory: string,
 	sessionID: string,
+	phase = 1,
 ): Promise<Record<string, unknown>> {
 	return JSON.parse(
 		await executePhaseComplete(
-			{ phase: 1, sessionID, callerAgent: 'architect' },
+			{ phase, sessionID, callerAgent: 'architect' },
 			directory,
 			directory,
 		),

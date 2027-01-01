@@ -39,6 +39,8 @@ export interface JournalCapacity {
 	hardLimit: number;
 	/** The session whose phase_complete closes the row, when that is known. */
 	closingSession: (row: ReceiptMembership) => string | undefined;
+	/** The session closed this scope before, so a close of it moves nothing. */
+	alreadyClosed: (row: ReceiptMembership) => boolean;
 	/**
 	 * Repairs that keep the gates of their session shut until a recall. The
 	 * application gate reads all phases of a session, so the phase is no filter.
@@ -71,7 +73,9 @@ function groupByPhase(capacity: JournalCapacity): PhaseGroup[] {
 	for (const row of capacity.staying) {
 		const closer = capacity.closingSession(row);
 		// phase_complete takes a phase number, so a label without one is stuck.
-		const rowPhaseId = row.phase_id ?? extractPhaseIdFromLabel(row.phase);
+		const rowPhaseId = capacity.alreadyClosed(row)
+			? undefined
+			: (row.phase_id ?? extractPhaseIdFromLabel(row.phase));
 		const phaseId = closer === undefined ? undefined : rowPhaseId;
 		const session = closer ?? row.session_id;
 		const needsCloser = closer === undefined && rowPhaseId !== undefined;
@@ -181,5 +185,5 @@ export function describeFullJournal(capacity: JournalCapacity): string {
 		listed.length === 0
 			? ''
 			: ` That phase alone is not enough. Do the same for: ${listed.join('; ')}.`;
-	return `${stayText}. Next step for ${nameOf(first)}: ${makeRoom}in that session ${[...recallsOf(first), 'answer its open critical directives'].join(', ')}, run phase_complete for the phase, then run ${REPAIR}. An answer alone frees no space. phase_complete succeeds only in that session, for a phase of the current plan that has no unfinished tasks. If the phase is not in the current plan, no supported step exists, and repeating the repair does not help.${more}`;
+	return `${stayText}. Next step for ${nameOf(first)}: ${makeRoom}in that session ${[...recallsOf(first), 'answer its open critical directives'].join(', ')}, run phase_complete for the phase, then run ${REPAIR}. An answer alone frees no space. phase_complete succeeds only in that session, for a phase of the current plan that has no unfinished tasks. If the phase is not in the current plan, no supported step exists until a plan has this phase again, and repeating the repair does not help.${more}`;
 }

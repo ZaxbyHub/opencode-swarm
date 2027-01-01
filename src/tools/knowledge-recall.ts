@@ -29,6 +29,8 @@ interface KnowledgeRecallResult {
 	results: ScoredEntry[];
 	total: number;
 	trace_id?: string;
+	/** How to answer the receipts of a recall that ended a repair of a task. */
+	receipt_note?: string;
 	debug?: unknown;
 }
 
@@ -299,6 +301,10 @@ export const knowledge_recall: ReturnType<typeof createSwarmTool> =
 				total: scored.length,
 				trace_id,
 			};
+			if (repairReevaluation?.task_id && scored.length > 0) {
+				result.receipt_note =
+					'These receipts are for the whole phase, not for one task. Do not give task_id when you answer them with knowledge_receipt.';
+			}
 			if (wantDebug) result.debug = await computeKnowledgeDebug(directory);
 
 			return JSON.stringify(result);

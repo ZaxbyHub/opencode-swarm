@@ -664,14 +664,25 @@ step: the session and the phase to close. In that session, answer the open
 critical directives, run `phase_complete` for the phase, and then run the repair.
 If a repair of that session, in any phase, still waits for its re-evaluation, the
 first step is the `knowledge_recall` that ends it. Only that one recall may use the
-space between 28 MiB and 32 MiB, once for each repair. It is also accepted for a
-phase that the session already closed. The phase stays closed then, and the rows
-of that recall block no gate.
+space between 28 MiB and 32 MiB, once for each repair.
+
+That recall is also accepted for a phase that the session already closed, in whole
+or for some tasks. Its receipts belong to the whole phase and name no task, so do
+not give `task_id` in the answer. The critical directives among them need an answer
+before `phase_complete` can succeed for that phase again. The phase stays closed for
+all other new receipts. When the whole phase was closed before, a later close does
+not move the critical receipts of that recall: they stay in the journal, also after
+the answer. These are at most 20 small receipts for each repair, and each repair
+needs new damage to the journal. The texts about a full journal name no step for
+them.
+
 An answer alone frees no space. `phase_complete` succeeds only for a phase of the
-current plan without unfinished tasks. If the phase is not in the current plan, or
-if no phase close can free enough space, the text says that no supported step
-exists. To repeat the repair does not help then. A refused receipt does not always show which session must close the phase.
-Its text then tells the architect to run the repair once for an exact answer.
+current plan without unfinished tasks. If the phase is not in the current plan, no
+supported step exists until a plan has this phase again. If no phase close can free
+enough space, the text says that no supported step exists. In both cases, another
+repair does not help. A refused receipt does not always show which session must close
+the phase. Its text then tells the architect to run the repair once for an exact
+answer.
 
 Each process reads the archive files once, before it takes the receipt lock, and
 keeps an index of them in memory. The first receipt call takes longer as the

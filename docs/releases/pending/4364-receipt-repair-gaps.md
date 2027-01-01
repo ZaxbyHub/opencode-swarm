@@ -14,7 +14,10 @@
   read them, the sessions and phases of the dropped critical receipts. Some of those
   may already be answered or closed.
 - **Recall after a repair**: the `knowledge_recall` that ends a repair now also works
-  when critical receipts keep the journal above the limit for new receipts.
+  when critical receipts keep the journal above the limit for new receipts, and for
+  a phase that the session already closed. Its receipts belong to the whole phase:
+  answer them without `task_id`. The critical ones need an answer before
+  `phase_complete` can succeed for that phase again.
 - **Journals full of critical receipts**: the refusal and the repair result now
   name the session and the phase whose close frees space. They no longer advise a
   repair that moves nothing. At the 32 MiB limit, `phase_complete` no longer tells
@@ -39,7 +42,8 @@ No migration is required. Existing quarantine entries stay readable.
 
 - Critical child receipts from before this release name no parent, so they stay in
   the journal, with later critical receipts of the same child. So do receipts of a
-  child whose parent is unknown or contradictory, of a grandchild, and of a session that has gates of its own.
+  child whose parent is unknown or contradictory, of a grandchild, and of a session
+  that has gates of its own.
 - Receipts of a child stay when its architect session does not finish the phase
   itself, for example because a new architect session took over. Receipts that a
   child gets after the last close of the phase stay too.
@@ -55,6 +59,9 @@ No migration is required. Existing quarantine entries stay readable.
 - Receipts in the corrupt part of a journal are kept only in the quarantine copy,
   also those of other sessions. If the process is killed after the journal was
   replaced, nobody gets the warning about them. Look in the newest quarantine copy.
+- When a repair is for a phase that was closed in whole, the critical receipts of
+  its recall stay in the journal, also after the answer. These are at most 20 small
+  receipts for each repair.
 - The repair of a large corrupt journal takes time and memory: about 5.5 seconds and
   0.6 GB for 17.5 MiB, and about 41 seconds and 2.5 GB for 127 MiB. Other receipt
   calls time out meanwhile.

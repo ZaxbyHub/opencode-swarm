@@ -652,6 +652,14 @@ function findArchivedLifecycleForPhase(
 	return undefined;
 }
 
+/** The lifecycle of one scope, from the journal, else from the archive files. */
+const findLifecycle = (
+	state: LedgerState,
+	scope: Parameters<typeof findClosedLifecycleForPhase>[1],
+): PhaseLifecycle | undefined =>
+	findClosedLifecycleForPhase(state, scope) ??
+	findArchivedLifecycleForPhase(state, scope);
+
 /**
  * An archived row as it would be now if it had stayed live: a phase that was
  * closed after the row left the journal is closed for the row too.
@@ -1725,9 +1733,7 @@ function applyRecord(state: LedgerState, record: JournalRecord): void {
 		}
 		applyRecordPayload(state, record);
 	}
-	if (record.kind === 'checkpoint' || record.kind === 'phase_closed') {
-		state.parentIndex = undefined;
-	}
+	if (record.kind === 'phase_closed') state.parentIndex = undefined;
 }
 
 function applyRecordPayload(state: LedgerState, record: JournalRecord): void {
@@ -3872,23 +3878,16 @@ export async function commitDisplayedMembership(
 				session_id: input.session_id,
 				task_id: input.task_id,
 			};
-			const findLifecycle = (scope: typeof exactScope) =>
-				findClosedLifecycleForPhase(state, scope) ??
-				findArchivedLifecycleForPhase(state, scope);
 			const closedLifecycle =
-				findLifecycle(exactScope) ??
+				findLifecycle(state, exactScope) ??
 				(input.task_id !== undefined
-					? findLifecycle({ ...exactScope, task_id: undefined })
+					? findLifecycle(state, { ...exactScope, task_id: undefined })
 					: undefined);
-			const phaseClosed =
-				input.phase !== undefined &&
-				input.phase !== '' &&
-				ownCloseEventId(closedLifecycle) !== undefined;
-			// The recall that ends a repair of a closed phase must be accepted, or
-			// the gates of the session stay shut. Its rows are closed from the
-			// start, so they cannot open the phase again.
-			const closedByRepair =
-				phaseClosed && repairAnsweredBy(state, input) !== undefined;
+			// The recall that ends a repair must be accepted for a closed phase too,
+			// or the gates of the session stay shut. The repair blocked the whole
+			// phase, and a dropped directive can be of any task. So its rows are
+			// open and name no task: the phase needs an answer to them.
+			const endsRepair = repairAnsweredBy(state, input) !== undefined;
 			const trace = await openTrace(paths, state, input.trace_id);
 			for (const entry of input.entries) {
 				const existing = trace.membership(entry.entry_id);
@@ -3918,7 +3917,7 @@ export async function commitDisplayedMembership(
 					});
 					continue;
 				}
-				if (phaseClosed && !closedByRepair) {
+				if (input.phase && ownCloseEventId(closedLifecycle) && !endsRepair) {
 					throw new ReceiptStoreError(
 						'receipt_policy_rejected',
 						`cannot add receipt membership to closed lifecycle ${input.session_id}/${input.phase}`,
@@ -3930,7 +3929,7 @@ export async function commitDisplayedMembership(
 					session_id: input.session_id,
 					phase: input.phase,
 					phase_id: input.phase_id,
-					task_id: input.task_id,
+					task_id: endsRepair ? undefined : input.task_id,
 					agent: input.agent,
 					critical: entry.critical,
 					rank: entry.rank,
@@ -3942,7 +3941,6 @@ export async function commitDisplayedMembership(
 					source_link_id: input.source_link_id,
 					exposure_kind: exposureKind,
 					origin: 'v2',
-					...(closedByRepair ? { phase_closed_at: committedAt } : {}),
 				};
 				memberships.push(membership);
 				newMemberships.push(membership);
@@ -5603,6 +5601,8 @@ function explainFullJournal(
 	// this repair is one.
 	const architects = architectSessions(state);
 	if (repairSession) architects.add(repairSession);
+	// A full journal has many rows but few scopes, and a lookup reads all closes.
+	const closedScopes = new Map<string, boolean>();
 	return describeFullJournal({
 		staying,
 		repairs: [...state.repairUncertainties.values()],
@@ -5616,6 +5616,23 @@ function explainFullJournal(
 		closingSession: ({ session_id: session }) => {
 			const closer = provenParent(state, architects, session) ?? session;
 			return architects.has(closer) ? closer : undefined;
+		},
+		alreadyClosed: ({ phase, phase_id, session_id, task_id }) => {
+			// Only an architect session closes a phase for itself. The sessions of
+			// lane children can be many, and they need no lookup.
+			if (!architects.has(session_id)) return false;
+			const scope = {
+				phase,
+				phase_id: phase_id ?? extractPhaseIdFromLabel(phase),
+				session_id,
+				task_id,
+			};
+			const key = JSON.stringify(Object.values(scope));
+			const closed =
+				closedScopes.get(key) ??
+				ownCloseEventId(findLifecycle(state, scope)) !== undefined;
+			closedScopes.set(key, closed);
+			return closed;
 		},
 	});
 }
