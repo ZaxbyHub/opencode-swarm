@@ -2036,7 +2036,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/evidence/task-gate-repair.ts', 'src/evidence/task-gate-requirements.ts'],
 		writerCitations: [
-			'src/evidence/task-gate-requirements.ts:521 appendTaskGateRequirementsReceiptIfNeeded via atomicWriteFile (schemaVersion 1 records); :540 read-back before append',
+			'src/evidence/task-gate-requirements.ts:470 appendTaskGateRequirementsReceiptIfNeeded via writeAuthenticatedFiles (schemaVersion 1 records); :488 read-back before append; :530 authenticated pair write',
 			'src/evidence/task-gate-repair.ts:499 fileHandle.writeFile repaired evidence under withTaskEvidenceLock; :1006 atomicWriteFile; quarantine moves into task-gate-quarantine/ (:32-35)',
 		],
 		readerCitations: [

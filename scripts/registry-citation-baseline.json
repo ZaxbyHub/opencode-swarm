@@ -16,6 +16,83 @@
 			"note": "Pre-existing debt, not approved drift: \"validateAndRecordAttestation\" exists in src/hooks/guardrails/file-authority.ts but not inside :136 (attestations.writerCitations[0])."
 		},
 		{
+			"rowId": "background-delegations-fallback",
+			"file": "src/background/pending-delegations.ts",
+			"identifier": "listDelegationFallbacks",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"listDelegationFallbacks\" exists in src/background/pending-delegations.ts but not inside :10242 (background-delegations-fallback.readerCitations[0])."
+		},
+		{
+			"rowId": "background-delegations-fallback",
+			"file": "src/background/pending-delegations.ts",
+			"identifier": "readDelegationFallback",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"readDelegationFallback\" exists in src/background/pending-delegations.ts but not inside src/background/pending-delegations.ts:10230 (background-delegations-fallback.readerCitations[0])."
+		},
+		{
+			"rowId": "background-delegations-fallback",
+			"file": "src/background/pending-delegations.ts",
+			"identifier": "removeDelegationFallback",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"removeDelegationFallback\" exists in src/background/pending-delegations.ts but not inside :10426 (background-delegations-fallback.writerCitations[0])."
+		},
+		{
+			"rowId": "background-delegations-fallback",
+			"file": "src/background/pending-delegations.ts",
+			"identifier": "scanBackgroundCoderReservationsForAdmission",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"scanBackgroundCoderReservationsForAdmission\" exists in src/background/pending-delegations.ts but not inside src/background/pending-delegations.ts:11031 (background-delegations-fallback.readerCitations[1])."
+		},
+		{
+			"rowId": "background-delegations-fallback",
+			"file": "src/background/pending-delegations.ts",
+			"identifier": "scanDelegationFallbacksForRecovery",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"scanDelegationFallbacksForRecovery\" exists in src/background/pending-delegations.ts but not inside :10276 (background-delegations-fallback.readerCitations[0])."
+		},
+		{
+			"rowId": "background-delegations-fallback",
+			"file": "src/background/pending-delegations.ts",
+			"identifier": "writeBackgroundCoderReservations",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"writeBackgroundCoderReservations\" exists in src/background/pending-delegations.ts but not inside src/background/pending-delegations.ts:11053 (background-delegations-fallback.writerCitations[1])."
+		},
+		{
+			"rowId": "background-delegations-fallback",
+			"file": "src/background/pending-delegations.ts",
+			"identifier": "writeDelegationFallback",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"writeDelegationFallback\" exists in src/background/pending-delegations.ts but not inside src/background/pending-delegations.ts:10375 (background-delegations-fallback.writerCitations[0])."
+		},
+		{
+			"rowId": "background-delegations-ledger",
+			"file": "src/background/pending-delegations.ts",
+			"identifier": "appendRecord",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"appendRecord\" exists in src/background/pending-delegations.ts but not inside src/background/pending-delegations.ts:4774 (background-delegations-ledger.writerCitations[0])."
+		},
+		{
+			"rowId": "background-delegations-ledger",
+			"file": "src/background/pending-delegations.ts",
+			"identifier": "readDelegations",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"readDelegations\" exists in src/background/pending-delegations.ts but not inside src/background/pending-delegations.ts:4658 (background-delegations-ledger.readerCitations[0])."
+		},
+		{
+			"rowId": "background-delegations-ledger",
+			"file": "src/background/pending-delegations.ts",
+			"identifier": "scanDelegationsForRecovery",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"scanDelegationsForRecovery\" exists in src/background/pending-delegations.ts but not inside src/background/pending-delegations.ts:4673 (background-delegations-ledger.readerCitations[1])."
+		},
+		{
+			"rowId": "background-delegations-ledger",
+			"file": "src/background/pending-delegations.ts",
+			"identifier": "writeDurableFileSync",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"writeDurableFileSync\" exists in src/background/pending-delegations.ts but not inside src/background/pending-delegations.ts:2418 (background-delegations-ledger.writerCitations[1])."
+		},
+		{
 			"rowId": "close-session-outputs",
 			"file": "src/services/session-reflection.ts",
 			"identifier": "writeSessionReflection",
@@ -65,6 +142,13 @@
 			"note": "Pre-existing debt, not approved drift: \"writePhaseCouncilEvidence\" exists in src/tools/submit-phase-council-verdicts.ts but not inside src/tools/submit-phase-council-verdicts.ts:407 (council-evidence-files.writerCitations[0])."
 		},
 		{
+			"rowId": "council-evidence-files",
+			"file": "src/tools/write-final-council-evidence.ts",
+			"identifier": "executeWriteFinalCouncilEvidence",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"executeWriteFinalCouncilEvidence\" exists in src/tools/write-final-council-evidence.ts but not inside src/tools/write-final-council-evidence.ts:141 (council-evidence-files.writerCitations[1])."
+		},
+		{
 			"rowId": "council-round-state-attempts",
 			"file": "src/council/council-round-state.ts",
 			"identifier": "loadState",
@@ -112,6 +196,27 @@
 			"identifier": "knowledgeApplicationTransformScan",
 			"kind": "out-of-range",
 			"note": "Pre-existing debt, not approved drift: \"knowledgeApplicationTransformScan\" exists in src/hooks/knowledge-application-gate.ts but not inside src/hooks/knowledge-application-gate.ts:418 (knowledge-application-legacy.writerCitations[1])."
+		},
+		{
+			"rowId": "lean-turbo-evidence",
+			"file": "src/turbo/lean/evidence.ts",
+			"identifier": "writeLaneEvidence",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"writeLaneEvidence\" exists in src/turbo/lean/evidence.ts but not inside src/turbo/lean/evidence.ts:240 (lean-turbo-evidence.writerCitations[0])."
+		},
+		{
+			"rowId": "lean-turbo-evidence",
+			"file": "src/turbo/lean/evidence.ts",
+			"identifier": "writePhaseEvidence",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"writePhaseEvidence\" exists in src/turbo/lean/evidence.ts but not inside :293 (lean-turbo-evidence.writerCitations[0])."
+		},
+		{
+			"rowId": "lean-turbo-evidence",
+			"file": "src/turbo/lean/reviewer.ts",
+			"identifier": "writeReviewerEvidence",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"writeReviewerEvidence\" exists in src/turbo/lean/reviewer.ts but not inside src/turbo/lean/reviewer.ts:379 (lean-turbo-evidence.writerCitations[1])."
 		},
 		{
 			"rowId": "memory-sqlite",
@@ -373,6 +478,20 @@
 			"note": "Pre-existing debt, not approved drift: \"toolAfter\" exists in src/hooks/trajectory-logger.ts but not inside src/hooks/trajectory-logger.ts:469 (task-evidence-trajectory.writerCitations[0])."
 		},
 		{
+			"rowId": "task-gate-evidence",
+			"file": "src/evidence/task-gate-repair.ts",
+			"identifier": "atomicWriteFile",
+			"kind": "absent-from-file",
+			"note": "Pre-existing debt, not approved drift: \"atomicWriteFile\" does not occur anywhere in src/evidence/task-gate-repair.ts (cited as :1006 in task-gate-evidence.writerCitations[1])."
+		},
+		{
+			"rowId": "task-gate-evidence",
+			"file": "src/evidence/task-gate-requirements.ts",
+			"identifier": "readTaskGateRequirementsReceipts",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"readTaskGateRequirementsReceipts\" exists in src/evidence/task-gate-requirements.ts but not inside src/evidence/task-gate-requirements.ts:245 (task-gate-evidence.readerCitations[0])."
+		},
+		{
 			"rowId": "task-workflow-evidence",
 			"file": "src/council/council-evidence-writer.ts",
 			"identifier": "hasCouncilEvidenceAttempt",
@@ -385,6 +504,55 @@
 			"identifier": "writeCouncilEvidence",
 			"kind": "out-of-range",
 			"note": "Pre-existing debt, not approved drift: \"writeCouncilEvidence\" exists in src/council/council-evidence-writer.ts but not inside src/council/council-evidence-writer.ts:96 (task-workflow-evidence.writerCitations[1])."
+		},
+		{
+			"rowId": "task-workflow-evidence",
+			"file": "src/gate-evidence.ts",
+			"identifier": "getEvidencePath",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"getEvidencePath\" exists in src/gate-evidence.ts but not inside src/gate-evidence.ts:2428 (task-workflow-evidence.writeLimits.keyspaceBound)."
+		},
+		{
+			"rowId": "task-workflow-evidence",
+			"file": "src/gate-evidence.ts",
+			"identifier": "readTaskEvidence",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"readTaskEvidence\" exists in src/gate-evidence.ts but not inside src/gate-evidence.ts:3179 (task-workflow-evidence.readerCitations[0])."
+		},
+		{
+			"rowId": "task-workflow-evidence",
+			"file": "src/gate-evidence.ts",
+			"identifier": "readTaskEvidenceRaw",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"readTaskEvidenceRaw\" exists in src/gate-evidence.ts but not inside :3255 (task-workflow-evidence.readerCitations[0])."
+		},
+		{
+			"rowId": "task-workflow-evidence",
+			"file": "src/gate-evidence.ts",
+			"identifier": "readTaskEvidenceRaw",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"readTaskEvidenceRaw\" exists in src/gate-evidence.ts but not inside src/gate-evidence.ts:3255-3262 (task-workflow-evidence.readBound.citation)."
+		},
+		{
+			"rowId": "task-workflow-evidence",
+			"file": "src/gate-evidence.ts",
+			"identifier": "recordAgentDispatch",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"recordAgentDispatch\" exists in src/gate-evidence.ts but not inside :3135 (task-workflow-evidence.writerCitations[0])."
+		},
+		{
+			"rowId": "task-workflow-evidence",
+			"file": "src/gate-evidence.ts",
+			"identifier": "recordGateEvidence",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"recordGateEvidence\" exists in src/gate-evidence.ts but not inside :3022 (task-workflow-evidence.writerCitations[0])."
+		},
+		{
+			"rowId": "task-workflow-evidence",
+			"file": "src/gate-evidence.ts",
+			"identifier": "transitionTaskWorkflowEvidence",
+			"kind": "out-of-range",
+			"note": "Pre-existing debt, not approved drift: \"transitionTaskWorkflowEvidence\" exists in src/gate-evidence.ts but not inside src/gate-evidence.ts:2666 (task-workflow-evidence.writerCitations[0])."
 		},
 		{
 			"rowId": "telemetry-jsonl",
@@ -405,7 +573,7 @@
 			"file": "src/telemetry.ts",
 			"identifier": "rotateTelemetryIfNeeded",
 			"kind": "out-of-range",
-			"note": "Pre-existing debt, not approved drift: \"rotateTelemetryIfNeeded\" exists in src/telemetry.ts but not inside src/telemetry.ts:366 (telemetry-jsonl.writerCitations[2])."
+			"note": "Pre-existing debt, not approved drift: \"rotateTelemetryIfNeeded\" exists in src/telemetry.ts but not inside src/telemetry.ts:380 (telemetry-jsonl.writerCitations[2])."
 		},
 		{
 			"rowId": "version-check-cache",
