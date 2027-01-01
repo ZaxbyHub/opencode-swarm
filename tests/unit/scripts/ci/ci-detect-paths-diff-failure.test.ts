@@ -142,12 +142,19 @@ describe('detect-paths fails toward the full matrix', () => {
 		expect(run.stdout).not.toContain('::warning::');
 	});
 
-	test('a readable diff with a platform path selects the full matrix', () => {
-		const run = detect(repoWithChange('src/worktree/merge.ts'));
-		expect(run.status).toBe(0);
-		expect(run.outputs).toEqual(['touches-platform-paths=true']);
-		expect(run.stdout).not.toContain('::warning::');
-	});
+	// repro-check.sh stops processes in a different way on each system.
+	for (const file of [
+		'src/worktree/merge.ts',
+		'.opencode/skills/issue-tracer/scripts/repro-check.sh',
+		'tests/helpers/repro-deadline.ts',
+		'tests/unit/scripts/repro-check-own-group-macos.test.ts',
+	])
+		test(`a readable diff with ${file} selects the full matrix`, () => {
+			const run = detect(repoWithChange(file));
+			expect(run.status).toBe(0);
+			expect(run.outputs).toEqual(['touches-platform-paths=true']);
+			expect(run.stdout).not.toContain('::warning::');
+		});
 
 	test('a move out of a platform path selects the full matrix', () => {
 		const fixture = repoWithChange('src/worktree/merge.ts');

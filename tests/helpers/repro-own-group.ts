@@ -75,7 +75,7 @@ const STOP_SCENE = [
  * signalled: a target must hold the token of the scene in its own environment,
  * read again before the KILL.
  */
-function stopScene(token: string): void {
+export function stopScene(token: string): void {
 	const result = Bun.spawnSync({
 		cmd: bashCommand('-c', STOP_SCENE, 'sh', `REPRO_FIXTURE_TOKEN=${token}`),
 		cwd: process.cwd(),
@@ -129,9 +129,12 @@ export function nativeJobSurvives(pid: number, token: string): boolean {
 	return commandLine.includes(token);
 }
 
-const shellPath = (p: string) => JSON.stringify(p.replaceAll('\\', '/'));
+export const shellPath = (p: string) => JSON.stringify(p.replaceAll('\\', '/'));
 
-export function newScene(): Scene {
+/** A custom `check` gives the lines of check.sh; the default is issue 4279's. */
+export function newScene(
+	check?: (paths: Pick<Scene, 'token' | 'pidFile' | 'readyFile'>) => string[],
+): Scene {
 	const token = `repro-own-group-${crypto.randomUUID()}`;
 	const repo = canonicalMkdtemp('repro-owngroup-repo-');
 	roots.push(repo);
@@ -147,43 +150,45 @@ export function newScene(): Scene {
 	const record = `echo $! >> ${shellPath(pidFile)}`;
 	fs.writeFileSync(
 		path.join(repo, 'check.sh'),
-		[
-			'#!/usr/bin/env bash',
-			'echo "CHILD-EXIT=0"',
-			'# Head leg only: there .git is a directory. The base leg ends at once.',
-			'if [ -d .git ]; then',
-			'\t# Control: stays in the group of the check.',
-			`\tsleep ${FIXTURE_LIFE_S} &`,
-			`\t${record}`,
-			'\t# timeout makes its own group; its inner sleep goes with it.',
-			`\ttimeout ${FIXTURE_LIFE_S} sleep ${FIXTURE_LIFE_S} &`,
-			'\tparent=$!',
-			`\t${record}`,
-			'\tinner=',
-			'\tfor _ in $(seq 1 50); do',
-			'\t\tfor f in /proc/[0-9]*/ppid; do',
-			'\t\t\t{ read -r p < "$f"; } 2>/dev/null || continue',
-			'\t\t\t[ "$p" = "$parent" ] || continue',
-			'\t\t\tinner=${f%/ppid}',
-			'\t\t\tinner=${inner#/proc/}',
-			'\t\tdone',
-			'\t\t[ -n "$inner" ] && break',
-			'\t\tsleep 0.1',
-			'\tdone',
-			`\techo "$inner" >> ${shellPath(pidFile)}`,
-			'\t# Job control: each job below gets its own group.',
-			'\tset -m',
-			`\tsleep ${FIXTURE_LIFE_S} &`,
-			`\t${record}`,
-			`\t${shellPath(process.execPath)} -e 'setTimeout(()=>{},${FIXTURE_LIFE_S}000)/*${token}*/' &`,
-			`\t${record}`,
-			'\tset +m',
-			`\t: > ${shellPath(readyFile)}`,
-			`\tsleep ${FIXTURE_LIFE_S}`,
-			'fi',
-			'exit 0',
-			'',
-		].join('\n'),
+		(
+			check?.({ token, pidFile, readyFile }) ?? [
+				'#!/usr/bin/env bash',
+				'echo "CHILD-EXIT=0"',
+				'# Head leg only: there .git is a directory. The base leg ends at once.',
+				'if [ -d .git ]; then',
+				'\t# Control: stays in the group of the check.',
+				`\tsleep ${FIXTURE_LIFE_S} &`,
+				`\t${record}`,
+				'\t# timeout makes its own group; its inner sleep goes with it.',
+				`\ttimeout ${FIXTURE_LIFE_S} sleep ${FIXTURE_LIFE_S} &`,
+				'\tparent=$!',
+				`\t${record}`,
+				'\tinner=',
+				'\tfor _ in $(seq 1 50); do',
+				'\t\tfor f in /proc/[0-9]*/ppid; do',
+				'\t\t\t{ read -r p < "$f"; } 2>/dev/null || continue',
+				'\t\t\t[ "$p" = "$parent" ] || continue',
+				'\t\t\tinner=${f%/ppid}',
+				'\t\t\tinner=${inner#/proc/}',
+				'\t\tdone',
+				'\t\t[ -n "$inner" ] && break',
+				'\t\tsleep 0.1',
+				'\tdone',
+				`\techo "$inner" >> ${shellPath(pidFile)}`,
+				'\t# Job control: each job below gets its own group.',
+				'\tset -m',
+				`\tsleep ${FIXTURE_LIFE_S} &`,
+				`\t${record}`,
+				`\t${shellPath(process.execPath)} -e 'setTimeout(()=>{},${FIXTURE_LIFE_S}000)/*${token}*/' &`,
+				`\t${record}`,
+				'\tset +m',
+				`\t: > ${shellPath(readyFile)}`,
+				`\tsleep ${FIXTURE_LIFE_S}`,
+				'fi',
+				'exit 0',
+				'',
+			]
+		).join('\n'),
 	);
 	fs.chmodSync(path.join(repo, 'check.sh'), 0o755);
 	fs.writeFileSync(path.join(repo, 'subject.txt'), 'buggy\n');

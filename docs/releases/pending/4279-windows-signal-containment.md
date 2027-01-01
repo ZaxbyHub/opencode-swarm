@@ -50,6 +50,6 @@ None.
 - The stop of the process group did not change. It sends TERM first, and Git Bash passes TERM on
   to every process that Windows lists as a child of a native process in the group. Windows
   reuses process numbers, so in rare cases that can be an unrelated process.
-- A process outside the check's group can still stay alive after a deadline or a normal end, and
-  after a signal on Linux and macOS. #4349 tracks the deadline. #4371 tracks the other cases and
-  the TERM of the group stop.
+- A process outside the check's group can still stay alive after a normal end, and after a
+  signal on Linux and macOS. #4371 tracks these cases and the TERM of the group stop. The
+  deadline has its own release note (#4349).

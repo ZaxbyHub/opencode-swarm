@@ -305,7 +305,8 @@ jobs:
           # containment), the CLI/path-security automount paths (#3970), the lock
           # wrapper (stat and mtime of a lock folder),
           # the Windows folder-removal helper (moved out of src/worktree/),
-          # CI scripts, and the workflow files
+          # CI scripts, the issue-tracer scripts and their repro-* tests (they stop
+          # processes in a different way on each OS), and the workflow files
           # themselves. A diff or a search that fails is not "no match": it
           # selects the full matrix. The list goes to a file first so that each
           # exit status is read on its own: from grep, only 1 means no match.
@@ -317,7 +318,7 @@ jobs:
             echo "touches-platform-paths=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          grep -E '^(src/worktree/|src/turbo/|src/sandbox/|src/plan/|src/parallel/|src/knowledge/|src/lang/|src/memory/|src/evaluation/|src/tools/|src/cli/index\.ts|src/utils/(path-security|realpath-without-automount-hang|safe-lockfile|windows-lock-retry)\.ts|tests/helpers/autofs-mount-root\.ts|tests/unit/(cli/cleanup-guard-autofs-mount-root-bounds|utils/path-security-autofs-mount-root-bounds)\.test\.ts|scripts/|tests/fixtures/memory-recall-heldout/|runners/|\.github/workflows/)' "$paths_file" >/dev/null || match_status=$?
+          grep -E '^(src/worktree/|src/turbo/|src/sandbox/|src/plan/|src/parallel/|src/knowledge/|src/lang/|src/memory/|src/evaluation/|src/tools/|src/cli/index\.ts|src/utils/(path-security|realpath-without-automount-hang|safe-lockfile|windows-lock-retry)\.ts|tests/helpers/autofs-mount-root\.ts|tests/unit/(cli/cleanup-guard-autofs-mount-root-bounds|utils/path-security-autofs-mount-root-bounds)\.test\.ts|scripts/|tests/fixtures/memory-recall-heldout/|runners/|\.opencode/skills/issue-tracer/scripts/|tests/(helpers|unit/scripts)/repro-|\.github/workflows/)' "$paths_file" >/dev/null || match_status=$?
           if [ "$match_status" -eq 0 ]; then
             echo "touches-platform-paths=true" >> "$GITHUB_OUTPUT"
           elif [ "$match_status" -eq 1 ]; then
