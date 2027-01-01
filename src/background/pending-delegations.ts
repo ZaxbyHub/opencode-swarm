@@ -77,6 +77,7 @@ import {
 	withEvidenceLock,
 } from '../evidence/lock.js';
 import { validateSwarmPath } from '../hooks/utils.js';
+import { resolveHiveDataDir } from '../knowledge/hive-paths.js';
 import {
 	type PrWorkflowPersistedStateBase,
 	readPrWorkflowGateStateFromDisk,
@@ -6515,6 +6516,71 @@ function commitBackgroundSettlementHead(
 	);
 }
 
+/**
+ * #4240 R15: durable seal-intent marker. The settle transition writes this
+ * marker (keyed by correlationId and bound to the exact authority digest) BEFORE
+ * appendRecord and clears it once the head seal lands. A retry that finds an
+ * ABSENT head can then re-seal ONLY when the marker proves the interrupted
+ * trusted transition targeted this exact authority; otherwise it fails closed, so
+ * a legacy or altered headless terminal record can never mint authority out of
+ * workspace data.
+ */
+const SETTLEMENT_SEAL_INTENT_DIR = 'stage-b-settlement-seal-intent';
+
+function settlementSealIntentPath(
+	directory: string,
+	record: BackgroundDelegationRecord,
+): string {
+	const digest = createHash('sha256')
+		.update(backgroundSettlementAuthority(record))
+		.digest('hex');
+	// Tag by project root so two projects sharing a correlationId cannot collide.
+	const rootTag = createHash('sha256')
+		.update(fs.realpathSync(directory))
+		.digest('hex')
+		.slice(0, 16);
+	return path.join(
+		resolveHiveDataDir(),
+		SETTLEMENT_SEAL_INTENT_DIR,
+		`${rootTag}.${record.correlationId}.${digest}.json`,
+	);
+}
+
+function writeSettlementSealIntent(
+	directory: string,
+	record: BackgroundDelegationRecord,
+	operationId: string,
+): void {
+	const file = settlementSealIntentPath(directory, record);
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(
+		file,
+		`${JSON.stringify({
+			correlationId: record.correlationId,
+			operationId,
+			createdAtMs: Date.now(),
+		})}\n`,
+	);
+}
+
+function hasSettlementSealIntent(
+	directory: string,
+	record: BackgroundDelegationRecord,
+): boolean {
+	return fs.existsSync(settlementSealIntentPath(directory, record));
+}
+
+function clearSettlementSealIntent(
+	directory: string,
+	record: BackgroundDelegationRecord,
+): void {
+	try {
+		fs.unlinkSync(settlementSealIntentPath(directory, record));
+	} catch {
+		/* best effort */
+	}
+}
+
 function verifyBackgroundSettlementHead(
 	directory: string,
 	record: BackgroundDelegationRecord,
@@ -6601,7 +6667,14 @@ export async function updateCoderSettlement(
 					// re-signed (mirrors the ingestion policy at the re-seal site).
 					const priorBinding = backgroundSettlementBinding(directory, current);
 					if (!authenticatedHeadExists(priorBinding)) {
-						commitBackgroundSettlementHead(directory, current);
+						// #4240 R15: re-seal only when the durable seal-intent marker proves
+						// the interrupted trusted transition targeted this exact authority.
+						// A legacy or altered headless terminal record has no marker, so it
+						// fails closed instead of minting authority from workspace data.
+						if (hasSettlementSealIntent(directory, current)) {
+							commitBackgroundSettlementHead(directory, current);
+							clearSettlementSealIntent(directory, current);
+						}
 					}
 					result = current;
 					return;
@@ -6692,14 +6765,19 @@ export async function updateCoderSettlement(
 					updatedAt,
 				};
 				if (!RecordSchema.safeParse(next).success) return;
+				const sealsSettlement =
+					settlement.state === 'settled' || settlement.state === 'preserved';
+				// #4240 R15: record the seal intent BEFORE the ledger append, so a crash
+				// between appendRecord and the head seal is provably the interrupted
+				// trusted transition for this exact authority.
+				if (sealsSettlement)
+					writeSettlementSealIntent(directory, next, input.operationId);
 				appendRecord(directory, next);
 				// #4240 R2: anchor the durable settlement authority with an external
 				// head so the recovery consumer can reject forged/modified/replayed state.
-				if (
-					settlement.state === 'settled' ||
-					settlement.state === 'preserved'
-				) {
+				if (sealsSettlement) {
 					commitBackgroundSettlementHead(directory, next);
+					clearSettlementSealIntent(directory, next);
 				}
 				maybeCompactDelegationsLocked(directory);
 				result = next;

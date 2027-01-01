@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
@@ -39,7 +39,10 @@ afterEach(() => {
 	cleanupProject();
 });
 
-async function seedSettledBackgroundRound(taskId: string): Promise<void> {
+async function seedClaimedBackgroundRound(taskId: string): Promise<{
+	correlationId: string;
+	eventId: string;
+}> {
 	const correlationId = `ses-bg-${taskId}`;
 	const input: RecordPendingInput = {
 		correlationId,
@@ -81,6 +84,11 @@ async function seedSettledBackgroundRound(taskId: string): Promise<void> {
 	expect(terminal).not.toBeNull();
 	const claim = await claimCoderSettlement(directory, correlationId, eventId);
 	expect(claim?.disposition).toBe('claimed');
+	return { correlationId, eventId };
+}
+
+async function seedSettledBackgroundRound(taskId: string): Promise<void> {
+	const { correlationId, eventId } = await seedClaimedBackgroundRound(taskId);
 	const settled = await updateCoderSettlement(directory, correlationId, {
 		operationId: eventId,
 		state: 'settled',
@@ -143,12 +151,53 @@ describe('background settlement head rejection (FC-1)', () => {
 		expect(rejected).toEqual({ status: 'ok', settlement: null });
 	});
 
-	test('R7: a retry re-seals a settlement whose head seal was lost', async () => {
+	test('R7: a crash between append and seal is recovered by a marker-proven retry', async () => {
 		const taskId = '4240.2';
+		const { correlationId, eventId } = await seedClaimedBackgroundRound(taskId);
+		// Make the head seal throw so the record is appended but the seal never
+		// lands — the true crash window. The seal-intent marker (written before
+		// appendRecord) persists, proving the interrupted trusted transition.
+		const realRename = fs.renameSync;
+		const spy = spyOn(fs, 'renameSync').mockImplementation(((
+			from: fs.PathLike,
+			to: fs.PathLike,
+		) => {
+			if (String(to).includes('stage-b-evidence-heads'))
+				throw new Error('simulated seal crash');
+			return realRename(from, to);
+		}) as typeof fs.renameSync);
+		const crashed = await updateCoderSettlement(directory, correlationId, {
+			operationId: eventId,
+			state: 'settled',
+			observedFiles: [],
+			outcome: { kind: 'shared-root', result: 'ready' },
+		});
+		spy.mockRestore();
+		// The seal failure surfaces as a null result; the record is appended.
+		expect(crashed).toBeNull();
+		// A retry with the persisted marker re-seals the head.
+		const retried = await updateCoderSettlement(directory, correlationId, {
+			operationId: eventId,
+			state: 'settled',
+			observedFiles: [],
+			outcome: { kind: 'shared-root', result: 'ready' },
+		});
+		expect(retried?.coderSettlement?.state).toBe('settled');
+		expect(findSettlementHead()).toBeTruthy();
+		const settled = findLatestSettledBackgroundCoderSettlement(
+			directory,
+			taskId,
+		);
+		expect(settled.status).toBe('ok');
+		expect(settled.settlement?.correlationId).toBe(correlationId);
+	});
+
+	test('R16: a headless terminal record without a seal-intent marker fails closed', async () => {
+		const taskId = '4240.3';
 		const correlationId = `ses-bg-${taskId}`;
+		// A completed settle+ingestion clears the seal-intent marker after the seal.
 		await seedSettledBackgroundRound(taskId);
-		// Simulate the crash window: the record is terminal but the head seal never
-		// landed (appendRecord succeeded, commitBackgroundSettlementHead did not).
+		// Lose the head afterwards; no marker remains to prove an interrupted seal.
 		fs.unlinkSync(findSettlementHead());
 		const eventId = buildBackgroundCompletionEventId({
 			correlationId,
@@ -162,16 +211,11 @@ describe('background settlement head rejection (FC-1)', () => {
 			observedFiles: [],
 			outcome: { kind: 'shared-root', result: 'ready' },
 		});
+		// The retry returns the record but mints NO authority: the head stays absent.
 		expect(retried?.coderSettlement?.state).toBe('settled');
-		// The retry recovered the seal: the head exists again and verifies.
-		expect(findSettlementHead()).toBeTruthy();
-		const settled = findLatestSettledBackgroundCoderSettlement(
-			directory,
-			taskId,
-		);
-		expect(settled.status).toBe('ok');
-		// The recovered settlement is accepted and correct, not merely present.
-		expect(settled.settlement).not.toBeNull();
-		expect(settled.settlement?.correlationId).toBe(correlationId);
+		expect(() => findSettlementHead()).toThrow();
+		expect(
+			findLatestSettledBackgroundCoderSettlement(directory, taskId),
+		).toEqual({ status: 'ok', settlement: null });
 	});
 });
