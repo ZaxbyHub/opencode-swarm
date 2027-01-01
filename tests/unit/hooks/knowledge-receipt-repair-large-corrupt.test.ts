@@ -277,7 +277,9 @@ describe('a repair that stops (#4364)', () => {
 			const records = readJournal(directory).toString('utf8');
 			expect(records).toContain(repaired.repair_id as string);
 			// No temporary file is left.
-			expect(fs.readdirSync(`${directory}/.swarm`).join()).not.toContain('.tmp');
+			expect(fs.readdirSync(`${directory}/.swarm`).join()).not.toContain(
+				'.tmp',
+			);
 			await show(directory, { trace_id: 'next', session_id: 'other' });
 		});
 	}
