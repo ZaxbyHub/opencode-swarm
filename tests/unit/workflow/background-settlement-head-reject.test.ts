@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
@@ -129,6 +130,19 @@ function findSettlementHead(): string {
 	throw new Error('settlement head not found');
 }
 
+// The durable seal log (#4240 R18) for this fixture's project root.
+function settlementSealLogFile(): string {
+	const rootTag = createHash('sha256')
+		.update(fs.realpathSync(directory))
+		.digest('hex')
+		.slice(0, 16);
+	return path.join(
+		resolveHiveDataDir(),
+		'stage-b-settlement-seal-log',
+		`${rootTag}.jsonl`,
+	);
+}
+
 describe('background settlement head rejection (FC-1)', () => {
 	test('a tampered authenticated head cannot justify settlement recovery', async () => {
 		await seedSettledBackgroundRound('4240.1');
@@ -192,14 +206,17 @@ describe('background settlement head rejection (FC-1)', () => {
 		expect(settled.settlement?.correlationId).toBe(correlationId);
 	});
 
-	test('R16: a headless terminal record without a seal-intent marker fails closed', async () => {
+	test('R16: a headless terminal record with no seal proof fails closed', async () => {
 		const taskId = '4240.3';
 		const correlationId = `ses-bg-${taskId}`;
 		// A completed settle+ingestion consumes the seal-intent marker to a
-		// 'sealed' tombstone after the seal, so no live 'intent' remains.
+		// 'sealed' tombstone and writes a seal-log entry.
 		await seedSettledBackgroundRound(taskId);
-		// Lose the head afterwards; the tombstone proves the seal already landed.
+		// Remove the head AND the seal log so the record is genuinely headless with
+		// no durable evidence of an intended seal. The 'sealed' tombstone is not a
+		// live 'intent', so neither proof path applies.
 		fs.unlinkSync(findSettlementHead());
+		fs.unlinkSync(settlementSealLogFile());
 		const eventId = buildBackgroundCompletionEventId({
 			correlationId,
 			jobId: null,
@@ -220,10 +237,12 @@ describe('background settlement head rejection (FC-1)', () => {
 		).toEqual({ status: 'ok', settlement: null });
 	});
 
-	test('R17: a marker consumed by a successful re-seal cannot re-authorize a later headless retry', async () => {
+	test('R17: a crash between append and seal is recovered by the live intent marker', async () => {
 		const taskId = '4240.4';
 		const { correlationId, eventId } = await seedClaimedBackgroundRound(taskId);
-		// Crash the seal so the record is appended with a live 'intent' marker.
+		// Crash the seal at its rename step so the record is appended but the head
+		// never lands. The seal-log entry (written before the rename) and the live
+		// 'intent' marker both prove the interrupted transition.
 		const realRename = fs.renameSync;
 		const spy = spyOn(fs, 'renameSync').mockImplementation(((
 			from: fs.PathLike,
@@ -241,7 +260,7 @@ describe('background settlement head rejection (FC-1)', () => {
 		});
 		spy.mockRestore();
 		expect(crashed).toBeNull();
-		// The retry re-seals and consumes the marker to a 'sealed' tombstone.
+		// The retry re-seals via the live 'intent' marker and consumes it.
 		const resealed = await updateCoderSettlement(directory, correlationId, {
 			operationId: eventId,
 			state: 'settled',
@@ -250,9 +269,28 @@ describe('background settlement head rejection (FC-1)', () => {
 		});
 		expect(resealed?.coderSettlement?.state).toBe('settled');
 		expect(findSettlementHead()).toBeTruthy();
-		// Lose the head AGAIN after the successful re-seal. The tombstone now
-		// proves the seal already landed, so a further retry must NOT re-seal.
+		const settled = findLatestSettledBackgroundCoderSettlement(
+			directory,
+			taskId,
+		);
+		expect(settled.status).toBe('ok');
+		expect(settled.settlement?.correlationId).toBe(correlationId);
+	});
+
+	test('R18: a seal-log entry recovers a head lost after a successful seal', async () => {
+		const taskId = '4240.5';
+		const correlationId = `ses-bg-${taskId}`;
+		// A completed settle writes the seal-log entry and the head.
+		await seedSettledBackgroundRound(taskId);
+		// Lose the head. The seal-log entry — written before the head rename — is
+		// still durable, so the retry re-seals instead of failing closed.
 		fs.unlinkSync(findSettlementHead());
+		const eventId = buildBackgroundCompletionEventId({
+			correlationId,
+			jobId: null,
+			status: 'completed',
+			resultDigest: 'digest',
+		});
 		const retried = await updateCoderSettlement(directory, correlationId, {
 			operationId: eventId,
 			state: 'settled',
@@ -260,9 +298,12 @@ describe('background settlement head rejection (FC-1)', () => {
 			outcome: { kind: 'shared-root', result: 'ready' },
 		});
 		expect(retried?.coderSettlement?.state).toBe('settled');
-		expect(() => findSettlementHead()).toThrow();
-		expect(
-			findLatestSettledBackgroundCoderSettlement(directory, taskId),
-		).toEqual({ status: 'ok', settlement: null });
+		expect(findSettlementHead()).toBeTruthy();
+		const settled = findLatestSettledBackgroundCoderSettlement(
+			directory,
+			taskId,
+		);
+		expect(settled.status).toBe('ok');
+		expect(settled.settlement?.correlationId).toBe(correlationId);
 	});
 });

@@ -6505,10 +6505,80 @@ function backgroundSettlementAuthority(
 	);
 }
 
+function settlementSealLogPath(directory: string): string {
+	// Tag by project root so two projects sharing a correlationId cannot collide.
+	const rootTag = createHash('sha256')
+		.update(fs.realpathSync(directory))
+		.digest('hex')
+		.slice(0, 16);
+	return path.join(
+		resolveHiveDataDir(),
+		'stage-b-settlement-seal-log',
+		`${rootTag}.jsonl`,
+	);
+}
+
+// #4240 R18: durable seal log. Appended BEFORE the head rename so a committed
+// seal is distinguishable from an uncommitted intent across crashes and failed
+// writes: the log entry survives even if the head is later lost, so a surviving
+// 'intent' marker can never stand in for a seal that already committed.
+function appendSettlementSealLog(
+	directory: string,
+	record: BackgroundDelegationRecord,
+): void {
+	const digest = createHash('sha256')
+		.update(backgroundSettlementAuthority(record))
+		.digest('hex');
+	const file = settlementSealLogPath(directory);
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.appendFileSync(
+		file,
+		`${JSON.stringify({
+			correlationId: record.correlationId,
+			digest,
+			sealedAtMs: Date.now(),
+		})}\n`,
+	);
+}
+
+function hasSettlementSealLog(
+	directory: string,
+	record: BackgroundDelegationRecord,
+): boolean {
+	const digest = createHash('sha256')
+		.update(backgroundSettlementAuthority(record))
+		.digest('hex');
+	let lines: string[];
+	try {
+		lines = fs
+			.readFileSync(settlementSealLogPath(directory), 'utf8')
+			.split('\n');
+	} catch {
+		return false;
+	}
+	return lines.some((line) => {
+		if (!line.trim()) return false;
+		try {
+			const entry = JSON.parse(line) as {
+				correlationId: string;
+				digest: string;
+			};
+			return (
+				entry.correlationId === record.correlationId && entry.digest === digest
+			);
+		} catch {
+			return false;
+		}
+	});
+}
+
 function commitBackgroundSettlementHead(
 	directory: string,
 	record: BackgroundDelegationRecord,
 ): void {
+	// #4240 R18: log the seal BEFORE the head rename so the committed seal is
+	// durable independently of the head file.
+	appendSettlementSealLog(directory, record);
 	commitRecordHead(
 		backgroundSettlementBinding(directory, record),
 		backgroundSettlementRelPath(record),
@@ -6700,18 +6770,19 @@ export async function updateCoderSettlement(
 					// re-signed (mirrors the ingestion policy at the re-seal site).
 					const priorBinding = backgroundSettlementBinding(directory, current);
 					if (!authenticatedHeadExists(priorBinding)) {
-						// #4240 R15/R17: re-seal only when the durable seal-intent marker
-						// proves the interrupted trusted transition targeted this exact
-						// authority AND is still unconsumed ('intent'). A 'sealed'
-						// tombstone, a missing marker, or a marker for a different
-						// operation all fail closed, so neither a legacy/altered headless
-						// terminal record nor a stale marker can mint authority.
+						// #4240 R15/R17/R18: re-seal only with durable proof the seal was
+						// intended for this exact authority — a seal-log entry (a committed
+						// seal whose head was later lost) OR a live 'intent' marker matching
+						// the operationId (the appendRecord-to-seal crash window). A 'sealed'
+						// tombstone, a missing marker, or a mismatched operation all fail
+						// closed, so neither a legacy/altered headless terminal record nor a
+						// stale marker can mint authority.
 						const intent = readSettlementSealIntent(directory, current);
-						if (
+						const intentProves =
 							intent !== null &&
 							intent.state === 'intent' &&
-							intent.operationId === existing.operationId
-						) {
+							intent.operationId === existing.operationId;
+						if (hasSettlementSealLog(directory, current) || intentProves) {
 							commitBackgroundSettlementHead(directory, current);
 							consumeSettlementSealIntent(directory, current);
 						}
