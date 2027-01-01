@@ -17,6 +17,7 @@ import {
 	sceneEnv,
 	teardown,
 } from '../../helpers/repro-own-group';
+import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 /**
@@ -74,6 +75,7 @@ function newRun(name: string, ignoresTerm: boolean): Scene {
 		tmpRoot,
 		runPidFile: path.join(scratch, 'run.pid'),
 		bystanderPidFile: path.join(scratch, 'no-bystander.pid'),
+		errFile: path.join(scratch, 'run.err'),
 	};
 }
 
@@ -159,12 +161,7 @@ afterEach(() => {
 	const left = cleanupScenes();
 	for (const root of roots.splice(0)) {
 		try {
-			fs.rmSync(root, {
-				recursive: true,
-				force: true,
-				maxRetries: 20,
-				retryDelay: 100,
-			});
+			safeRmRecursive(root);
 		} catch {
 			left.fixtures.push(root);
 		}

@@ -12,6 +12,7 @@ import {
 	SCRIPT,
 	stopRun,
 } from './bounded-log';
+import { safeRmRecursive } from './safe-test-dir';
 import { canonicalMkdtemp } from './tmpdir';
 
 /**
@@ -246,6 +247,8 @@ export async function signalRun(
 			stdin: 'ignore',
 			stdout: 'ignore',
 			stderr: 'ignore',
+			// A backstop above its own life: it must never end before the verdict.
+			timeout: (FIXTURE_LIFE_S + 10) * 1000,
 		},
 	);
 	await waitFor(() => readPidFile(scene.bystanderPidFile) !== null, 10_000);
@@ -324,12 +327,7 @@ export function cleanupScenes() {
 	const fixtures: string[] = [];
 	for (const root of roots.splice(0)) {
 		try {
-			fs.rmSync(root, {
-				recursive: true,
-				force: true,
-				maxRetries: 20,
-				retryDelay: 100,
-			});
+			safeRmRecursive(root);
 		} catch {
 			fixtures.push(root);
 		}
