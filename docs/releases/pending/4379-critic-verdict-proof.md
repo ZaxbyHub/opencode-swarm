@@ -12,8 +12,8 @@
   are.
 - The parent notice and its replay name the critic, and the verdict or why none was
   read. They also name the remedy, if the task waits for the gate: a new run that
-  returns `VERDICT: APPROVED`. Before, the replay of an empty answer named the test
-  gate.
+  returns `VERDICT: APPROVED`. Before, an empty answer also recorded
+  the gate.
 - `approve_retry_sounding_board` no longer accepts an accepted sounding-board
   record whose answer text is gone or truncated. It refuses with
   `APPROVE_RETRY_CONSULTATION_REQUIRED`.
