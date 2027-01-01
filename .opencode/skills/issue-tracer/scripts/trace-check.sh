@@ -1539,7 +1539,6 @@ plan_owner_line() {
   rule_bad plan-owner-line "$msg"
 }
 
-# ---------------------------------------------------------------------------
 # Protocol 3.2.0 plan-critic loop rules (critic-gate.md). The live
 # 06-critic-review.md holds the latest raw reply (one "## Round N" heading);
 # earlier round K is 06-critic-review-round<K>.md. "rounds-carried: <n> from
@@ -1548,7 +1547,6 @@ plan_owner_line() {
 # ledger restarts at PC-1. plan_progress_recorded reads just the live file.
 # ladder_compute alone computes label, open set, consult, check age and grant;
 # phase 3, `ladder` and record-round.sh consume its output, never recompute it.
-# ---------------------------------------------------------------------------
 ROUND_HEADING_AWK='{ sub(/\r$/, "", $0) } /^## Round [0-9]+([ \t]*\(.*\))?[ \t]*$/ { print $3 + 0 }'
 
 # One pass over the round files; ENVIRON["LADDER_ROUNDS"] gives each argument's
@@ -1648,16 +1646,12 @@ LEDGER_SCAN_AWK='
 # Progress grammar, fields in order, lists being comma IDs or "none":
 # "progress: closed= narrowed= widened= reopened= new= new_on_unchanged=
 # open=<n> blocking_checks=".
-# Labels (critic-gate.md "Progress check"), from the second round of the trace:
-# STALLED when reopened, widened or new_on_unchanged is not none, or a check id is
-# in blocking_checks of this and the two prior rounds; else CONVERGING when open
-# is below the previous open (first judged round: the first reply's BLOCKING +
-# BOOKKEEPING count), or equal with a narrowed ID and no BLOCKING/BOOKKEEPING
-# new= ID; else STALLED. Classes always come from the round's own reply.
+# Labels, from the second round of the trace: see critic-gate.md "Progress check".
+# For the first judged round the previous open is the first reply's BLOCKING +
+# BOOKKEEPING count. Classes always come from the round's own reply.
 # Open(first) = first reply's BLOCKING and BOOKKEEPING IDs. Open(N) = Open(N-1)
-# + BLOCKING/BOOKKEEPING new= IDs + reopened= - closed= + IDs classed
-# BLOCKING/BOOKKEEPING in round N but not in closed= (reclassified up) - IDs
-# classed otherwise in round N.
+# + BLOCKING/BOOKKEEPING new= IDs + reopened= - closed= + IDs reclassified up in
+# round N but not in closed= - IDs classed otherwise in round N.
 LADDER_ENGINE_AWK='
   function bbk(c) { return c == "BLOCKING" || c == "BOOKKEEPING" }
   function trim(s) { sub(/^ +/, "", s); sub(/ +$/, "", s); return s }
@@ -2068,18 +2062,10 @@ pr_owner_grants() {
 
 # `trace-check.sh ladder --slug <slug> [--reply <path>]`: read-only loop report.
 # Exit 0 report, 1 history unreadable or incomplete (history-error line; other
-# lines still print), 2 usage or reply problem. Stable lines (record-round.sh
-# reads trace-dir, live-round, reply-round, reply-progress, history-error (the
-# plan-rounds-complete problems), label, unconsulted, breaker):
-#   ladder: trace-dir <dir>            ladder: rounds first=<a> last=<b> total=<b> carried=<n>[ from <slug>]
-#   ladder: live-round <N|none>        ladder: reply-round <K>     ladder: reply-progress <line|none>
-#   ladder: approve-rounds <list|none> ladder: label round <k> <NOT_JUDGED|CONVERGING|STALLED|ERROR>
-#   ladder: open round <k> <IDs|none>  ladder: unconsulted round <k> <IDs>
-#   ladder: check-age round <k> <checks>  ladder: approach round <k> MISSING (checks <list>)
-#   ladder: round-6-consult <present|MISSING|not-applicable>
-#   ladder: breaker round <k> grant <a-b option=<x>|MISSING>
-#   ladder: last-grant <a-b option=<x> rounds-since=<n>|none>   ladder: error <message>
-#   ladder: history-error <message>
+# lines still print), 2 usage or reply problem. Each line is "ladder: <key> ...",
+# printed below. Stable keys (record-round.sh reads them): trace-dir, live-round,
+# reply-round, reply-progress, history-error (the plan-rounds-complete problems),
+# label, unconsulted, breaker.
 ladder_report() {
   local p="" line
   if [ "$protocol_320" -ne 1 ]; then
