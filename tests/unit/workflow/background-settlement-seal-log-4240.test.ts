@@ -116,7 +116,7 @@ function settlementSealLogFile(): string {
 	);
 }
 
-describe('background settlement seal-log indeterminate state (R21)', () => {
+describe('background settlement seal-log indeterminate state (R21/R22)', () => {
 	test('an existing but unreadable seal log fails closed', async () => {
 		const taskId = '4240.10';
 		const { correlationId, eventId } = await seedClaimedBackgroundRound(taskId);
@@ -134,6 +134,37 @@ describe('background settlement seal-log indeterminate state (R21)', () => {
 		expect(crashed).toBeNull();
 		// The retry must NOT authorize recovery from the surviving intent: an
 		// indeterminate log is not proof that no seal was logged.
+		const retried = await updateCoderSettlement(directory, correlationId, {
+			operationId: eventId,
+			state: 'settled',
+			observedFiles: [],
+			outcome: { kind: 'shared-root', result: 'ready' },
+		});
+		expect(retried?.coderSettlement?.state).toBe('settled');
+		expect(() => findSettlementHead()).toThrow();
+		expect(
+			findLatestSettledBackgroundCoderSettlement(directory, taskId),
+		).toEqual({ status: 'ok', settlement: null });
+	});
+
+	test('R22: a malformed later log line fails closed', async () => {
+		const taskId = '4240.11';
+		const { correlationId, eventId } = await seedClaimedBackgroundRound(taskId);
+		// A clean settle logs the valid seal entry and consumes the marker.
+		const settled = await updateCoderSettlement(directory, correlationId, {
+			operationId: eventId,
+			state: 'settled',
+			observedFiles: [],
+			outcome: { kind: 'shared-root', result: 'ready' },
+		});
+		expect(settled?.coderSettlement?.state).toBe('settled');
+		// Append a malformed line AFTER the valid entry: the latest seal for the
+		// correlation is now indeterminate.
+		fs.appendFileSync(settlementSealLogFile(), '{not-json\n');
+		// Lose the head. Neither proof branch may authorize: the log-proof branch
+		// fails closed on the malformed line, and the intent-only branch sees an
+		// indeterminate log (and a consumed marker).
+		fs.unlinkSync(findSettlementHead());
 		const retried = await updateCoderSettlement(directory, correlationId, {
 			operationId: eventId,
 			state: 'settled',

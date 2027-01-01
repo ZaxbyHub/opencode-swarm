@@ -6571,7 +6571,9 @@ function hasSettlementSealLog(
 			if (entry.correlationId === record.correlationId)
 				latestDigest = entry.digest;
 		} catch {
-			/* skip a malformed line */
+			// #4240 R22: a malformed line makes the latest seal indeterminate —
+			// fail closed rather than letting an earlier entry stand as latest.
+			return false;
 		}
 	}
 	return latestDigest !== null && latestDigest === digest;
