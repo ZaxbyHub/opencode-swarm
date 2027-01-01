@@ -1530,11 +1530,16 @@ function archivedLifecycles(state: LedgerState): PhaseLifecycle[] {
 	);
 }
 
-/** Legacy rows of an unknown kind predate delegate injection. */
+/**
+ * True for a row that an architect session can have and a lane child cannot. A
+ * row of unknown kind can be an architect's. Only the architect can name a phase
+ * in a manual recall (repair re-evaluation).
+ */
 function isArchitectRow(row: ReceiptMembership): boolean {
 	return (
 		row.exposure_kind === 'architect_directive' ||
-		row.exposure_kind === 'legacy_unknown'
+		row.exposure_kind === 'legacy_unknown' ||
+		(row.exposure_kind === 'manual_recall' && row.phase !== undefined)
 	);
 }
 
@@ -3598,9 +3603,10 @@ export interface CommitDisplayedMembershipInput {
 	repair_re_evaluation?: ReceiptRepairReevaluationProof;
 	/**
 	 * Direct parent of the session, from a proven source (#4364). A phase close
-	 * by that parent releases the critical rows of this session.
+	 * by that parent releases the critical rows of this session. Null when two
+	 * sources disagree: the session then never counts as a lane child.
 	 */
-	parent_session_id?: string;
+	parent_session_id?: string | null;
 }
 
 export async function commitDisplayedMembership(
@@ -3708,9 +3714,10 @@ export async function commitDisplayedMembership(
 				newMemberships.push(membership);
 			}
 			if (newMemberships.length) {
-				const parent = input.parent_session_id?.trim();
+				const parent = input.parent_session_id;
 				const recordsParent =
-					parent &&
+					parent !== undefined &&
+					parent !== '' &&
 					parent !== input.session_id &&
 					newMemberships.some((row) => row.critical);
 				await appendRecord(

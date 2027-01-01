@@ -24,7 +24,7 @@ export const PARENT = 'architect';
 export const showChild = (
 	directory: string,
 	session: string,
-	parent: string | undefined,
+	parent: string | null | undefined,
 	input: Partial<CommitDisplayedMembershipInput> = {},
 ): Promise<ReceiptMembership[]> =>
 	show(directory, {

@@ -9,17 +9,30 @@ import {
 	drainKnowledgeInjectionWrites,
 	injectForDelegate,
 } from '../../../src/hooks/knowledge-injector.js';
+import { commitDisplayedMembership } from '../../../src/hooks/knowledge-receipt-ledger.js';
 import {
 	createPrWorkflowSessionResolver,
 	_internals as resolverInternals,
 } from '../../../src/hooks/pr-workflow-session-resolver.js';
-import { resetSwarmState } from '../../../src/state.js';
+import { resetSwarmState, swarmState } from '../../../src/state.js';
+import { knowledge_recall } from '../../../src/tools/knowledge-recall.js';
 import { createIsolatedTestEnv } from '../../helpers/isolated-test-env.js';
 import {
 	bootKnowledgeHost,
 	createKnowledgeProject,
 } from '../../helpers/knowledge-real-host.js';
-import { journalRecords } from '../../helpers/receipt-lane-child-4364.js';
+import {
+	closePhase,
+	journalRecords,
+	liveTraces,
+	settle,
+} from '../../helpers/receipt-lane-child-4364.js';
+import {
+	resetReceiptFixture,
+	unwrap,
+} from '../../helpers/receipt-ledger-4328.js';
+
+import { PHASE, writePlan } from '../../helpers/receipt-repair-4364.js';
 
 const resolverDefaults = { ...resolverInternals };
 const config = KnowledgeConfigSchema.parse({});
@@ -31,10 +44,13 @@ beforeEach(() => {
 	cleanupEnv = createIsolatedTestEnv().cleanup;
 	resetSwarmState();
 	directory = createKnowledgeProject();
+	writePlan(directory, 'Lane plan');
+	swarmState.activeAgent.set(CHILD, 'coder');
 });
 
 afterEach(async () => {
 	Object.assign(resolverInternals, resolverDefaults);
+	resetReceiptFixture();
 	await drainKnowledgeInjectionWrites(directory);
 	closeAllProjectDbs();
 	resetSwarmState();
@@ -101,13 +117,13 @@ describe('the direct parent of a session (#4364)', () => {
 		expect(await resolver.resolveParent('grandchild')).toBe('child');
 	});
 
-	test('is unknown when two sources disagree or a session names itself', async () => {
+	test('is contradictory when two sources disagree, and unknown for a loop', async () => {
 		const resolver = resolverFor(host({ loop: 'loop' }));
 		resolver.observeEvent(created('disputed', 'architect'));
 		await recordDelegation('disputed', 'architect-2');
 		expect(await resolver.resolveParent('disputed')).toBeNull();
-		expect(await resolver.resolveParent('loop')).toBeNull();
-		expect(await resolver.resolveParent(' ')).toBeNull();
+		expect(await resolver.resolveParent('loop')).toBeUndefined();
+		expect(await resolver.resolveParent(' ')).toBeUndefined();
 	});
 
 	test.each<[string, SessionGet]>([
@@ -126,9 +142,9 @@ describe('the direct parent of a session (#4364)', () => {
 		resolverInternals.parentLookupTimeoutMs = 20;
 		const get = mock<SessionGet>(answer);
 		const resolver = resolverFor(get);
-		expect(await resolver.resolveParent(CHILD)).toBeNull();
+		expect(await resolver.resolveParent(CHILD)).toBeUndefined();
 		now += 59_000;
-		expect(await resolver.resolveParent(CHILD)).toBeNull();
+		expect(await resolver.resolveParent(CHILD)).toBeUndefined();
 		expect(get).toHaveBeenCalledTimes(1);
 
 		// An event that arrives meanwhile counts at once.
@@ -204,6 +220,10 @@ describe('the injector records the parent of a delegate session (#4364)', () => 
 		await hook({}, childMessages());
 		expect(resolve).toHaveBeenCalledWith(CHILD);
 		expect(childRecord()?.session_parents).toEqual({ [CHILD]: 'architect' });
+		expect(await liveTraces(directory, CHILD)).toHaveLength(1);
+		await closePhase(directory);
+		await settle(directory, 8);
+		expect(await liveTraces(directory, CHILD)).toEqual([]);
 	});
 
 	test('the parent is not looked up for a directive that blocks no gate', async () => {
@@ -222,8 +242,8 @@ describe('the injector records the parent of a delegate session (#4364)', () => 
 		expect(childRecord()?.session_parents).toBeUndefined();
 	});
 
-	test.each<[string, () => Promise<string | null>]>([
-		['an unknown parent', async () => null],
+	test.each<[string, () => Promise<string | undefined>]>([
+		['an unknown parent', async () => undefined],
 		[
 			'a failed lookup',
 			async () => {
@@ -244,6 +264,56 @@ describe('the injector records the parent of a delegate session (#4364)', () => 
 		expect(JSON.stringify(output)).toContain('receipt lane lesson');
 		expect(childRecord()).toBeDefined();
 		expect(childRecord()?.session_parents).toBeUndefined();
+	});
+
+	test('a contradiction that shows up later stays recorded', async () => {
+		writeDirective('critical');
+		let parent: string | null = 'architect';
+		const hook = createKnowledgeInjectorHook(
+			directory,
+			config,
+			{},
+			undefined,
+			async () => parent,
+		);
+		await hook({}, childMessages());
+		parent = null;
+		await hook({}, childMessages());
+		parent = 'architect';
+		await hook({}, childMessages());
+		await closePhase(directory);
+		await settle(directory, 400);
+		expect(journalRecords(directory)[0]?.session_parents).toEqual({
+			[CHILD]: null,
+		});
+		expect(await liveTraces(directory, CHILD)).toHaveLength(3);
+	});
+
+	test('a recall in the child session does not make it an architect', async () => {
+		writeDirective('critical');
+		unwrap(
+			await commitDisplayedMembership(directory, {
+				trace_id: 'shown',
+				session_id: CHILD,
+				parent_session_id: 'architect',
+				exposure_kind: 'delegate_directive',
+				phase: PHASE,
+				entries: [{ entry_id: 'entry', critical: true }],
+			}),
+		);
+		const recalled = JSON.parse(
+			String(
+				await knowledge_recall.execute({ query: 'receipt lane lesson' }, {
+					directory,
+					sessionID: CHILD,
+					agent: 'coder',
+				} as never),
+			),
+		);
+		expect(recalled.total).toBe(1);
+		await closePhase(directory);
+		await settle(directory, 8);
+		expect(await liveTraces(directory, CHILD)).not.toContain('shown');
 	});
 
 	test('a directive that the architect shows a delegate has no parent', async () => {

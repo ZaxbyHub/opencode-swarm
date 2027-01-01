@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import { closeAllProjectDbs } from '../../../src/db/project-db.js';
+import { describeFullJournal } from '../../../src/hooks/knowledge-receipt-capacity.js';
 import {
 	_internals,
 	commitDisplayedMembership,
@@ -187,6 +188,33 @@ describe('the format that released versions read (#4364)', () => {
 });
 
 describe('the advice for a journal that child rows fill (#4364)', () => {
+	test('the closes of many children need space at the hard limit', () => {
+		const staying = Array.from({ length: 50 }, (_, index) => ({
+			trace_id: `trace-${index}`,
+			entry_id: 'entry',
+			session_id: `child-${index}`,
+			phase: PHASE,
+			phase_id: 1,
+			critical: true,
+		})) as never[];
+		const advice = (hardLimit: number) =>
+			describeFullJournal({
+				staying,
+				journalBytes: 100_000,
+				repairedBytes: 100_000,
+				neededBytes: 1_000,
+				limit: 98_000,
+				newReceiptLimit: 98_000,
+				hardLimit,
+				closingSession: () => PARENT,
+			});
+		// 50 closes and one answer take 51 KiB.
+		expect(advice(100_000 + 51 * 1024)).toContain(
+			'Next step for session "architect", phase 1 (50 receipts, ',
+		);
+		expect(advice(100_000 + 51 * 1024 - 1)).toContain('No supported step');
+	});
+
 	test('names the parent session, and that step frees the journal', async () => {
 		const directory = phaseProject('receipt-4364-child-advice-');
 		await show(directory, {

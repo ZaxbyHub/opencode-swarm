@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
+import { closeAllProjectDbs } from '../../../src/db/project-db.js';
 import {
 	_internals,
 	reconcilePhaseClose,
@@ -24,12 +25,17 @@ import {
 	unwrap,
 } from '../../helpers/receipt-ledger-4328.js';
 import {
+	completePhase,
 	journalSize,
 	PHASE,
+	phaseProject,
 	repair,
 } from '../../helpers/receipt-repair-4364.js';
 
-afterEach(resetReceiptFixture);
+afterEach(() => {
+	closeAllProjectDbs();
+	resetReceiptFixture();
+});
 
 describe('a parent session closes the phase of its lane children (#4364)', () => {
 	test('critical child rows leave the journal after grace, not before', async () => {
@@ -62,6 +68,9 @@ describe('a parent session closes the phase of its lane children (#4364)', () =>
 		await showChild(directory, 'two-parents', 'architect-2', {
 			trace_id: 'two-parents-later',
 		});
+		await showChild(directory, 'disputed', PARENT);
+		await showChild(directory, 'disputed', null, { trace_id: 'disputed-2' });
+		await showChild(directory, 'blank', '');
 		await showChild(directory, 'grandchild', 'mine');
 		await showChild(directory, 'architect-2', PARENT);
 		await show(directory, {
@@ -78,6 +87,8 @@ describe('a parent session closes the phase of its lane children (#4364)', () =>
 			'other-parent',
 			'no-parent',
 			'own-parent',
+			'disputed',
+			'blank',
 			'grandchild',
 			'architect-2',
 		]) {
@@ -126,25 +137,41 @@ describe('a parent session closes the phase of its lane children (#4364)', () =>
 			exposure_kind: 'architect_directive',
 			phase: 'Phase 8: Old',
 		});
+		await show(directory, {
+			trace_id: 'recalled-as-architect',
+			session_id: 'was-repairer',
+			exposure_kind: 'manual_recall',
+			phase: 'Phase 8: Old',
+		});
+		await show(directory, {
+			trace_id: 'unknown-kind',
+			session_id: 'was-unknown',
+			exposure_kind: 'legacy_unknown',
+			phase: 'Phase 8: Old',
+		});
 		await closePhase(directory, 'was-closer', 'Phase 9: Old', 9);
 		await settle(directory, 40);
 		expect(archiveText(directory)).toContain('"shown-as-architect"');
 		expect(archiveText(directory)).toContain('"was-closer"');
 		const journal = fs.readFileSync(receiptFile(directory, JOURNAL), 'utf8');
-		expect(journal).not.toContain('was-architect');
-		expect(journal).not.toContain('was-closer');
+		const architects = [
+			'was-architect',
+			'was-repairer',
+			'was-unknown',
+			'was-closer',
+		];
+		for (const session of architects) expect(journal).not.toContain(session);
 
-		for (const session of ['was-architect', 'was-closer', 'child']) {
+		for (const session of [...architects, 'child']) {
 			await showChild(directory, session, PARENT);
 		}
 		await closePhase(directory);
 		await settle(directory, 400);
-		expect(await liveTraces(directory, 'was-architect')).toEqual([
-			'was-architect-trace',
-		]);
-		expect(await liveTraces(directory, 'was-closer')).toEqual([
-			'was-closer-trace',
-		]);
+		for (const session of architects) {
+			expect(await liveTraces(directory, session)).toEqual([
+				`${session}-trace`,
+			]);
+		}
 		expect(await liveTraces(directory, 'child')).toEqual([]);
 	});
 });
@@ -308,10 +335,12 @@ describe('the recorded parents survive and stay bounded (#4364)', () => {
 		}
 	});
 
-	test('a crash between the parent record and the child record loses nothing', async () => {
-		const directory = receiptProject('receipt-4364-lane-crash-');
+	test('a crash before the child record: phase_complete runs again and releases', async () => {
+		const directory = phaseProject('receipt-4364-lane-crash-');
 		await showChild(directory, 'child', PARENT);
-		await closePhase(directory);
+		expect(await completePhase(directory, PARENT)).toMatchObject({
+			success: true,
+		});
 		// Drop the last record: the process stopped before it was written.
 		const file = receiptFile(directory, JOURNAL);
 		const lines = fs.readFileSync(file, 'utf8').trimEnd().split('\n');
@@ -319,7 +348,9 @@ describe('the recorded parents survive and stay bounded (#4364)', () => {
 		fs.writeFileSync(file, `${lines.slice(0, -1).join('\n')}\n`);
 		await settle(directory, 8);
 		expect(await liveTraces(directory, 'child')).toEqual(['child-trace']);
-		await closePhase(directory);
+		expect(await completePhase(directory, PARENT)).toMatchObject({
+			success: true,
+		});
 		await settle(directory, 8);
 		expect(await liveTraces(directory, 'child')).toEqual([]);
 	});

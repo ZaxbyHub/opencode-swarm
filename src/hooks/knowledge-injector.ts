@@ -689,10 +689,10 @@ export interface InjectForDelegateParams {
 	resolveSessionParent?: ResolveSessionParent;
 }
 
-/** Direct parent of a session, or null when it is not known. */
+/** Direct parent of a session: undefined when unknown, null when contradictory. */
 export type ResolveSessionParent = (
 	sessionId: string,
-) => Promise<string | null>;
+) => Promise<string | null | undefined>;
 
 export interface InjectForDelegateResult {
 	entries: RankedEntry[];
@@ -811,12 +811,12 @@ export async function injectForDelegate(
 			// Last step before the receipt lock, and only when a row can block a
 			// gate, because it may ask the host. An unknown parent is no error.
 			const parent = displayed.some((entry) => entry.critical)
-				? await params.resolveSessionParent?.(sessionId).catch(() => null)
+				? await params.resolveSessionParent?.(sessionId).catch(() => undefined)
 				: undefined;
 			const membership = await _internals.commitDisplayedMembership(directory, {
 				trace_id: search.trace_id,
 				session_id: sessionId,
-				...(parent ? { parent_session_id: parent } : {}),
+				parent_session_id: parent,
 				exposure_kind: 'delegate_directive',
 				phase: params.phase,
 				phase_id: params.phase_id,

@@ -248,12 +248,14 @@ export function createPrWorkflowSessionResolver(options: {
 	};
 
 	/**
-	 * The direct parent of a session, or null when it is unknown or when two
-	 * sources disagree (issue #4364). One hop only, bounded in time, never throws.
+	 * The direct parent of a session (issue #4364): undefined when it is unknown,
+	 * null when two sources disagree. One hop only, bounded in time, never throws.
 	 */
-	const resolveParent = async (sessionID: string): Promise<string | null> => {
+	const resolveParent = async (
+		sessionID: string,
+	): Promise<string | null | undefined> => {
 		const child = sessionID.trim();
-		if (!child) return null;
+		if (!child) return undefined;
 		const askHost = (unresolved.get(child) ?? 0) <= _internals.now();
 		try {
 			const observed = parents.get(child);
@@ -287,7 +289,7 @@ export function createPrWorkflowSessionResolver(options: {
 				_internals.now() + PARENT_LOOKUP_RETRY_MS,
 			);
 		}
-		return null;
+		return undefined;
 	};
 
 	return { observeEvent, resolve, resolveParent };

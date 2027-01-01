@@ -9,7 +9,7 @@ import type { ReceiptMembership } from './knowledge-receipt-ledger.js';
 
 /** Journal space reserved for the answer to one directive. */
 const ANSWER_BYTES = 1024;
-/** Journal space reserved for the close intent and the close of one task. */
+/** Journal space reserved to close one task of one session. */
 const CLOSE_BYTES = 1024;
 /** Longest list of further phases in one message. */
 const MAX_LISTED_GROUPS = 5;
@@ -38,8 +38,10 @@ interface PhaseGroup {
 	phaseId?: number;
 	rows: number;
 	bytes: number;
+	/** Each can need an answer, also a child's: the reviewer files those. */
 	entries: Set<string>;
-	tasks: Set<string | undefined>;
+	/** Each session and task gets its own close record. */
+	closes: Set<string>;
 }
 
 function groupByPhase(capacity: JournalCapacity): PhaseGroup[] {
@@ -59,19 +61,19 @@ function groupByPhase(capacity: JournalCapacity): PhaseGroup[] {
 			rows: 0,
 			bytes: 0,
 			entries: new Set(),
-			tasks: new Set(),
+			closes: new Set(),
 		};
 		group.rows++;
 		group.bytes += Buffer.byteLength(JSON.stringify(row), 'utf8') + 1;
 		group.entries.add(row.entry_id);
-		group.tasks.add(row.task_id);
+		group.closes.add(JSON.stringify([row.session_id, row.task_id]));
 		groups.set(key, group);
 	}
 	return [...groups.values()].sort((left, right) => right.bytes - left.bytes);
 }
 
 const closingBytes = (group: PhaseGroup): number =>
-	group.entries.size * ANSWER_BYTES + group.tasks.size * CLOSE_BYTES;
+	group.entries.size * ANSWER_BYTES + group.closes.size * CLOSE_BYTES;
 
 const nameOf = (group: PhaseGroup): string =>
 	`session ${JSON.stringify(group.session)}, phase ${group.phaseId} (${group.rows} receipts, ${group.bytes} bytes)`;
