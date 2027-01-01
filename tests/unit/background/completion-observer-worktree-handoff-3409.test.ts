@@ -1,5 +1,12 @@
 /** Issue #3409 — background completion must hand off foreground ownership before lane teardown. */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	setSystemTime,
+	test,
+} from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -443,7 +450,9 @@ describe('#3409 background worktree settlement handoff ordering', () => {
 				),
 			).toBe(true);
 		}
+		setSystemTime(Date.UTC(2100, 0, 1)); // past the 7-day hold (#4331)
 		await compactBackgroundDelegations(directory, { force: true });
+		setSystemTime();
 		const summary = findByCorrelationId(directory, CORRELATION_ID);
 		expect(summary).toBeDefined();
 		expect(summary?.taskChangeContext).toBeUndefined();

@@ -1,5 +1,12 @@
 /** Failure fences for issue #3409 background settlement handoff. */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	setSystemTime,
+	test,
+} from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -387,9 +394,11 @@ describe('#3409 background handoff refusal fences', () => {
 					),
 				).toBe(true);
 			}
+			setSystemTime(Date.UTC(2100, 0, 1)); // past the 7-day hold (#4331)
 			const compacted = await compactBackgroundDelegations(directory, {
 				force: true,
 			});
+			setSystemTime();
 			expect(compacted.status).toBe('compacted');
 			const summary = findByCorrelationId(directory, CORRELATION_ID);
 			expect(summary?.taskChangeContext).toBeUndefined();
