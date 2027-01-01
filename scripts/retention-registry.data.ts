@@ -4953,6 +4953,7 @@ export const EXEMPT_WRITER_MODULES: Readonly<Record<string, string>> = Object.fr
 	'src/utils/atomic-write.ts': 'canonical atomic-write helper — callers own the streams (issue #2035)',
 	'src/utils/bun-compat.ts': 'bunWrite Node-fallback helper — callers own the streams',
 	'src/evidence/task-file.ts': 'atomic-write adapter for evidence/{taskId}.json — rows task-workflow-evidence/council-evidence-files own the stream',
+	'src/evidence/authenticated-file.ts': 'authenticated-write adapter (writeAuthenticatedFiles/commitRecordHead, #4240) — rows citing these helpers own the streams; the per-binding lock DB under the hive app-data dir is a transient lock, not a durable stream',
 	'src/evidence/immutable-store.ts': 'writeImmutableArtifact executes on behalf of the evaluation-store row owners',
 	'src/workflow/workflow-wal-file.ts': 'WAL write helper — the workflow-wal-dirs row owns the streams',
 	'src/db/sqlite-loader.ts': 'bun:sqlite/node:sqlite loader (issue #1873) — DB rows own the streams',
