@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { extractPhaseLabelFromPlan } from '../../src/hooks/extractors.js';
 import {
 	_internals,
 	type RepairKnowledgeReceiptLedgerInput,
 	repairKnowledgeReceiptLedger,
 } from '../../src/hooks/knowledge-receipt-ledger.js';
 import { _internals as quarantine } from '../../src/hooks/knowledge-receipt-quarantine.js';
+import { savePlan, updateTaskStatus } from '../../src/plan/manager.js';
 import { executePhaseComplete } from '../../src/tools/phase-complete.js';
 import {
 	createConfig,
@@ -21,8 +23,10 @@ import {
 } from './receipt-ledger-4328.js';
 
 export const INDEX = 'knowledge-receipts-v2-quarantine.json';
-/** The label that phase_complete uses for phase 1 of `phaseProject`. */
+/** The label of phase 1 of `phaseProject` while its task is in progress. */
 export const PHASE = 'Phase 1: Receipts [IN PROGRESS]';
+/** The label that phase_complete uses for it after that. */
+export const DONE = 'Phase 1: Receipts [COMPLETE]';
 const quarantineDefaults = { ...quarantine };
 
 /** Call after `resetReceiptFixture`. */
@@ -94,7 +98,7 @@ export async function largeJournal(directory: string): Promise<void> {
 	_internals.journalHighBytes = journalHighBytes;
 }
 
-/** Write a plan with one phase in progress and its only task done. */
+/** Write a plan as it is after its only task ended: the phase is complete. */
 export function writePlan(directory: string, title: string, phase = 1): void {
 	fs.writeFileSync(
 		receiptFile(directory, 'plan.json'),
@@ -107,7 +111,7 @@ export function writePlan(directory: string, title: string, phase = 1): void {
 				{
 					id: phase,
 					name: 'Receipts',
-					status: 'in_progress',
+					status: 'complete',
 					tasks: [
 						{
 							id: `${phase}.1`,
@@ -123,6 +127,22 @@ export function writePlan(directory: string, title: string, phase = 1): void {
 			],
 		}),
 	);
+}
+
+/** Let the real writer store the plan, with the task of phase 1 in progress. */
+export async function startPlan(directory: string): Promise<void> {
+	const file = receiptFile(directory, 'plan.json');
+	const plan = JSON.parse(fs.readFileSync(file, 'utf8'));
+	plan.phases[0].status = 'in_progress';
+	plan.phases[0].tasks[0].status = 'in_progress';
+	fs.rmSync(file);
+	await savePlan(directory, plan);
+}
+
+/** End the task of phase 1 and return the label that the phase has then. */
+export async function finishTask(directory: string): Promise<string | null> {
+	const plan = await updateTaskStatus(directory, '1.1', 'completed');
+	return extractPhaseLabelFromPlan(plan, 1);
 }
 
 /** A project in which phase_complete can close phase 1. */

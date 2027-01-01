@@ -669,12 +669,18 @@ space between 28 MiB and 32 MiB, once for each repair.
 That recall is also accepted for a phase that the session already closed, in whole
 or for some tasks. Its receipts belong to the whole phase and name no task, so do
 not give `task_id` in the answer. The critical directives among them need an answer
-before `phase_complete` can succeed for that phase again. The phase stays closed for
+before `phase_complete` can succeed for that phase again, unless an earlier receipt
+of the same directive in this phase already has an answer. The phase stays closed for
 all other new receipts. When the whole phase was closed before, a later close does
 not move the critical receipts of that recall: they stay in the journal, also after
 the answer. These are at most 20 small receipts for each repair, and each repair
 needs new damage to the journal. The texts about a full journal name no step for
 them.
+
+The block that a repair sets holds for the phase number and the session. It stays
+when the plan gives the phase a new status or name, until the recall ends it. The
+repair and the recall accept each label with that number. A label without a number
+matches only itself.
 
 An answer alone frees no space. `phase_complete` succeeds only for a phase of the
 current plan without unfinished tasks. If the phase is not in the current plan, no

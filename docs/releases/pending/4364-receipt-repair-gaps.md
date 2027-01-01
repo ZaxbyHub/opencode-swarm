@@ -17,7 +17,11 @@
   when critical receipts keep the journal above the limit for new receipts, and for
   a phase that the session already closed. Its receipts belong to the whole phase:
   answer them without `task_id`. The critical ones need an answer before
-  `phase_complete` can succeed for that phase again.
+  `phase_complete` can succeed for that phase again, unless an earlier receipt of the
+  same directive in this phase already has an answer.
+- **Repair block after the last task**: the block that a repair sets until its recall
+  now stays when the last task of the phase ends. Before this change the new status in
+  the phase label hid the block, and `phase_complete` passed without the recall.
 - **Journals full of critical receipts**: the refusal and the repair result now
   name the session and the phase whose close frees space. They no longer advise a
   repair that moves nothing. At the 32 MiB limit, `phase_complete` no longer tells

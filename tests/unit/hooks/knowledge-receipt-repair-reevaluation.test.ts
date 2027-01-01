@@ -20,7 +20,6 @@ import {
 } from '../../../src/hooks/knowledge-receipt-ledger.js';
 import { swarmState } from '../../../src/state.js';
 import { executePhaseComplete } from '../../../src/tools/phase-complete.js';
-import { createIsolatedTestEnv } from '../../helpers/isolated-test-env.js';
 import {
 	JOURNAL,
 	receiptFile,
@@ -46,10 +45,7 @@ import {
 	writeLesson,
 } from '../../helpers/receipt-repair-tools-4364.js';
 
-let cleanupEnv: () => void;
-
 beforeEach(() => {
-	cleanupEnv = createIsolatedTestEnv().cleanup;
 	swarmState.knowledgeAckDedup.clear();
 	swarmState.gateDenialCounts.clear();
 });
@@ -57,7 +53,6 @@ beforeEach(() => {
 afterEach(() => {
 	closeAllProjectDbs();
 	resetReceiptFixture();
-	cleanupEnv();
 });
 
 const answer = async (
@@ -362,7 +357,7 @@ describe('a repaired journal above the new-receipt limit (#4364)', () => {
 			{ task_id: undefined },
 			{ task_id: '1.2' },
 			{ phase: undefined },
-			{ phase: 'Phase 1' },
+			{ phase: 'Phase 2' },
 			{ session_id: 'other' },
 		];
 		for (const change of wrong) {

@@ -3,7 +3,7 @@
  * closed in whole or for some tasks. Its directives need an answer, the phase
  * stays closed for other rows, and no text names a step that moves nothing.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import { closeAllProjectDbs } from '../../../src/db/project-db.js';
 import { DEFAULT_KNOWLEDGE_APPLICATION_CONFIG } from '../../../src/hooks/knowledge-application.js';
@@ -18,7 +18,6 @@ import {
 	queryLiveMemberships,
 	recordPhaseCloseIntent,
 } from '../../../src/hooks/knowledge-receipt-ledger.js';
-import { createIsolatedTestEnv } from '../../helpers/isolated-test-env.js';
 import {
 	closePhase,
 	journalRecords,
@@ -58,16 +57,10 @@ import {
 } from '../tools/_phase-complete-test-helpers.js';
 
 const NO_STEP = 'No supported step can free enough space';
-let cleanupEnv: () => void;
-
-beforeEach(() => {
-	cleanupEnv = createIsolatedTestEnv().cleanup;
-});
 
 afterEach(() => {
 	closeAllProjectDbs();
 	resetReceiptFixture();
-	cleanupEnv();
 });
 
 const critical = (
@@ -333,7 +326,7 @@ test('a repair of closed phase 1 while the plan is at phase 2, in enforce mode (
 	);
 	expect(recalled).toMatchObject({ total: 1 });
 	const [row] = await openRecallRows(directory);
-	expect(row).toMatchObject({ phase: PHASE, phase_id: undefined });
+	expect(row).toMatchObject({ phase: PHASE, phase_id: 1 });
 	await expect(gate()).rejects.toThrow('own-0:own-0');
 	const text = [0, 1, 2]
 		.map((index) => `KNOWLEDGE_APPLIED:own-${index}:own-${index}`)

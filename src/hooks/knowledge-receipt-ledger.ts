@@ -3055,15 +3055,29 @@ function rawSha256(value: Buffer | string): string {
 	return createHash('sha256').update(value).digest('hex');
 }
 
+/**
+ * The repair blocks that a phase and session meet. A label holds the status of
+ * the phase, which changes when its last task ends, so one number is one phase.
+ * A label without a number matches only itself.
+ */
 function overlappingRepairUncertainties(
 	state: LedgerState,
 	filters: {
 		phase?: string;
+		phase_id?: number;
 		session_id?: string;
 	},
 ): ReceiptRepairUncertainty[] {
+	const phaseId = filters.phase_id ?? receiptFilingPhaseId(filters.phase ?? '');
 	return [...state.repairUncertainties.values()].filter((uncertainty) => {
-		if (filters.phase && filters.phase !== uncertainty.phase) return false;
+		if (
+			filters.phase &&
+			filters.phase !== uncertainty.phase &&
+			(phaseId === undefined ||
+				receiptFilingPhaseId(uncertainty.phase) !== phaseId)
+		) {
+			return false;
+		}
 		if (filters.session_id && filters.session_id !== uncertainty.session_id) {
 			return false;
 		}
@@ -3258,17 +3272,17 @@ function repairAnsweredBy(
 	state: LedgerState,
 	input: ExposureInput,
 ): ReceiptRepairUncertainty | undefined {
-	if (!input.phase) return undefined;
-	const active = state.repairUncertainties.get(
-		repairUncertaintyKey(input.phase, input.session_id),
-	);
 	const proof = input.repair_re_evaluation;
-	return active &&
-		proof?.scope_complete &&
-		proof.repair_id === active.repair_id &&
-		(active.task_id === undefined || input.task_id === active.task_id)
-		? active
-		: undefined;
+	if (!input.phase || !proof?.scope_complete) return undefined;
+	// A journal of an older version can hold two blocks of one phase.
+	return overlappingRepairUncertainties(state, {
+		phase: input.phase,
+		session_id: input.session_id,
+	}).find(
+		(active) =>
+			proof.repair_id === active.repair_id &&
+			(active.task_id === undefined || input.task_id === active.task_id),
+	);
 }
 
 /**
@@ -3294,7 +3308,7 @@ async function commitExposure(
 		headAfter(rows.at(-1) as JournalRecord),
 		'repair_uncertainty_cleared',
 		{
-			phase: input.phase,
+			phase: repair.phase,
 			session_id: input.session_id,
 			task_id: input.task_id,
 			repair_id: repair.repair_id,
@@ -3457,6 +3471,8 @@ interface ReceiptRepairOutcome {
 	/** Receipts moved to the archive files by an oversized-journal recovery. */
 	archived_receipts?: number;
 	repair_id?: string;
+	/** Phase label of the block. A repeated repair can come with a newer label. */
+	phase?: string;
 	/** Task that the re-evaluation must name: the one of the first repair. */
 	task_id?: string;
 	salvage_through_seq: number;
@@ -3523,9 +3539,10 @@ async function replaceCorruptJournal(
 	);
 
 	const journalHash = rawSha256(raw);
-	const existing = salvaged.state.repairUncertainties.get(
-		repairUncertaintyKey(input.phase, input.session_id),
-	);
+	const [existing] = overlappingRepairUncertainties(salvaged.state, {
+		phase: input.phase,
+		session_id: input.session_id,
+	});
 	const fresh = emptyState(observations);
 	const checkpoint = makeCheckpoint(
 		fresh,
@@ -3627,6 +3644,7 @@ async function replaceCorruptJournal(
 		status: 'repaired_authority',
 		pending_re_evaluation: true,
 		repair_id: capture.repair_id,
+		phase: existing ? existing.phase : input.phase,
 		task_id: existing ? existing.task_id : input.task_id,
 		...(archivedReceipts > 0 ? { archived_receipts: archivedReceipts } : {}),
 		salvage_through_seq,
@@ -3715,7 +3733,11 @@ export async function repairKnowledgeReceiptLedger(
 							: ('validated_projection' as const),
 				pending_re_evaluation: overlaps.length > 0,
 				...(overlaps[0]
-					? { repair_id: overlaps[0].repair_id, task_id: overlaps[0].task_id }
+					? {
+							repair_id: overlaps[0].repair_id,
+							phase: overlaps[0].phase,
+							task_id: overlaps[0].task_id,
+						}
 					: {}),
 				...(recovered ? { archived_receipts: archivedReceipts } : {}),
 				salvage_through_seq: state.lastSeq,
@@ -3892,6 +3914,9 @@ export async function commitDisplayedMembership(
 			for (const entry of input.entries) {
 				const existing = trace.membership(entry.entry_id);
 				if (existing) {
+					// The rows of a recall that ended a repair have no task. A repeat of
+					// that call with its task is a conflict: the repair is over, so the
+					// call is a plain one now.
 					if (
 						existing.session_id !== input.session_id ||
 						existing.phase !== input.phase ||
@@ -3928,7 +3953,10 @@ export async function commitDisplayedMembership(
 					entry_id: entry.entry_id,
 					session_id: input.session_id,
 					phase: input.phase,
-					phase_id: input.phase_id,
+					// A repair can name the phase as "1", which no gate reads as a label.
+					phase_id:
+						input.phase_id ??
+						(endsRepair ? receiptFilingPhaseId(input.phase ?? '') : undefined),
 					task_id: endsRepair ? undefined : input.task_id,
 					agent: input.agent,
 					critical: entry.critical,
@@ -4937,6 +4965,7 @@ export async function queryLiveMemberships(
 		async (paths, state) => {
 			const overlaps = overlappingRepairUncertainties(state, {
 				phase: filters.phase,
+				phase_id: filters.phase_id,
 				session_id: filters.session_id,
 			});
 			if (overlaps.length > 0) {
