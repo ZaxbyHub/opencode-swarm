@@ -294,6 +294,23 @@ describe('the recorded parents survive and stay bounded (#4364)', () => {
 		});
 	});
 
+	test('a contradiction outlives the rows that showed it', async () => {
+		const directory = receiptProject('receipt-4364-lane-sticky-');
+		const noPhase = { phase: undefined, phase_id: undefined };
+		await showChild(directory, 'child', PARENT, noPhase);
+		await showChild(directory, 'child', 'architect-2', {
+			...noPhase,
+			trace_id: 'child-2',
+		});
+		await settle(directory, 8);
+		expect(await liveTraces(directory, 'child')).toEqual([]);
+
+		await showChild(directory, 'child', PARENT, { trace_id: 'later' });
+		await closePhase(directory);
+		await settle(directory, 400);
+		expect(await liveTraces(directory, 'child')).toEqual(['later']);
+	});
+
 	test('a child above the bound has no parent, so its row stays live', async () => {
 		const directory = receiptProject('receipt-4364-lane-bound-');
 		_internals.maxSessionParents = 1;

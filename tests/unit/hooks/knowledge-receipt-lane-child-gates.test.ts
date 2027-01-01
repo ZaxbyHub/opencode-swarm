@@ -134,6 +134,19 @@ describe('the gates after a parent closed the phase for a child (#4364)', () => 
 	});
 });
 
+test('a child can close the phase itself after the close by the parent was archived (#4364)', async () => {
+	const directory = receiptProject('receipt-4364-child-own-close-');
+	_internals.maxLiveClosedLifecycles = 0;
+	await showChild(directory, 'child', PARENT);
+	await closePhase(directory);
+	await settle(directory, 8);
+	await settle(directory, 8);
+	expect(journalRecords(directory)[0]?.payload).toMatchObject({
+		phase_lifecycle: [],
+	});
+	expect(await closePhase(directory, 'child')).not.toStartWith('parent-close:');
+});
+
 describe('the format that released versions read (#4364)', () => {
 	test('the parent is on the record envelope and nowhere in the payload', async () => {
 		const directory = receiptProject('receipt-4364-envelope-');

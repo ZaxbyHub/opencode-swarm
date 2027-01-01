@@ -37,6 +37,7 @@ import {
 	sha256,
 } from '../../helpers/receipt-repair-4364.js';
 
+// Large files are compared by hash: a diff of 4 MiB would take minutes.
 const MIB = 1024 * 1024;
 const CAPTURE = /^knowledge-receipts-v2-quarantine\.[a-f0-9]{64}\.jsonl$/;
 
@@ -100,7 +101,9 @@ describe('repair of a corrupt journal above 4 MiB (#4364)', () => {
 		expect(repaired.salvage_note).toContain('line 11');
 		expect(repaired.salvage_note).toContain('other sessions');
 		expect(repaired.salvage_note).not.toContain('No record of the journal');
-		expect(fs.readFileSync(receiptFile(directory, file))).toEqual(original);
+		expect(sha256(fs.readFileSync(receiptFile(directory, file)))).toBe(
+			sha256(original),
+		);
 		expect(indexEntries(directory)).toEqual([
 			expect.objectContaining({
 				schema_version: 2,
@@ -139,8 +142,8 @@ describe('repair of a corrupt journal above 4 MiB (#4364)', () => {
 		expect(repaired.salvage_through_seq).toBe(4);
 		expect(repaired.salvage_note).toContain('line 5');
 		expect(
-			fs.readFileSync(receiptFile(directory, captureName(original))),
-		).toEqual(original);
+			sha256(fs.readFileSync(receiptFile(directory, captureName(original)))),
+		).toBe(sha256(original));
 		await show(directory, { trace_id: 'next', session_id: 'other' });
 		expect(await knownTraces(directory)).toEqual([
 			'large-0',
@@ -173,8 +176,8 @@ describe('repair of a corrupt journal above 4 MiB (#4364)', () => {
 			[captureName(original), captureName(second)].sort(),
 		);
 		expect(
-			fs.readFileSync(receiptFile(directory, captureName(original))),
-		).toEqual(original);
+			sha256(fs.readFileSync(receiptFile(directory, captureName(original)))),
+		).toBe(sha256(original));
 		expect(
 			fs.readFileSync(receiptFile(directory, captureName(second))),
 		).toEqual(second);
@@ -203,8 +206,8 @@ describe('corruption of the first line (#4364)', () => {
 			'No record of the journal could be kept',
 		);
 		expect(
-			fs.readFileSync(receiptFile(directory, captureName(original))),
-		).toEqual(original);
+			sha256(fs.readFileSync(receiptFile(directory, captureName(original)))),
+		).toBe(sha256(original));
 		await show(directory, { trace_id: 'next', session_id: 'other' });
 		expect(await knownTraces(directory)).toEqual(['next']);
 	});
@@ -256,7 +259,7 @@ describe('a repair that stops (#4364)', () => {
 			const { directory, original } = await largeCorrupt('receipt-4364-stop-');
 			stop();
 			expect(refusal(await repair(directory))).toContain('power lost');
-			expect(readJournal(directory)).toEqual(original);
+			expect(sha256(readJournal(directory))).toBe(sha256(original));
 			resetQuarantineSeams();
 			const indexed = fs.existsSync(receiptFile(directory, INDEX))
 				? indexEntries(directory)
@@ -269,8 +272,8 @@ describe('a repair that stops (#4364)', () => {
 			}
 			expect(captures(directory)).toEqual([captureName(original)]);
 			expect(
-				fs.readFileSync(receiptFile(directory, captureName(original))),
-			).toEqual(original);
+				sha256(fs.readFileSync(receiptFile(directory, captureName(original)))),
+			).toBe(sha256(original));
 			expect(indexEntries(directory)).toEqual([
 				expect.objectContaining({ repair_id: repaired.repair_id }),
 			]);
@@ -313,7 +316,7 @@ describe('a repair that stops (#4364)', () => {
 			throw stopped;
 		};
 		expect(refusal(await repair(directory))).toContain('power lost');
-		expect(readJournal(directory).equals(original)).toBe(true);
+		expect(sha256(readJournal(directory))).toBe(sha256(original));
 		resetQuarantineSeams();
 		unwrap(await repair(directory));
 		await show(directory, { trace_id: 'next', session_id: 'other' });
