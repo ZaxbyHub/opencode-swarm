@@ -561,13 +561,14 @@ or the coverage-only skip above.
 
 **Decision: raise test limits in three test files.** In
 `delegation-gate-claim-partial-commit` the git child limit goes from 5 s to
-15 s, and the eight tests that set 30 s now set 90 s. In
+15 s, the eight tests that set 30 s now set 90 s, and "a claimant overtaken by
+the winner of another process" goes from 60 s to 110 s. In
 `pr-feedback-transition`, "mismatched handoff content is rejected fail-closed"
 goes from 15 s to 60 s. In `pr-subscriptions-checkpoint`, "hundreds of poll
 updates keep the store inside documented bounds" goes from 30 s to 90 s. The
 new limits apply on every OS. The change takes effect only with the repository
 owner's approval, recorded on the pull request that carries it; until that
-approval is given the pull request stays a draft and is not enqueued.
+approval is given the pull request is not enqueued.
 
 **Not raised.** The git child limits of `retry-sounding-board-manual` and
 `doc-only-evidence` (5 s) and of `tests/helpers/execute-journey-driver.ts`
@@ -613,11 +614,26 @@ fixture cleanup, which retries a held file for about 15 s before it fails
 poll test. 60 s is about 5 times the slowest passing reading of the handoff
 test.
 
+**The 110 s limit.** "A claimant overtaken by the winner of another process"
+runs the same five fixture children and then one claim worker, a Bun child with
+its own unchanged 20 s limit (`commitInGap` in
+`tests/helpers/scope-torn-read.ts`). The sum of these child limits was
+5 x 5 s + 20 s = 45 s under a 60 s test limit; it is now 5 x 15 s + 20 s = 95 s,
+which 60 s no longer holds. 110 s keeps the margin of 15 s, the same margin that
+90 s leaves over 75 s. That margin also has to hold the production git snapshots
+and the fixture cleanup named above, so it does not cover every worst case at
+once. No failed attempt is cited for this test. In the seven full merge-group
+runs created from 2026-12-31 21:03 to 2027-01-01 13:12 UTC (53037931356,
+53056163820, 53072447942, 53090147277, 53103553697, 53108672498, 53143343772),
+at the old limits, the whole file took 6.8 to 11.3 s on hosted Windows, from the
+job log timestamps, and passed with no timed-out attempt. The raise does not
+slow a passing run. It only lets a stalled one take longer before it fails.
+
 **The file limit still applies.** The hosted `unit` job stops the test process
 of each file after 180 s (`--kill-timeout 180000` in
-`.github/workflows/ci.yml`). Two tests that each use their 90 s reach it. The
-attempt then ends as `timed_out`, the job tries the file up to two more times,
-and after that the file fails the shard. The raise still helps: a passing test
+`.github/workflows/ci.yml`). Two tests that each use their 90 s or 110 s reach
+it. The attempt then ends as `timed_out`, the job tries the file up to two more
+times, and after that the file fails the shard. The raise still helps: a passing test
 of these files takes seconds (see the table), so one slow test now has room
 under the file limit, where its own limit failed it before. A runner that is
 slow for several tests of one file still fails. The Windows container lane
@@ -629,8 +645,9 @@ that reached their own limit. The `claim-partial-commit` child raise rests on
 `spawnSync git ETIMEDOUT` in four runs; as above, that text does not prove a
 slow child. The eight 90 s limits have no failed attempt of their own: this
 record cites none in which those tests reached 30 s. They are sized to hold
-five 15 s fixture children. Over 100 other test files also combine git
-children with 5 s or 10 s limits. Their failure history was not searched.
+five 15 s fixture children, and the 110 s limit follows from the same raise.
+Over 100 other test files also combine git children with 5 s or 10 s limits.
+Their failure history was not searched.
 
 **Rejected alternatives.** A faster fixture: where the time goes inside git on
 a slow Windows runner was not profiled. One retry when a git child dies far
@@ -651,8 +668,8 @@ reports.
 on this record. Profile the step first and bring a new record.
 
 **Rollback.** Restore the git child limit to 5 s, the eight tests to 30 s, the
-handoff test to 15 s and the poll test to 30 s. Keep the diagnostics and the
-probe fix.
+claimant test to 60 s, the handoff test to 15 s and the poll test to 30 s. Keep
+the diagnostics and the probe fix.
 
 ### Build concurrency
 
