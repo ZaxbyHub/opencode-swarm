@@ -33,9 +33,10 @@ None.
 ## Known caveats
 
 - After a signal on Windows, the runner takes some seconds longer to end, because it reads
-  the running processes several times. We measured about 4 to 6 seconds for this step, and up
-  to 13 seconds under heavy CPU load. A caller that sends TERM and then KILL must wait longer than
-  that. If not, the runner can end before it removes its disposable worktree and its temporary folder.
+  the running processes several times. We measured about 4 to 6 seconds for this step on a
+  quiet host, and up to 24 seconds under heavy CPU load. This is not an upper limit. A caller that
+  sends TERM and then KILL must leave enough time for it. If not, the runner can end before it
+  removes its disposable worktree and its temporary folder.
 - Some processes are not found, and no message tells you: a process that clears its environment
   (`env -i`), a suspended process, a chain of short-lived processes in which each one starts the
   next and ends before a scan can read it, and a native Windows process that another native
