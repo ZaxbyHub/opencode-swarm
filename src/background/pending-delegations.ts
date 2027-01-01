@@ -6592,11 +6592,15 @@ export async function updateCoderSettlement(
 				const existing = current?.coderSettlement;
 				if (!current || !existing) return;
 				if (existing.state === 'settled' || existing.state === 'preserved') {
-					// #4240 R7: the record is already terminal, but a crash between
+					// #4240 R7/R11: the record is already terminal, but a crash between
 					// appendRecord and commitBackgroundSettlementHead can leave the
-					// durable head missing or stale. Re-seal on retry so the initial
-					// missing seal is recoverable instead of permanently unauthenticated.
-					if (!verifyBackgroundSettlementHead(directory, current)) {
+					// durable head ABSENT. Re-seal only that proven crash window — an
+					// ABSENT head on a settled record. A present head (verifying or
+					// mismatched) is never re-sealed here: a mismatched head means the
+					// ledger was altered since the last seal and must fail closed, not be
+					// re-signed (mirrors the ingestion policy at the re-seal site).
+					const priorBinding = backgroundSettlementBinding(directory, current);
+					if (!authenticatedHeadExists(priorBinding)) {
 						commitBackgroundSettlementHead(directory, current);
 					}
 					result = current;

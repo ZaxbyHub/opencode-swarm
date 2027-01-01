@@ -397,7 +397,7 @@ interface StagedHead extends AuthenticatedHead {
  * staged heads and orphan member stages are removed. Idempotent and
  * rename-atomic, so concurrent invocation is benign.
  */
-function recoverStagedPublications(
+function recoverStagedPublicationsBody(
 	binding: AuthenticatedFileBinding,
 	paths: readonly string[],
 ): void {
@@ -492,6 +492,27 @@ function recoverStagedPublications(
 	}
 }
 
+/**
+ * #4240 R12: lock-free-reader entry point. Recovery mutates publication state,
+ * so it must not interleave with a writer's commit or another reader's recovery.
+ * Take the binding lock non-blocking (no Atomics.wait, no timeout): if a writer
+ * holds it, skip recovery — the strand is recovered by the writer or a later
+ * read. This serializes recovery with publication without ever blocking the
+ * event loop.
+ */
+function recoverStagedPublications(
+	binding: AuthenticatedFileBinding,
+	paths: readonly string[],
+): void {
+	const db = tryAcquireBindingLock(bindingId(binding));
+	if (!db) return;
+	try {
+		recoverStagedPublicationsBody(binding, paths);
+	} finally {
+		releaseBindingLock(db);
+	}
+}
+
 export function readAuthenticatedFiles(
 	bindingInput: AuthenticatedFileBinding,
 	relativePaths: readonly string[],
@@ -518,13 +539,19 @@ export function readAuthenticatedFiles(
 			'AUTHENTICATED_FILE_QUARANTINED: missing authentication key',
 		);
 	}
-	// #4240 R4/R8: lock-free consistent read. On a mismatch, complete any staged
+	// #4240 R4/R8/R13: lock-free consistent read. On a mismatch OR a missing head
+	// (a first publication stranded before its head commit), complete any staged
 	// publication and re-verify instead of blocking the event loop on the lock.
+	// A genuinely headless pair has no staged head, so recovery is a no-op and the
+	// original fail-closed error still propagates.
 	try {
 		return verifyMembers(binding, paths, key).members;
 	} catch (error) {
 		const message = String(error);
-		if (!message.includes('bytes do not match authenticated head')) throw error;
+		const recoverable =
+			message.includes('bytes do not match authenticated head') ||
+			message.includes('missing authenticated head');
+		if (!recoverable) throw error;
 		recoverStagedPublications(binding, paths);
 		return verifyMembers(binding, paths, key).members;
 	}
@@ -544,8 +571,9 @@ export async function writeAuthenticatedFiles(
 		}));
 		const paths = normalized.map((file) => file.path);
 		// #4240 R6: complete or drop any strand left by a previous interrupted
-		// publication before verifying, so a crash never blocks future writes.
-		recoverStagedPublications(binding, paths);
+		// publication before verifying, so a crash never blocks future writes. The
+		// binding lock is already held here, so call the body directly (R12).
+		recoverStagedPublicationsBody(binding, paths);
 		const prior = verifyMembers(binding, paths, key);
 		const token = stageToken();
 		const absent = normalized
@@ -1036,4 +1064,7 @@ export const _internals = {
 	withBindingLockSync,
 	lockDbPath,
 	isLockBusy,
+	// #4240 R14: contention tests hold the lock via these while driving the
+	// lock-free reader.
+	bindingId,
 };

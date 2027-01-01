@@ -170,5 +170,8 @@ describe('background settlement head rejection (FC-1)', () => {
 			taskId,
 		);
 		expect(settled.status).toBe('ok');
+		// The recovered settlement is accepted and correct, not merely present.
+		expect(settled.settlement).not.toBeNull();
+		expect(settled.settlement?.correlationId).toBe(correlationId);
 	});
 });

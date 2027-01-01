@@ -2,6 +2,7 @@ import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+	_internals,
 	readAuthenticatedFiles,
 	taskEvidenceBinding,
 	taskEvidencePairPaths,
@@ -13,6 +14,7 @@ import {
 	repairTaskGateEvidence,
 	TASK_GATE_REQUIREMENTS_RECONSTRUCTION_SENTINEL,
 } from '../../../src/evidence/task-gate-repair.js';
+import { resolveHiveDataDir } from '../../../src/knowledge/hive-paths.js';
 import { createIsolatedTestEnv } from '../../helpers/isolated-test-env.js';
 import {
 	drainFixtureCleanups,
@@ -302,5 +304,93 @@ describe('#4240 Stage-B publication and recovery', () => {
 			'flat',
 			'chain',
 		]);
+	});
+
+	test('R13: a first publication crashed before its head commit is recovered', async () => {
+		const env = createIsolatedTestEnv();
+		cleanups.push(env.cleanup);
+		const directory = makeProject('stage-b-r13-first-');
+		const binding = taskEvidenceBinding(directory, TASK_ID);
+		const paths = taskEvidencePairPaths(TASK_ID);
+		// No prior head exists: this is the FIRST publication. Crash at the head
+		// commit so the members are durable but no head was ever installed.
+		const realRename = fs.renameSync;
+		const spy = spyOn(fs, 'renameSync').mockImplementation(((
+			from: fs.PathLike,
+			to: fs.PathLike,
+		) => {
+			const toStr = String(to);
+			if (toStr.includes('stage-b-evidence-heads') && toStr.endsWith('.json'))
+				throw new Error('simulated crash before first head commit');
+			return realRename(from, to);
+		}) as typeof fs.renameSync);
+		let threw = false;
+		try {
+			await writeAuthenticatedFiles(binding, [
+				{ path: paths[0]!, bytes: Buffer.from('first flat') },
+				{ path: paths[1]!, bytes: Buffer.from('first chain') },
+			]);
+		} catch {
+			threw = true;
+		} finally {
+			spy.mockRestore();
+		}
+		expect(threw).toBe(true);
+		// The reader recovers the stranded first publication and returns its bytes.
+		const members = readAuthenticatedFiles(binding, paths);
+		expect(members.map((member) => member.bytes?.toString())).toEqual([
+			'first flat',
+			'first chain',
+		]);
+	});
+
+	test('R4/R8/R12: a held lock makes the reader skip recovery instead of blocking', async () => {
+		const env = createIsolatedTestEnv();
+		cleanups.push(env.cleanup);
+		const directory = makeProject('stage-b-r14-contention-');
+		const binding = taskEvidenceBinding(directory, TASK_ID);
+		const paths = taskEvidencePairPaths(TASK_ID);
+		await writeAuthenticatedFiles(binding, [
+			{ path: paths[0]!, bytes: Buffer.from('v1 flat') },
+			{ path: paths[1]!, bytes: Buffer.from('v1 chain') },
+		]);
+		const headFile = headPath(env.configDir);
+		const realRename = fs.renameSync;
+		const spy = spyOn(fs, 'renameSync').mockImplementation(((
+			from: fs.PathLike,
+			to: fs.PathLike,
+		) => {
+			if (String(to) === headFile)
+				throw new Error('simulated crash before head commit');
+			return realRename(from, to);
+		}) as typeof fs.renameSync);
+		try {
+			await writeAuthenticatedFiles(binding, [
+				{ path: paths[0]!, bytes: Buffer.from('v2 flat') },
+				{ path: paths[1]!, bytes: Buffer.from('v2 chain') },
+			]);
+		} catch {
+			/* expected */
+		} finally {
+			spy.mockRestore();
+		}
+		// Hold the binding lock. The lock-free reader must skip recovery and fail
+		// fast — the prior synchronous-lock reader would block here on Atomics.wait
+		// until the 60 s lock timeout.
+		const db = _internals.tryAcquireBindingLock(_internals.bindingId(binding));
+		expect(db).not.toBeNull();
+		try {
+			const start = Date.now();
+			expect(() => readAuthenticatedFiles(binding, paths)).toThrow();
+			expect(Date.now() - start).toBeLessThan(2000);
+		} finally {
+			_internals.releaseBindingLock(db!);
+		}
+		// Once the lock is released, the reader recovers the strand.
+		expect(
+			readAuthenticatedFiles(binding, paths).map((member) =>
+				member.bytes?.toString(),
+			),
+		).toEqual(['v2 flat', 'v2 chain']);
 	});
 });
