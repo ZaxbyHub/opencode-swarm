@@ -8,6 +8,9 @@
   rolled back does not count as an offer.
 - If a pending coder-transfer warning was already delivered, the final "requires
   manual recovery" notice now replaces it. Before, the final notice could be lost.
+- After delivery, a finished sounding board and a coder with a change context (not
+  cancelled or rejected) keep their full record for 7 days after the result. Later
+  checks still read it.
 
 ## Why
 
@@ -20,5 +23,8 @@ checkpoint (issue #4331, part B).
 ## Limits
 
 - Two failed requests in a row can still lose a notice. A compaction request of
-  the host counts as a request.
+  the host counts as a request, and so does a message step that runs out of time
+  on the v2 host.
+- An older plugin version that uses the same store does not know the 7-day rule and
+  can shorten these records earlier.
 - The store format does not change.

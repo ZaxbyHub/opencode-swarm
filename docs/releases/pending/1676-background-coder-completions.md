@@ -15,7 +15,7 @@
   worktree settlement, advisory delivery, and reverse-order concurrent coders.
 - Ingestion claims and advisory preparations use bounded, restart-reclaimable
   leases. An advisory counts as offered only after its text is in the request;
-  #4331 sets when it is delivered.
+  the second offer marks it delivered (#4331).
 - If the primary append-only ledger cannot accept a just-launched dispatch, an
   atomically written per-correlation fallback retains its exact ownership,
   baseline, and worktree coordinates until promotion succeeds.

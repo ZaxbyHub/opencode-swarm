@@ -7470,7 +7470,7 @@ export async function putPendingBackgroundAdvisory(
 					...current,
 					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
 					advisoryInbox: parsed.data,
-					updatedAt: createdAt,
+					updatedAt: Math.max(createdAt, current.updatedAt + 1),
 				};
 				appendRecord(directory, next);
 				maybeCompactDelegationsLocked(directory);
@@ -7544,7 +7544,7 @@ export async function replacePendingBackgroundAdvisory(
 					...current,
 					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
 					advisoryInbox: parsed.data,
-					updatedAt: createdAt,
+					updatedAt: Math.max(createdAt, current.updatedAt + 1),
 				};
 				appendRecord(directory, next);
 				maybeCompactDelegationsLocked(directory);

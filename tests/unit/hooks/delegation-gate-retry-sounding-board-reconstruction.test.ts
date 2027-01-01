@@ -339,7 +339,8 @@ describe('forceRecordRetrySoundingBoardApproval slot reconstruction', () => {
 			outcome: 'accepted',
 			text: REJECTED,
 		});
-		await compactBackgroundDelegations(directory, { force: true });
+		const ran = await compactBackgroundDelegations(directory, { force: true });
+		expect(ran.status).toBe('compacted');
 		await expectRefused('1.1');
 	});
 

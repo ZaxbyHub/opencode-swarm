@@ -126,6 +126,28 @@ describe('record body after delivery (#4331)', () => {
 		return compacted(agent);
 	}
 
+	async function settleCoder(eventId: string): Promise<void> {
+		advance(1);
+		await claimCoderSettlement(directory, 'coder', eventId);
+		advance(1);
+		await updateCoderSettlement(directory, 'coder', {
+			operationId: eventId,
+			state: 'settled',
+			observedFiles: [],
+			outcome: { kind: 'shared-root', result: 'unchanged' },
+		});
+		advance(1);
+		const claim = await claimDelegationIngestion(directory, 'coder', {
+			claimantId: 'test',
+		});
+		const token = claim?.record.ingestion?.claimToken;
+		if (!token) return; // only a completed round is ingested
+		advance(1);
+		await recordDelegationIngestionResult(directory, 'coder', token, true, {
+			outcome: 'accepted',
+		});
+	}
+
 	async function compacted(agent: string): Promise<BackgroundDelegationRecord> {
 		const outcome = await compactBackgroundDelegations(directory, {
 			force: true,
@@ -170,9 +192,18 @@ describe('record body after delivery (#4331)', () => {
 	});
 
 	test.each([
-		'completed',
-		'stale',
-	] as const)('a %s coder keeps its change context', async (status) => {
+		'coder',
+		'critic_sounding_board',
+	])('a stale %s without a later reader gives up its body', async (agent) => {
+		const record = await deliverAndCompact(agent, 'stale');
+		expect(record.terminalResult).toBeDefined();
+		expect(record.terminalResult?.result.error).toBeUndefined();
+	});
+
+	test.each([
+		['completed', 'consumed'],
+		['stale', 'stale'],
+	] as const)('a %s coder (then %s) keeps its change context', async (status, settled) => {
 		const record = await deliverAndCompact(
 			'coder',
 			status,
@@ -190,28 +221,10 @@ describe('record body after delivery (#4331)', () => {
 					declaredFiles: ['src/feature.ts'],
 				},
 			},
-			async (eventId) => {
-				advance(1);
-				await claimCoderSettlement(directory, 'coder', eventId);
-				advance(1);
-				await updateCoderSettlement(directory, 'coder', {
-					operationId: eventId,
-					state: 'settled',
-					observedFiles: [],
-					outcome: { kind: 'shared-root', result: 'unchanged' },
-				});
-				advance(1);
-				const claim = await claimDelegationIngestion(directory, 'coder', {
-					claimantId: 'test',
-				});
-				const token = claim?.record.ingestion?.claimToken;
-				if (!token) return; // a stale round is never ingested
-				advance(1);
-				await recordDelegationIngestionResult(directory, 'coder', token, true, {
-					outcome: 'accepted',
-				});
-			},
+			settleCoder,
 		);
+		// An unsettled record would stay full as an active owner instead.
+		expect(record.status).toBe(settled);
 		expect(record.taskChangeContext?.declaredFiles).toEqual(['src/feature.ts']);
 	});
 });

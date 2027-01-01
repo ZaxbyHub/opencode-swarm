@@ -21,11 +21,13 @@ import {
 	commitPreparedBackgroundAdvisoryOffers,
 	expireStaleTerminalAdvisories,
 	findByCorrelationId,
+	LEGACY_CODER_SETTLEMENT_PENDING_ADVISORY_MARKER,
 	preparePendingBackgroundAdvisories,
 	putPendingBackgroundAdvisory,
 	putTerminalCloseoutAdvisory,
 	recordPendingDelegation,
 	releasePreparedBackgroundAdvisories,
+	replacePendingBackgroundAdvisory,
 	STALE_TERMINAL_ADVISORY_TTL_MS,
 } from '../../../src/background/pending-delegations';
 import { withEvidenceLock } from '../../../src/evidence/lock';
@@ -33,7 +35,7 @@ import { createSafeTestDir } from '../../helpers/safe-test-dir';
 
 const PARENT = 'parent';
 const LANE = 'lane';
-const MESSAGE = 'explorer lane completed';
+const MESSAGE = `explorer lane: ${LEGACY_CODER_SETTLEMENT_PENDING_ADVISORY_MARKER}`;
 const EVENT_ID = buildBackgroundCompletionEventId({
 	correlationId: LANE,
 	jobId: null,
@@ -175,9 +177,31 @@ describe('advisory offer count (#4331)', () => {
 		expect(counted).toBe(false);
 		expect(inbox()?.deliveredAt).toBeUndefined();
 
-		expect(await commit('one')).toBe(true);
+		const leaseEnd = inbox()?.preparation?.leaseExpiresAt ?? 0;
+		setSystemTime(new Date(leaseEnd + 1));
+		expect(await prepare('two')).toHaveLength(1);
+		expect(await commit('two')).toBe(true);
 		expect(inbox()?.state).toBe('pending');
 	}, 20_000);
+
+	test('a replacement is newer than the offers of the same millisecond', async () => {
+		for (const lease of ['one', 'two']) {
+			await prepare(lease);
+			await commit(lease);
+		}
+		const before = findByCorrelationId(directory, LANE)?.updatedAt ?? 0;
+		expect(before).toBeGreaterThan(clock);
+		const final = 'explorer lane requires manual recovery';
+		await replacePendingBackgroundAdvisory(directory, LANE, {
+			eventId: EVENT_ID,
+			parentSessionId: PARENT,
+			message: final,
+		});
+		expect(inbox()).toMatchObject({ state: 'pending', message: final });
+		expect(findByCorrelationId(directory, LANE)?.updatedAt).toBeGreaterThan(
+			before,
+		);
+	});
 
 	test('two entries with one event id are counted by their own lease', async () => {
 		await putTerminalCloseoutAdvisory(directory, LANE, {

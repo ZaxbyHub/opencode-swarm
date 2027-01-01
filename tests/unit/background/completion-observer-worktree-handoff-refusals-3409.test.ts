@@ -397,8 +397,7 @@ describe('#3409 background handoff refusal fences', () => {
 			setSystemTime(Date.UTC(2100, 0, 1)); // past the 7-day hold (#4331)
 			const compacted = await compactBackgroundDelegations(directory, {
 				force: true,
-			});
-			setSystemTime();
+			}).finally(() => setSystemTime());
 			expect(compacted.status).toBe('compacted');
 			const summary = findByCorrelationId(directory, CORRELATION_ID);
 			expect(summary?.taskChangeContext).toBeUndefined();

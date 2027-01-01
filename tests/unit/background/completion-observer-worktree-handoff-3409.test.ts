@@ -451,8 +451,9 @@ describe('#3409 background worktree settlement handoff ordering', () => {
 			).toBe(true);
 		}
 		setSystemTime(Date.UTC(2100, 0, 1)); // past the 7-day hold (#4331)
-		await compactBackgroundDelegations(directory, { force: true });
-		setSystemTime();
+		await compactBackgroundDelegations(directory, { force: true }).finally(() =>
+			setSystemTime(),
+		);
 		const summary = findByCorrelationId(directory, CORRELATION_ID);
 		expect(summary).toBeDefined();
 		expect(summary?.taskChangeContext).toBeUndefined();

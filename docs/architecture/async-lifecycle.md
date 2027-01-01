@@ -226,7 +226,7 @@ closeout: {
   repeats, whatever the time between requests.
 - An offer counts only after the text is in the request. An insertion that is
   rolled back does not count, and neither does one whose store write fails (it
-  waits at most 2 seconds). The first offer sets `deliveredAt` on the pending
+  waits at most 2 seconds for the store lock). The first offer sets `deliveredAt` on the pending
   entry; the record schema has no new field, so older builds can still read it.
 - The second offer marks the notice `delivered`. The host does not store inserted
   guidance, so a later request cannot prove that the text was shown. If the text
@@ -234,8 +234,9 @@ closeout: {
 - A delivered notice lets compaction drop the bodies of its record. Two kinds
   keep them until 7 days after their terminal result, because a later step reads
   them: a finished sounding board (the proof for a manual retry approval reads
-  its verdict), and a coder that was not cancelled or rejected (repair in
-  `pre_check_batch`).
+  its verdict), and a coder with a change context that was not cancelled or
+  rejected (repair in `pre_check_batch`). A plugin version without this rule can
+  drop them earlier when it uses the same store.
 - Accepted limit: two failed requests in a row can lose a notice. A v2 message
   transform that times out is such a failed request, also when its late insertion
   is counted after the timeout. A compaction request of the v1 host counts as an
