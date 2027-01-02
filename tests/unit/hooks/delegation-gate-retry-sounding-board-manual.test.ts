@@ -15,6 +15,7 @@ import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { fixtureGit } from '../../helpers/fixture-git';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
+import { failStageA, storeMissedApproval } from './_approve-retry-4391-helpers';
 
 const config = {
 	max_iterations: 5,
@@ -122,6 +123,8 @@ describe('forceRecordRetrySoundingBoardApproval (issue #2703)', () => {
 
 	test('records the durable gate entry + audit event and unblocks the next coder dispatch', async () => {
 		await wedgeTask1_1();
+		await storeMissedApproval(directory);
+		await failStageA(directory);
 		ensureAgentSession('arch-approve', 'architect', directory);
 		const before = readRetryEvents(directory);
 		const consultationsBefore = before.filter(
@@ -190,6 +193,7 @@ describe('forceRecordRetrySoundingBoardApproval (issue #2703)', () => {
 
 	test('is idempotent per (session, epoch): second call rewrites nothing and emits no second audit event', async () => {
 		await wedgeTask1_1();
+		await storeMissedApproval(directory);
 		ensureAgentSession('arch-approve', 'architect', directory);
 		const first = await forceRecordRetrySoundingBoardApproval(
 			directory,
@@ -301,6 +305,8 @@ describe('forceRecordRetrySoundingBoardApproval (issue #2703)', () => {
 
 	test('the manual entry is cleared by accepted_mutation like a mechanical one', async () => {
 		await wedgeTask1_1();
+		await storeMissedApproval(directory);
+		await failStageA(directory);
 		ensureAgentSession('arch-approve', 'architect', directory);
 		await forceRecordRetrySoundingBoardApproval(directory, 'arch-approve', {
 			taskId: '1.1',
@@ -333,6 +339,7 @@ describe('forceRecordRetrySoundingBoardApproval (issue #2703)', () => {
 
 		const evidence = await readTaskEvidence(directory, '1.1');
 		expect(evidence?.gates.critic_sounding_board).toBeUndefined();
-		expect(getTaskWorkflowSnapshot(evidence).generation).toBe(1);
+		// One rotation while the board ran, one for the admitted retry.
+		expect(getTaskWorkflowSnapshot(evidence).generation).toBe(2);
 	});
 });

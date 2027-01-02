@@ -1,5 +1,5 @@
 /**
- * Shared fixture for the #4379 critic-verdict suites. Every completion goes
+ * Shared fixture for the #4379 and #4391 critic-verdict suites. Every completion goes
  * through the real observer, so the durable ingestion outcome is checked too.
  */
 import { createBackgroundCompletionObserver } from '../../../src/background/completion-observer';
@@ -19,7 +19,7 @@ import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 import { seedStageAPassed } from '../../helpers/task-workflow-evidence';
 
-const PARENT = 'ses_critic_verdict_parent';
+export const PARENT = 'ses_critic_verdict_parent';
 export const TASK = '1.1';
 export const CRITIC_ROLES = ['critic_sounding_board', 'critic'] as const;
 export type CriticRole = (typeof CRITIC_ROLES)[number];
@@ -64,12 +64,14 @@ export async function seedTaskWithReviewerProof(
 
 export async function seedCriticRecord(
 	directory: string,
-	role: CriticRole,
+	role: string,
 	child: string,
 	generation: number,
-	taskId = TASK,
+	taskId: string | null = TASK,
+	laneId?: string,
 ): Promise<void> {
 	await recordPendingDelegation(directory, {
+		laneId,
 		correlationId: child,
 		jobId: `job-${child}`,
 		subagentSessionId: child,
@@ -84,18 +86,24 @@ export async function seedCriticRecord(
 	});
 }
 
-/** Deliver the host envelope of a completed child to a new observer. */
+/** Deliver the host envelope of an ended child to a new observer. */
 export async function deliver(
 	directory: string,
 	child: string,
 	answer: string,
-	options: ObserverOptions = {},
+	options: ObserverOptions & { state?: 'completed' | 'error' } = {},
 ): Promise<void> {
+	const { state = 'completed', ...observerOptions } = options;
+	const tag = state === 'error' ? 'task_error' : 'task_result';
+	// Bun 1.3.14 on Windows ends a spawnSync at once with ETIMEDOUT when the last
+	// one is older than the time limit, and the record would be stale. This
+	// snapshot takes that error.
+	captureWorkspaceSnapshot(directory);
 	const observer = createBackgroundCompletionObserver({
 		config: { enabled: true },
 		directory,
 		contextMap: { enabled: true },
-		...options,
+		...observerOptions,
 	});
 	await observer.event({
 		event: {
@@ -105,7 +113,7 @@ export async function deliver(
 					type: 'text',
 					synthetic: true,
 					sessionID: PARENT,
-					text: `<task id="${child}" state="completed">\n<task_result>${answer}</task_result>\n</task>`,
+					text: `<task id="${child}" state="${state}">\n<${tag}>${answer}</${tag}>\n</task>`,
 				},
 			},
 		},

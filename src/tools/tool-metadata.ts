@@ -270,7 +270,7 @@ export const TOOL_METADATA = {
 	},
 	approve_retry_sounding_board: {
 		description:
-			'record a MANUAL critic_sounding_board gate entry to unblock the coder retry circuit-breaker gate when the sounding board returned APPROVED but the mechanical recorder missed it (issue #2703)',
+			'record a MANUAL critic_sounding_board gate entry to unblock the coder retry circuit-breaker gate when a background sounding board returned APPROVED but the recorder missed it (issue #2703)',
 		agents: ['architect'],
 	},
 	recover_rework_task: {
