@@ -30,6 +30,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { advisoryWarn } from '../services/warning-buffer.js';
+import { retryFalseTimeout } from './retry-false-timeout.js';
 
 /** Env var escape hatch — a blocked user can set this without editing files. */
 export const GLAB_BINARY_ENV_VAR = 'OPENCODE_SWARM_GLAB_BINARY';
@@ -228,13 +229,15 @@ function probeCandidate(
 
 	let result: SpawnSyncReturns<Buffer>;
 	try {
-		result = _internals.spawnSync(candidatePath, ['--version'], {
-			cwd: os.tmpdir(),
-			stdio: ['ignore', 'pipe', 'ignore'],
-			windowsHide: true,
-			timeout: PER_PROBE_TIMEOUT_MS,
-			maxBuffer: PROBE_MAX_BUFFER_BYTES,
-		});
+		result = retryFalseTimeout(PER_PROBE_TIMEOUT_MS, (timeout) =>
+			_internals.spawnSync(candidatePath, ['--version'], {
+				cwd: os.tmpdir(),
+				stdio: ['ignore', 'pipe', 'ignore'],
+				windowsHide: true,
+				timeout,
+				maxBuffer: PROBE_MAX_BUFFER_BYTES,
+			}),
+		);
 	} catch (err) {
 		return {
 			accepted: false,

@@ -13,6 +13,7 @@ import {
 import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
 import { mergeEnvForChild } from '../utils/bun-compat.js';
 import { resolveGitExecutableAsync } from '../utils/git-executable.js';
+import { retryFalseTimeout } from '../utils/retry-false-timeout.js';
 import { createSwarmTool } from './create-tool';
 
 const MAX_DIFF_LINES = 500;
@@ -187,17 +188,15 @@ export const diff: ReturnType<typeof createSwarmTool> = createSwarmTool({
 				fullDiffArgs.push('--', ...typedArgs.paths);
 			}
 
-			const numstatOutput = child_process.execFileSync(
-				gitExecutable,
-				numstatArgs,
-				{
+			const numstatOutput = retryFalseTimeout(DIFF_TIMEOUT_MS, (timeout) =>
+				child_process.execFileSync(gitExecutable, numstatArgs, {
 					encoding: 'utf-8',
-					timeout: DIFF_TIMEOUT_MS,
+					timeout,
 					maxBuffer: MAX_BUFFER_BYTES,
 					cwd: directory,
 					stdio: ['ignore', 'pipe', 'pipe'],
 					env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
-				},
+				}),
 			);
 
 			const files: Array<{
@@ -307,19 +306,21 @@ export const diff: ReturnType<typeof createSwarmTool> = createSwarmTool({
 			// Helper: check if a ref:path exists using git cat-file -e
 			function fileExistsInRef(refPath: string): boolean {
 				try {
-					child_process.execFileSync(
-						gitExecutable,
-						['cat-file', '-e', refPath],
-						{
-							encoding: 'utf-8',
-							timeout: 3000,
-							// #2705: explicit bound — same 5 MiB contract as the
-							// numstat/contract/fullDiff siblings in this file.
-							maxBuffer: MAX_BUFFER_BYTES,
-							cwd: directory,
-							env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
-							stdio: ['ignore', 'pipe', 'pipe'],
-						},
+					retryFalseTimeout(3000, (timeout) =>
+						child_process.execFileSync(
+							gitExecutable,
+							['cat-file', '-e', refPath],
+							{
+								encoding: 'utf-8',
+								timeout,
+								// #2705: explicit bound — same 5 MiB contract as the
+								// numstat/contract/fullDiff siblings in this file.
+								maxBuffer: MAX_BUFFER_BYTES,
+								cwd: directory,
+								env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
+								stdio: ['ignore', 'pipe', 'pipe'],
+							},
+						),
 					);
 					return true;
 				} catch (e: unknown) {

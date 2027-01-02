@@ -14,6 +14,7 @@ import {
 } from '../utils/bun-compat.js';
 import { canonicalRootKey, sameProjectRoot } from '../utils/canonical-root.js';
 import { resolveGitExecutable } from '../utils/git-executable.js';
+import { retryFalseTimeout } from '../utils/retry-false-timeout.js';
 import { normalizeAttributionPath } from './attribution-path.js';
 import type { BackgroundWorkspaceSnapshot } from './pending-delegations.js';
 
@@ -141,16 +142,18 @@ function runGit(
 	args: string[],
 	timeoutMs = GIT_SNAPSHOT_TIMEOUT_MS,
 ): string | null {
-	const result = _internals.spawnSync(
-		_internals.resolveGitExecutable(),
-		['-C', directory, ...args],
-		{
-			cwd: directory,
-			timeout: timeoutMs,
-			maxBuffer: GIT_SNAPSHOT_MAX_BUFFER,
-			stdio: ['ignore', 'pipe', 'pipe'],
-			env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
-		},
+	const result = retryFalseTimeout(timeoutMs, (timeout) =>
+		_internals.spawnSync(
+			_internals.resolveGitExecutable(),
+			['-C', directory, ...args],
+			{
+				cwd: directory,
+				timeout,
+				maxBuffer: GIT_SNAPSHOT_MAX_BUFFER,
+				stdio: ['ignore', 'pipe', 'pipe'],
+				env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
+			},
+		),
 	);
 	if (result.error || result.status !== 0) return null;
 	const stdout = result.stdout as Buffer | string;
@@ -277,16 +280,18 @@ function runGitDetailed(
 	args: string[],
 	timeoutMs: number,
 ): GitCallResult {
-	const result = _internals.spawnSync(
-		_internals.resolveGitExecutable(),
-		['-C', directory, ...args],
-		{
-			cwd: directory,
-			timeout: timeoutMs,
-			maxBuffer: _internals.gitSnapshotMaxBuffer,
-			stdio: ['ignore', 'pipe', 'pipe'],
-			env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
-		},
+	const result = retryFalseTimeout(timeoutMs, (timeout) =>
+		_internals.spawnSync(
+			_internals.resolveGitExecutable(),
+			['-C', directory, ...args],
+			{
+				cwd: directory,
+				timeout,
+				maxBuffer: _internals.gitSnapshotMaxBuffer,
+				stdio: ['ignore', 'pipe', 'pipe'],
+				env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
+			},
+		),
 	);
 	const errorCode = (result.error as NodeJS.ErrnoException | undefined)?.code;
 	if (errorCode === 'ENOBUFS') return { ok: false, reason: 'buffer-truncated' };
@@ -428,16 +433,18 @@ export function readGitTextAtRevision(
 	) {
 		return null;
 	}
-	const result = _internals.spawnSync(
-		_internals.resolveGitExecutable(),
-		['-C', directory, 'show', `${revision}:${relativePath}`],
-		{
-			cwd: directory,
-			encoding: 'utf-8',
-			timeout: GIT_SNAPSHOT_TIMEOUT_MS,
-			maxBuffer: GIT_SNAPSHOT_MAX_BUFFER,
-			stdio: ['ignore', 'pipe', 'pipe'],
-		},
+	const result = retryFalseTimeout(GIT_SNAPSHOT_TIMEOUT_MS, (timeout) =>
+		_internals.spawnSync(
+			_internals.resolveGitExecutable(),
+			['-C', directory, 'show', `${revision}:${relativePath}`],
+			{
+				cwd: directory,
+				encoding: 'utf-8',
+				timeout,
+				maxBuffer: GIT_SNAPSHOT_MAX_BUFFER,
+				stdio: ['ignore', 'pipe', 'pipe'],
+			},
+		),
 	);
 	if (result.error || result.status !== 0 || typeof result.stdout !== 'string')
 		return null;

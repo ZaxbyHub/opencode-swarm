@@ -22,6 +22,7 @@ import { type SpawnSyncOptions, spawnSync } from 'node:child_process';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { warn } from '../../utils/logger';
+import { retryFalseTimeout } from '../../utils/retry-false-timeout.js';
 import type { SandboxExecutor } from '../executor';
 import { isValidEnvKey, SandboxError } from '../executor';
 import { detectPowerShellEscape } from './edge-cases';
@@ -115,16 +116,18 @@ function probeWindowsSandbox(): boolean {
 	try {
 		// Probe by checking if we can spawn a basic cmd command.
 		// If this fails, the Windows sandbox is unavailable.
-		const result = spawnSync(
-			getWindowsExecutablePaths().cmdExe,
-			['/d', '/s', '/c', 'echo ok'],
-			{
-				cwd: os.tmpdir(),
-				windowsHide: true,
-				encoding: 'utf-8',
-				timeout: 5000,
-				stdio: ['ignore', 'pipe', 'ignore'] as SpawnSyncOptions['stdio'],
-			},
+		const result = retryFalseTimeout(5000, (timeout) =>
+			spawnSync(
+				getWindowsExecutablePaths().cmdExe,
+				['/d', '/s', '/c', 'echo ok'],
+				{
+					cwd: os.tmpdir(),
+					windowsHide: true,
+					encoding: 'utf-8',
+					timeout,
+					stdio: ['ignore', 'pipe', 'ignore'] as SpawnSyncOptions['stdio'],
+				},
+			),
 		);
 
 		if (result.error) {

@@ -16,6 +16,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { warn } from '../utils/logger';
+import { retryFalseTimeout } from '../utils/retry-false-timeout.js';
 import {
 	BWRAP_NAMESPACE_SMOKE_ARGS,
 	_internals as bwrapInternals,
@@ -861,12 +862,14 @@ function probeWindows(): SandboxCapability {
 	// environment-restriction executor (weak sandbox).
 	try {
 		const cmdBinary = resolveWindowsCommandProcessorBinary();
-		const result = _internals.spawnSync(cmdBinary, ['/c', 'echo', 'ok'], {
-			windowsHide: true,
-			encoding: 'utf-8',
-			timeout: 5000,
-			stdio: ['ignore', 'pipe', 'ignore'],
-		});
+		const result = retryFalseTimeout(5000, (timeout) =>
+			_internals.spawnSync(cmdBinary, ['/c', 'echo', 'ok'], {
+				windowsHide: true,
+				encoding: 'utf-8',
+				timeout,
+				stdio: ['ignore', 'pipe', 'ignore'],
+			}),
+		);
 		if (result.error) {
 			const spawnErrorCode = (result.error as NodeJS.ErrnoException).code;
 			return {

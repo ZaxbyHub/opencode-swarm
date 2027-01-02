@@ -14,6 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { withDisposableWorktree } from '../../evaluation/disposable-worktree.js';
 import { canonicalJson, sha256 } from '../../harness/hash.js';
 import { resolveGitExecutable } from '../../utils/git-executable.js';
+import { retryFalseTimeout } from '../../utils/retry-false-timeout.js';
 
 export type ComparativeArmKey = 'baseline' | 'ablation' | 'simple-agent';
 
@@ -96,11 +97,13 @@ export function computeArmStreamDigest(args: {
 }
 
 function resolveHeadCommit(projectRoot: string): string {
-	return execFileSync(resolveGitExecutable(), ['rev-parse', 'HEAD'], {
-		cwd: projectRoot,
-		timeout: 30_000,
-		stdio: ['ignore', 'pipe', 'ignore'],
-	})
+	return retryFalseTimeout(30_000, (timeout) =>
+		execFileSync(resolveGitExecutable(), ['rev-parse', 'HEAD'], {
+			cwd: projectRoot,
+			timeout,
+			stdio: ['ignore', 'pipe', 'ignore'],
+		}),
+	)
 		.toString()
 		.trim();
 }

@@ -41,6 +41,7 @@ import {
 	coarseObjectDiscriminator,
 } from '../../utils/arg-hash';
 import { resolveGitExecutable } from '../../utils/git-executable.js';
+import { retryFalseTimeout } from '../../utils/retry-false-timeout.js';
 import { stableCanonicalStringify } from '../../utils/stable-stringify';
 
 /**
@@ -431,18 +432,20 @@ export function getLinkedGitWorktrees(dir: string): string[] {
 
 	const worktrees: string[] = [];
 	try {
-		const output = execFileSync(
-			resolveGitExecutable(),
-			['worktree', 'list', '--porcelain'],
-			{
-				cwd: dir,
-				encoding: 'utf8',
-				stdio: ['ignore', 'pipe', 'ignore'],
-				timeout: 1500,
-				maxBuffer: 4 * 1024 * 1024,
-				windowsHide: true,
-				env: gitEnvWithoutRepoRedirectors(),
-			},
+		const output = retryFalseTimeout(1500, (timeout) =>
+			execFileSync(
+				resolveGitExecutable(),
+				['worktree', 'list', '--porcelain'],
+				{
+					cwd: dir,
+					encoding: 'utf8',
+					stdio: ['ignore', 'pipe', 'ignore'],
+					timeout,
+					maxBuffer: 4 * 1024 * 1024,
+					windowsHide: true,
+					env: gitEnvWithoutRepoRedirectors(),
+				},
+			),
 		);
 
 		const records = parseWorktreeListPorcelain(output);

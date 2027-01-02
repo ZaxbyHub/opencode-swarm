@@ -12,6 +12,7 @@ import {
 } from '../../providers/host-guards.js';
 import { mergeEnvForChild } from '../../utils/bun-compat';
 import { resolveGitExecutable } from '../../utils/git-executable.js';
+import { retryFalseTimeout } from '../../utils/retry-false-timeout.js';
 
 // Host/URL-component guards live in src/providers/host-guards.ts since issue
 // #2733 (shared with the forge provider layer without a circular import);
@@ -177,16 +178,18 @@ export function detectGitRemote(
 	laneEnv?: Record<string, string>,
 ): string | null {
 	try {
-		const result = _internals.spawnSync(
-			resolveGitExecutable(),
-			['remote', 'get-url', 'origin'],
-			{
-				encoding: 'utf-8',
-				stdio: ['ignore', 'pipe', 'pipe'],
-				timeout: 5000,
-				...(cwd ? { cwd } : {}),
-				envOverrides: laneEnv,
-			},
+		const result = retryFalseTimeout(5000, (timeout) =>
+			_internals.spawnSync(
+				resolveGitExecutable(),
+				['remote', 'get-url', 'origin'],
+				{
+					encoding: 'utf-8',
+					stdio: ['ignore', 'pipe', 'pipe'],
+					timeout,
+					...(cwd ? { cwd } : {}),
+					envOverrides: laneEnv,
+				},
+			),
 		);
 
 		if (result.status !== 0 || result.error) {

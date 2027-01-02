@@ -50,6 +50,7 @@ import { epicCommitRange, findTaskCommits } from '../../epic/markers.js';
 import { _internals as gitBranchInternals } from '../../git/branch.js';
 import { canonicalRootKeyLexical } from '../../utils/canonical-root.js';
 import * as logger from '../../utils/logger.js';
+import { retryFalseTimeout } from '../../utils/retry-false-timeout.js';
 
 /** Bounds for the HEAD probe (same values as `gitExec`). */
 const HEAD_PROBE_TIMEOUT_MS = 30_000;
@@ -72,18 +73,20 @@ export type HeadCommitState = 'exists' | 'unborn' | 'unknown';
  */
 function headCommitExistsReal(directory: string): HeadCommitState {
 	const probe = (args: string[]) =>
-		gitBranchInternals.spawnSync(
-			gitBranchInternals.resolveGitExecutable(),
-			args,
-			{
-				cwd: directory,
-				encoding: 'utf-8',
-				timeout: HEAD_PROBE_TIMEOUT_MS,
-				windowsHide: true,
-				maxBuffer: HEAD_PROBE_MAX_BUFFER_BYTES,
-				stdio: ['ignore', 'pipe', 'pipe'],
-				env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-			},
+		retryFalseTimeout(HEAD_PROBE_TIMEOUT_MS, (timeout) =>
+			gitBranchInternals.spawnSync(
+				gitBranchInternals.resolveGitExecutable(),
+				args,
+				{
+					cwd: directory,
+					encoding: 'utf-8',
+					timeout,
+					windowsHide: true,
+					maxBuffer: HEAD_PROBE_MAX_BUFFER_BYTES,
+					stdio: ['ignore', 'pipe', 'pipe'],
+					env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+				},
+			),
 		);
 	let result: ReturnType<typeof gitBranchInternals.spawnSync>;
 	try {

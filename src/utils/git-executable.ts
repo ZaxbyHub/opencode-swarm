@@ -83,6 +83,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { advisoryWarn } from '../services/warning-buffer.js';
 import { type BunCompatSubprocess, bunSpawn } from './bun-compat.js';
+import { retryFalseTimeout } from './retry-false-timeout.js';
 
 /** Env var escape hatch — a blocked user can set this without editing files. */
 export const GIT_BINARY_ENV_VAR = 'OPENCODE_SWARM_GIT_BINARY';
@@ -402,16 +403,18 @@ function probeCandidate(
 
 	let result: SpawnSyncReturns<Buffer>;
 	try {
-		result = _internals.spawnSync(candidatePath, ['--version'], {
-			cwd: os.tmpdir(),
-			stdio: ['ignore', 'pipe', 'ignore'],
-			windowsHide: true,
-			timeout: PER_PROBE_TIMEOUT_MS,
-			// AGENTS.md invariant 3: bound stdio explicitly. `git --version`
-			// output is a single short line; this is defense-in-depth against a
-			// misbehaving candidate that dumps unexpected output before failing.
-			maxBuffer: PROBE_MAX_BUFFER_BYTES,
-		});
+		result = retryFalseTimeout(PER_PROBE_TIMEOUT_MS, (timeout) =>
+			_internals.spawnSync(candidatePath, ['--version'], {
+				cwd: os.tmpdir(),
+				stdio: ['ignore', 'pipe', 'ignore'],
+				windowsHide: true,
+				timeout,
+				// AGENTS.md invariant 3: bound stdio explicitly. `git --version`
+				// output is a single short line; this is defense-in-depth against a
+				// misbehaving candidate that dumps unexpected output before failing.
+				maxBuffer: PROBE_MAX_BUFFER_BYTES,
+			}),
+		);
 	} catch (err) {
 		return {
 			accepted: false,

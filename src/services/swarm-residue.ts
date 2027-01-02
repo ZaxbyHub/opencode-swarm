@@ -35,6 +35,7 @@ import {
 } from '../utils/atomic-write';
 import { bunSpawnSync } from '../utils/bun-compat';
 import { assertProjectRoot } from '../utils/project-boundary';
+import { retryFalseTimeout } from '../utils/retry-false-timeout.js';
 
 /** Age gate: a temp older than this is "old". 30 min exceeds any legitimate
  * single bounded write (≤256 MiB + AV/rename-retry adds seconds), while still
@@ -158,26 +159,28 @@ export const _internals = {
 		// envOverrides=null deletes GIT_* redirectors (PRR-026): an inherited
 		// GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE would silently retarget the
 		// query at another repository.
-		const result = bunSpawnSync(
-			[
-				'git',
-				'-c',
-				'core.quotepath=false',
-				'ls-files',
-				'--',
-				swarmRoot.split(path.sep).join('/'),
-			],
-			{
-				cwd: projectRoot,
-				stdin: 'ignore',
-				timeout: 5_000,
-				envOverrides: {
-					GIT_DIR: null,
-					GIT_WORK_TREE: null,
-					GIT_INDEX_FILE: null,
-					...agentChildEnvOverrides(),
+		const result = retryFalseTimeout(5_000, (timeout) =>
+			bunSpawnSync(
+				[
+					'git',
+					'-c',
+					'core.quotepath=false',
+					'ls-files',
+					'--',
+					swarmRoot.split(path.sep).join('/'),
+				],
+				{
+					cwd: projectRoot,
+					stdin: 'ignore',
+					timeout,
+					envOverrides: {
+						GIT_DIR: null,
+						GIT_WORK_TREE: null,
+						GIT_INDEX_FILE: null,
+						...agentChildEnvOverrides(),
+					},
 				},
-			},
+			),
 		);
 		if (result.exitCode !== 0) return { tracked: undefined };
 		const out = new TextDecoder().decode(result.stdout);
