@@ -30,10 +30,19 @@ When an architect receives a new message, entries from both stores are merged an
 .swarm/knowledge-receipts-v2.snapshot.json  # rebuildable live-state checkpoint
 .swarm/knowledge-receipts-v2-archive.jsonl  # receipt history, file 1
 .swarm/knowledge-receipts-v2-archive.2.jsonl  # receipt history, next files (2, 3, ...)
+.swarm/knowledge-receipts-v2.lock           # receipt lock, present during a call
+.swarm/knowledge-receipts-v2.lock-recovery.db  # lets one process recover that lock
 ```
 
 The V2 receipt files are always anchored to this canonical project root. They
 never follow a knowledge link and never move to the hive or a cohort store.
+
+The first process that finds the receipt lock of a crashed process creates
+`knowledge-receipts-v2.lock-recovery.db`. A process whose own lock file could not
+be completed, or took too long, creates it too, and so does the cleanup of files
+that a crash left behind. It is empty and stays. Do not delete it while a session
+runs: then two processes can recover the same lock at the same time. Without a
+SQLite driver it is never created, so it is normal that it is missing.
 
 Phase close validates the receipt journal and archive within their own store
 budgets. It binds their logical state to the phase evidence and checks it under

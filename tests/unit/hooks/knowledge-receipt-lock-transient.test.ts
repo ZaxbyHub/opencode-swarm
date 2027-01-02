@@ -172,20 +172,20 @@ describe('receipt lock: short Windows errors (#4366)', () => {
 		_internals.afterRecoveryRename = async () => {
 			alive = true;
 		};
-		let renames = 0;
-		_internals.rename = async (from, to) => {
-			renames += 1;
-			if (renames === 2) {
+		let links = 0;
+		_internals.link = async (from, to) => {
+			links += 1;
+			if (links === 1) {
 				writeOwner(paths, 'successor-owner', process.pid);
 				throw lockError('EPERM');
 			}
-			await original.rename(from, to);
+			await original.link(from, to);
 		};
 
 		await expect(_internals.recoverLockIfSafe(paths)).rejects.toMatchObject({
 			code: 'store_unavailable',
 		});
-		expect(renames).toBe(2);
+		expect(links).toBe(2);
 		expect(fs.readFileSync(paths.lockTarget, 'utf8')).toContain(
 			'successor-owner',
 		);
@@ -199,15 +199,15 @@ describe('receipt lock: short Windows errors (#4366)', () => {
 		_internals.afterRecoveryRename = async () => {
 			alive = true;
 		};
-		let renames = 0;
-		_internals.rename = async (from, to) => {
-			renames += 1;
-			if (renames === 2) throw lockError('EPERM');
-			await original.rename(from, to);
+		let links = 0;
+		_internals.link = async (from, to) => {
+			links += 1;
+			if (links === 1) throw lockError('EPERM');
+			await original.link(from, to);
 		};
 
 		await _internals.recoverLockIfSafe(paths);
-		expect(renames).toBe(3);
+		expect(links).toBe(2);
 		expect(fs.readFileSync(paths.lockTarget, 'utf8')).toContain(
 			'live-after-all',
 		);
