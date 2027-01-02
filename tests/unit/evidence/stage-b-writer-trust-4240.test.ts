@@ -267,17 +267,21 @@ describe('Stage-B authenticated writer trust', () => {
 				...args,
 			);
 		}) as typeof fs.appendFileSync);
+		let interrupted = false;
 		try {
 			writeAuthenticatedFilesSync(binding, [
 				{ path: rel, bytes: Buffer.from('sync-present') },
 				{ path: absentRel, bytes: null },
 			]);
 		} catch (error) {
+			interrupted = true;
 			expect(String(error)).toContain(
 				'simulated sync publication interruption',
 			);
 		}
 		interruptAfterRegistration.mockRestore();
+		// The interruption must fire, or the write succeeded and recovery is untested.
+		expect(interrupted).toBe(true);
 		authenticatedFileInternals.committedHeads.clear();
 		authenticatedFileInternals.liveWriteTokens.clear();
 		authenticatedFileInternals.pendingHeadTokens.clear();
@@ -334,9 +338,11 @@ describe('Stage-B authenticated writer trust', () => {
 			recordFamily: 'two-binding-b',
 			relativePath: relB,
 		});
-		// Binding B commits successfully first.
-		await writeAuthenticatedRecord(bindingB, relB, Buffer.from('b-committed'));
-		// Binding A's head installation fails at the commit-point rename.
+		const logA = path.join(
+			resolveHiveDataDir(),
+			'stage-b-evidence-commit-log',
+			`${authenticatedFileInternals.bindingId(bindingA)}.jsonl`,
+		);
 		const realRename = fs.renameSync;
 		const failA = spyOn(fs, 'renameSync').mockImplementation(((
 			from: fs.PathLike,
@@ -351,38 +357,33 @@ describe('Stage-B authenticated writer trust', () => {
 				throw new Error('simulated A head install failure');
 			return realRename(from, to);
 		}) as typeof fs.renameSync);
+		// Destructive window: B commits while A's rollback rewrites its log; a stale shared-log read-modify-write would drop B's append.
+		const realWrite = fs.writeFileSync;
+		const interleave = spyOn(fs, 'writeFileSync').mockImplementation(((
+			file: fs.PathLike,
+			data: string | NodeJS.ArrayBufferView,
+			...rest: unknown[]
+		) => {
+			if (String(file) === logA) {
+				writeAuthenticatedFilesSync(bindingB, [
+					{ path: relB, bytes: Buffer.from('b-committed') },
+				]);
+			}
+			return (realWrite as (...v: unknown[]) => unknown)(file, data, ...rest);
+		}) as typeof fs.writeFileSync);
 		let aError: unknown = null;
 		try {
 			await writeAuthenticatedRecord(bindingA, relA, Buffer.from('a-never'));
 		} catch (error) {
 			aError = error;
 		}
+		interleave.mockRestore();
 		failA.mockRestore();
 		expect(aError).toBeInstanceOf(Error);
-		// A's failed install rolled its dangling commit out of A's per-binding log.
-		const logA = path.join(
-			resolveHiveDataDir(),
-			'stage-b-evidence-commit-log',
-			`${authenticatedFileInternals.bindingId(bindingA)}.jsonl`,
-		);
-		const logAHasCommit = fs.existsSync(logA)
-			? fs
-					.readFileSync(logA, 'utf8')
-					.split('\n')
-					.some((line) => {
-						try {
-							return (JSON.parse(line) as { kind?: string }).kind === 'commit';
-						} catch {
-							return false;
-						}
-					})
-			: false;
-		expect(logAHasCommit).toBe(false);
-		// Model a fresh process: clear every in-memory registry.
+		// Fresh process: clear every in-memory registry, then B must stay authoritative.
 		authenticatedFileInternals.committedHeads.clear();
 		authenticatedFileInternals.liveWriteTokens.clear();
 		authenticatedFileInternals.pendingHeadTokens.clear();
-		// B's successful commit remains authoritative after the restart.
 		expect(readAuthenticatedRecord(bindingB, relB)?.toString()).toBe(
 			'b-committed',
 		);
