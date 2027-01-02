@@ -84,18 +84,24 @@ export async function seedCriticRecord(
 	});
 }
 
-/** Deliver the host envelope of a completed child to a new observer. */
+/** Deliver the host envelope of an ended child to a new observer. */
 export async function deliver(
 	directory: string,
 	child: string,
 	answer: string,
-	options: ObserverOptions = {},
+	options: ObserverOptions & { state?: 'completed' | 'error' } = {},
 ): Promise<void> {
+	const { state = 'completed', ...observerOptions } = options;
+	const tag = state === 'error' ? 'task_error' : 'task_result';
+	// Bun 1.3.14 on Windows ends a spawnSync at once with ETIMEDOUT when the last
+	// one is older than the time limit, and the record would be stale. This
+	// snapshot takes that error.
+	captureWorkspaceSnapshot(directory);
 	const observer = createBackgroundCompletionObserver({
 		config: { enabled: true },
 		directory,
 		contextMap: { enabled: true },
-		...options,
+		...observerOptions,
 	});
 	await observer.event({
 		event: {
@@ -105,7 +111,7 @@ export async function deliver(
 					type: 'text',
 					synthetic: true,
 					sessionID: PARENT,
-					text: `<task id="${child}" state="completed">\n<task_result>${answer}</task_result>\n</task>`,
+					text: `<task id="${child}" state="${state}">\n<${tag}>${answer}</${tag}>\n</task>`,
 				},
 			},
 		},

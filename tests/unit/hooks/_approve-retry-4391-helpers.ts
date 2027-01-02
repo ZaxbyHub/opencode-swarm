@@ -5,12 +5,12 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { recordPendingDelegation } from '../../../src/background/pending-delegations';
 import type { PluginConfig } from '../../../src/config';
 import { readCoreEvents } from '../../../src/events/core-events';
 import {
 	getTaskWorkflowSnapshot,
 	readTaskEvidence,
+	transitionTaskWorkflowEvidence,
 } from '../../../src/gate-evidence';
 import { createDelegationGateHook } from '../../../src/hooks/delegation-gate';
 import { ensureAgentSession } from '../../../src/state';
@@ -21,7 +21,7 @@ import {
 	deliver,
 	openCriticFixture,
 	PARENT,
-	seedCriticRecord,
+	storedOutcome,
 	TASK,
 } from '../background/_critic-verdict-4379-helpers';
 
@@ -35,44 +35,83 @@ const config = {
 	worktree: { policy: 'disabled' },
 } as PluginConfig;
 
-/** A background board whose answer goes through the real observer. */
-async function runBackgroundBoard(
+export const APPROVED = 'Category: scope\nVerdict: APPROVED\nReasoning: sound.';
+
+/** Dispatch a background board for the task through the real hook. */
+export async function startBoard(
 	directory: string,
 	child: string,
-	answer: string,
-	taskId: string | null,
 ): Promise<void> {
+	ensureAgentSession(PARENT, 'architect', directory);
+	const hook = createDelegationGateHook(
+		{
+			...config,
+			hooks: { delegation_gate: true, background_subagents: true },
+		} as PluginConfig,
+		directory,
+	);
+	const args = {
+		subagent_type: BOARD,
+		prompt: `TASK: ${TASK}\nIs the smaller approach sound?`,
+		background: true,
+	};
+	const call = { tool: 'Task', sessionID: PARENT, callID: `call-${child}` };
+	await hook.toolBefore(call, { args });
+	await hook.toolAfter(
+		{ ...call, args },
+		{
+			state: 'running',
+			output: `<task id="${child}" state="running">\n<task_result>running</task_result>\n</task>`,
+			metadata: { jobId: `job-${child}`, background: true },
+		},
+	);
+}
+
+/** A coder change is settled: the generation rotates and clears the board gate. */
+export async function acceptMutation(directory: string): Promise<void> {
 	const { generation } = getTaskWorkflowSnapshot(
 		await readTaskEvidence(directory, TASK),
 	);
-	await seedCriticRecord(directory, BOARD, child, generation, taskId);
-	await deliver(directory, child, answer);
+	await transitionTaskWorkflowEvidence(directory, TASK, {
+		type: 'accepted_mutation',
+		agentType: 'coder',
+		expectedGeneration: generation,
+		transitionId: `settled-${generation}`,
+	});
+}
+
+/** The settled change fails Stage A, so the task needs another coder round. */
+export async function failStageA(directory: string): Promise<void> {
+	const { generation } = getTaskWorkflowSnapshot(
+		await readTaskEvidence(directory, TASK),
+	);
+	await transitionTaskWorkflowEvidence(directory, TASK, {
+		type: 'stage_a_failed',
+		expectedGeneration: generation,
+		transitionId: `stage-a-failed-${generation}`,
+	});
 }
 
 /**
- * A stored APPROVED board that was not attributed to the task: no gate is
- * written, and the background coder run of the same parent names the task.
+ * The #4172 incident: a settlement rotates the generation while the board runs.
+ * Its APPROVED answer is stored, but the gate write fails.
  */
-export async function storeUnattributedApproval(
+export async function storeMissedApproval(
 	directory: string,
+	child = 'ses_board',
 ): Promise<void> {
-	await recordPendingDelegation(directory, {
-		correlationId: 'ses_coder',
-		jobId: null,
-		subagentSessionId: 'ses_coder',
-		parentSessionId: PARENT,
-		callID: 'call-ses_coder',
-		normalizedAgent: 'coder',
-		swarmPrefixedAgent: 'coder',
-		planTaskId: TASK,
-		evidenceTaskId: TASK,
-	});
-	await runBackgroundBoard(
-		directory,
-		'ses_board',
-		'Category: scope\nVerdict: APPROVED\nReasoning: sound.',
-		null,
-	);
+	await startBoard(directory, child);
+	await acceptMutation(directory);
+	await deliver(directory, child, APPROVED);
+	const { status, reason, notice } = storedOutcome(directory, child);
+	if (
+		status !== 'ingestion_error' ||
+		!reason.includes('TASK_WORKFLOW_GENERATION_MISMATCH')
+	) {
+		throw new Error(
+			`the gate write did not fail: ${status} ${reason} ${notice}`,
+		);
+	}
 }
 
 export async function openRetryFixture(prefix: string) {
@@ -117,8 +156,11 @@ export async function openRetryFixture(prefix: string) {
 				`TASK: ${TASK}\nFILE: src/feature.ts\nACCEPTANCE: feature is implemented and verified`,
 				'no changes required',
 			),
-		backgroundBoard: (answer: string) =>
-			runBackgroundBoard(directory, 'ses_board', answer, TASK),
+		/** One background board run with its answer. */
+		async backgroundBoard(answer: string, child = 'ses_board') {
+			await startBoard(directory, child);
+			await deliver(directory, child, answer);
+		},
 		async approve(): Promise<{ success?: boolean; message?: string }> {
 			return JSON.parse(
 				await executeApproveRetrySoundingBoard(

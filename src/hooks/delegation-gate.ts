@@ -2149,53 +2149,46 @@ export async function forceRecordPlanCriticApproval(
 	};
 }
 
+function isSoundingBoardRecord(record: BackgroundDelegationRecord): boolean {
+	return (
+		record.normalizedAgent === 'critic_sounding_board' ||
+		record.swarmPrefixedAgent === 'critic_sounding_board' ||
+		record.swarmPrefixedAgent?.endsWith('_critic_sounding_board') === true
+	);
+}
+
+/** True when the run completed with an answer, also when its text was compacted. */
+function hasBoardAnswer(record: BackgroundDelegationRecord): boolean {
+	const terminal = record.terminalResult;
+	return (
+		terminal?.status === 'completed' &&
+		readDurableIngestionOutcome(record).kind !== 'skipped' &&
+		(terminal.result.text === undefined
+			? terminal.result.chars > 0
+			: terminal.result.text.trim() !== '')
+	);
+}
+
 /**
- * Durable proof that a critic_sounding_board consultation ACTUALLY happened
- * for a task (2026-12-05 consumer field incident: 3.9/3.22 completion wedges).
+ * Durable proof for a manual retry approval: the newest answered background
+ * critic_sounding_board run of the task is a complete APPROVED answer of the
+ * current retry epoch. Null when it is not (#4379, #4391).
  *
- * The consultation escalation slot is emitted exclusively by the bounded
- * retry-threshold error path (`enforceCoderRetryEscalation` fires at
- * retryCount >= 3). When an epoch rotates without that trigger firing —
- * settlement recovery, rework recovery, or the restart-era dispatch
- * attribution misses documented in this file — a REAL sounding-board
- * consultation can have run (dispatched, verdict returned, terminal
- * ingestion) while no slot exists. `forceRecordRetrySoundingBoardApproval`
- * then refused with APPROVE_RETRY_CONSULTATION_REQUIRED: the escape hatch
- * failed in exactly the recorder-failure mode it exists to repair, because
- * it demanded the slot whose absence IS the failure.
+ * - A run belongs to the task by its own task id. A run without a task id belongs
+ *   to the newest coder round that the same parent started before it.
+ * - The newest answered run decides, so a later REJECTED, stale, truncated or
+ *   compacted answer is not skipped in favour of an older approval. Two newest
+ *   runs with the same start time decide nothing. A run without an answer
+ *   (running, failed, cancelled, empty) is ignored.
+ * - `ingestion_error` counts: the answer is stored, but the gate write failed,
+ *   for example because a settlement rotated the generation while the board ran
+ *   (#4172). The error says nothing about the answer, which is read here again.
+ * - `workflowGeneration` at or after the start of the epoch (`retryEpoch - 1`).
+ *   A later code change of the same epoch does not end an approval.
  *
- * Proof sources, both durable (the delegations ledger the completion
- * observer maintains — never the in-memory attribution a restart wipes):
- *  1. DIRECT: a terminal critic_sounding_board delegation record whose
- *     planTaskId is the target task.
- *  2. PARENT-CODER: a terminal task-less critic_sounding_board delegation
- *     whose parent session's latest coder delegation AT SB DISPATCH TIME
- *     (coder createdAt <= SB createdAt) binds the target task — the same
- *     durable fallback the mechanical toolAfter recorder uses, but resolved
- *     as of the dispatch rather than at approval time (a later coder leg for
- *     another task can not re-attribute an earlier consultation).
- *
- * Every qualifying record must additionally be (a) bound to the CURRENT
- * retry epoch — the SB dispatch's persisted `workflowGeneration` must be at
- * or after the generation the epoch opened in (`retryEpoch - 1`; a record
- * without a persisted generation can not be bound and never qualifies), and
- * (b) durably ACCEPTED — `readDurableIngestionOutcome` must be `accepted`
- * (rejected / skipped / stale / legacy-unverifiable never prove a
- * consultation) and (c) still has its full terminal text with verdict APPROVED,
- * mirroring the mechanical path's `extractPlanCriticVerdict` requirement. An
- * accepted record whose text was compacted away proves nothing (#4379): older
- * versions stored a REJECTED verdict as accepted.
- *
- * #4391: this proof is necessary with and without the slot. The retry-threshold
- * refusal writes the slot before a sounding board has run, so the slot is no
- * proof. A foreground run has no record here: its way out is a new run that
- * names the task, which records the gate itself.
- *
- * Fail-closed by construction: no matching record or an uncertain
- * parent-coder binding yields null and the caller's refusal stands; an
- * UNCERTAIN ledger read throws APPROVE_RETRY_LEDGER_UNCERTAIN (reported as
- * such, never as "no consultation"). This proof can never SUBSTITUTE for a
- * consultation, only attest one that already ran.
+ * The consultation slot is no proof, because the retry-threshold refusal writes
+ * it before a board has run. A foreground answer has no record here. An uncertain
+ * ledger throws APPROVE_RETRY_LEDGER_UNCERTAIN.
  */
 function proveSoundingBoardConsultation(
 	directory: string,
@@ -2209,82 +2202,68 @@ function proveSoundingBoardConsultation(
 		);
 	}
 	const records = read.records;
-	const epochFloor = Math.max(0, retryEpoch - 1);
-	// Latest record per subagent session wins (append-only ledger).
-	const latestBySub = new Map<string, BackgroundDelegationRecord>();
+	// The latest run of each board session.
+	const latestBySession = new Map<string, BackgroundDelegationRecord>();
 	for (const record of records) {
-		const sub = record.subagentSessionId;
-		if (!sub) continue;
-		const prev = latestBySub.get(sub);
-		if (prev === undefined || record.updatedAt >= prev.updatedAt) {
-			latestBySub.set(sub, record);
+		if (!isSoundingBoardRecord(record) || !record.subagentSessionId) continue;
+		const prev = latestBySession.get(record.subagentSessionId);
+		if (
+			!prev ||
+			record.createdAt > prev.createdAt ||
+			(record.createdAt === prev.createdAt &&
+				record.updatedAt >= prev.updatedAt)
+		) {
+			latestBySession.set(record.subagentSessionId, record);
 		}
 	}
-	for (const record of latestBySub.values()) {
-		const isSoundingBoard =
-			record.normalizedAgent === 'critic_sounding_board' ||
-			(typeof record.swarmPrefixedAgent === 'string' &&
-				(record.swarmPrefixedAgent === 'critic_sounding_board' ||
-					record.swarmPrefixedAgent.endsWith('_critic_sounding_board')));
-		if (!isSoundingBoard) continue;
-		// Only a terminally ACCEPTED ingestion proves the consultation ran end
-		// to end — a pending/error/stale leg proves a dispatch, and a consumed
-		// leg whose outcome was rejected/skipped/stale/legacy proves nothing.
-		// A task-less leg (planTaskId null) may also stay `completed`: its
-		// ingestion is a no-op. The outcome alone never shows the VERDICT, so
-		// the recorded terminal text with an APPROVED verdict is mandatory for
-		// every leg (#4379).
-		const taskLess = record.planTaskId == null;
-		if (record.status === 'consumed') {
-			if (readDurableIngestionOutcome(record).kind !== 'accepted') continue;
-		} else if (record.status !== 'completed' || !taskLess) {
-			continue;
-		}
-		// A truncated answer keeps only its head; a later verdict can be lost.
-		const answer = record.terminalResult?.result;
-		if (!answer || answer.truncated) continue;
-		if (extractPlanCriticVerdict(answer.text) !== 'APPROVED') continue;
-		// Retry-epoch binding: a consultation from an earlier epoch can not
-		// satisfy this epoch's requirement.
-		if (
-			record.workflowGeneration === undefined ||
-			record.workflowGeneration < epochFloor
-		) {
-			continue;
-		}
-		if (record.planTaskId === taskId) {
-			return `direct:${record.subagentSessionId}`;
-		}
-		if (
-			taskLess &&
-			latestDispatchedCoderTask(
-				records,
-				record.parentSessionId,
-				record.createdAt,
-			) === taskId
-		) {
-			return `parent-coder:${record.subagentSessionId}`;
-		}
+	const isAboutTask = (record: BackgroundDelegationRecord): boolean =>
+		record.planTaskId == null
+			? latestDispatchedCoderTask(
+					records,
+					record.parentSessionId,
+					record.createdAt,
+				) === taskId
+			: record.planTaskId === taskId;
+	// `createdAt` decides: a parent notice raises `updatedAt` of an old run.
+	let newest: BackgroundDelegationRecord | undefined;
+	let tied = false;
+	for (const record of latestBySession.values()) {
+		if (newest && record.createdAt < newest.createdAt) continue;
+		if (!hasBoardAnswer(record) || !isAboutTask(record)) continue;
+		tied = newest?.createdAt === record.createdAt;
+		newest = record;
 	}
-	return null;
+	const answer = newest?.terminalResult?.result;
+	if (!newest || tied || !answer) return null;
+	const taskLess = newest.planTaskId == null;
+	const ingested =
+		readDurableIngestionOutcome(newest).kind === 'accepted' ||
+		newest.status === 'ingestion_error' ||
+		(newest.status === 'completed' && taskLess);
+	if (
+		!ingested ||
+		answer.truncated ||
+		extractPlanCriticVerdict(answer.text) !== 'APPROVED' ||
+		newest.workflowGeneration === undefined ||
+		newest.workflowGeneration < retryEpoch - 1
+	) {
+		return null;
+	}
+	return `${taskLess ? 'parent-coder' : 'direct'}:${newest.subagentSessionId}`;
 }
 
 /**
  * Issue #2703: architect-facing manual recovery for the coder retry circuit
  * breaker's critic_sounding_board gate. `enforceCoderRetryEscalation` blocks
  * every coder dispatch for a task until durable evidence
- * `gates.critic_sounding_board` exists, but the only foreground writer is the
- * toolAfter auto-recorder, whose conjunctive preconditions (verdict parse via
- * the plan-critic rubric, dispatch-time task attribution, launch-generation
- * binding, non-terminal output state) can each miss on a legitimate APPROVED
- * verdict — leaving the gate blocked across sessions and resets with no
- * recovery path (unlike the plan-critic gate's approve_plan_critic, issue
- * #2012). This helper writes the exact evidence the mechanical recorder would
- * have written. It needs durable proof of an APPROVED consultation (see
- * proveSoundingBoardConsultation) and refuses without it. It records evidence
- * ONLY: it adds a missing sounding_board_consultation slot, and it never emits
- * simplification / user_escalation, so it cannot fabricate or skip the
- * escalation protocol.
+ * `gates.critic_sounding_board` exists. A background board can answer APPROVED
+ * and leave no gate: the generation changed while it ran, so the gate write
+ * failed (#4172), or a later code change cleared the gate. This helper writes the
+ * exact evidence the mechanical recorder would have written. It needs durable
+ * proof of an APPROVED consultation (see proveSoundingBoardConsultation) and
+ * refuses without it. It records evidence ONLY: it adds a missing
+ * sounding_board_consultation slot, and it never emits simplification /
+ * user_escalation, so it cannot fabricate or skip the escalation protocol.
  */
 export async function forceRecordRetrySoundingBoardApproval(
 	directory: string,
@@ -2381,11 +2360,12 @@ export async function forceRecordRetrySoundingBoardApproval(
 	const consultationProof = proveSoundingBoardConsultation(
 		directory,
 		taskId,
-		workflow.retryEpoch,
+		// No epoch is open (0): the next one would start here, as in the reducer.
+		workflow.retryEpoch || workflow.generation + 1,
 	);
 	if (consultationProof === null) {
 		throw new Error(
-			`APPROVE_RETRY_CONSULTATION_REQUIRED: no stored critic_sounding_board answer with the verdict APPROVED was found for task ${taskId} in retry epoch ${workflow.retryEpoch}. ` +
+			`APPROVE_RETRY_CONSULTATION_REQUIRED: the newest stored critic_sounding_board answer for task ${taskId} is not a complete APPROVED answer of the current retry epoch, or no answer is stored. ` +
 				`Run critic_sounding_board again, with a prompt line that contains only "TASK: ${taskId}". An answer with the line "VERDICT: APPROVED" then records the gate itself. ` +
 				'An earlier foreground answer is not stored, so this tool cannot record it.',
 		);
@@ -2403,12 +2383,11 @@ export async function forceRecordRetrySoundingBoardApproval(
 	// The durable gate artifact the mechanical toolAfter recorder would have
 	// written: same gate_recorded transition, same retention semantics
 	// (clearWorkflowGateProof on accepted_mutation/repair_idle, and the opt-in
-	// retaining repair_idle's clearVerdictGateProof — #4164 — clear it), so
-	// the manual entry cannot outlive its generation any more than a
-	// mechanical one can. expectedGeneration (review PRR-C1) fails the write
-	// closed if a concurrent accepted_mutation/repair_idle rotated the
-	// generation between the read above and this write, instead of
-	// resurrecting the cleared gate on the new generation.
+	// retaining repair_idle's clearVerdictGateProof — #4164 — clear it). In the
+	// same retry epoch a later call of this tool can write it again from the same
+	// answer. expectedGeneration (review PRR-C1) fails the write closed if a
+	// concurrent accepted_mutation/repair_idle rotated the generation between the
+	// read above and this write.
 	await recordGateEvidence(
 		directory,
 		taskId,
@@ -3067,7 +3046,7 @@ async function enforceCoderRetryEscalation(input: {
 			action: 'sounding_board_consultation',
 		});
 		throw new Error(
-			`TASK_RETRY_CRITIC_REQUIRED: task ${input.taskId} reached the bounded retry threshold. Dispatch critic_sounding_board for this exact task before another coder attempt.${chargeNote}`,
+			`TASK_RETRY_CRITIC_REQUIRED: task ${input.taskId} reached the bounded retry threshold. Dispatch critic_sounding_board for this exact task before another coder attempt. Use a prompt line that contains only "TASK: ${input.taskId}".${chargeNote}`,
 		);
 	}
 	if (prior.has('simplification')) {
@@ -3084,7 +3063,7 @@ async function enforceCoderRetryEscalation(input: {
 	}
 	if (!input.criticSatisfied) {
 		throw new Error(
-			`TASK_RETRY_CRITIC_REQUIRED: task ${input.taskId} is waiting for an exact-generation critic_sounding_board APPROVED verdict.${chargeNote}`,
+			`TASK_RETRY_CRITIC_REQUIRED: task ${input.taskId} is waiting for an exact-generation critic_sounding_board APPROVED verdict. Use a prompt line that contains only "TASK: ${input.taskId}".${chargeNote}`,
 		);
 	}
 	await emitCoderRetryEscalation(input.directory, {

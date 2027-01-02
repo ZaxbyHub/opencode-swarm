@@ -133,7 +133,11 @@ describe('#4391 AC4: no gate reads the example as the answer', () => {
 			const { reason, outcome } = storedOutcome(directory, 'ses_gate');
 			expect(outcome).toBe('rejected');
 			expect(reason).toContain('returned no valid structured verdict');
-			expect((await gateState(directory)).gates?.test_engineer).toBeUndefined();
+			// Rework also clears the reviewer proof.
+			const { gates, state } = await gateState(directory);
+			expect(state).toBe('rework_required');
+			expect(gates?.[role]).toBeUndefined();
+			expect(gates?.reviewer).toBeUndefined();
 		});
 	}
 });

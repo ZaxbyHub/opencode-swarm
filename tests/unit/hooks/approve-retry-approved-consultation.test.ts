@@ -7,14 +7,14 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { transitionTaskWorkflowEvidence } from '../../../src/gate-evidence';
 import {
+	APPROVED,
 	BOARD,
+	failStageA,
 	openRetryFixture,
 	type RetryFixture,
 	refuseAtThreshold,
-	storeUnattributedApproval,
+	storeMissedApproval,
 } from './_approve-retry-4391-helpers';
-
-const APPROVED = 'Category: scope\nVerdict: APPROVED\nReasoning: sound.';
 
 let fixture: RetryFixture;
 
@@ -26,10 +26,10 @@ afterEach(() => fixture.cleanup());
 
 describe('#4391 AC3: an APPROVED consultation can be recorded', () => {
 	for (const withSlot of [true, false]) {
-		test(`a board without a task is recorded ${withSlot ? 'with' : 'without'} the slot`, async () => {
+		test(`an approval whose gate write failed is recorded ${withSlot ? 'with' : 'without'} the slot`, async () => {
 			if (withSlot) await refuseAtThreshold(fixture);
 			else await fixture.coder('one-round');
-			await storeUnattributedApproval(fixture.directory);
+			await storeMissedApproval(fixture.directory);
 			expect(await fixture.boardGate()).toBeUndefined();
 			expect(fixture.retryEvents('sounding_board_consultation')).toHaveLength(
 				withSlot ? 1 : 0,
@@ -46,13 +46,14 @@ describe('#4391 AC3: an APPROVED consultation can be recorded', () => {
 				fixture
 					.retryEvents('sounding_board_manual_approval')
 					.map((event) => event.consultationProof),
-			).toEqual(['parent-coder:ses_board']);
+			).toEqual(['direct:ses_board']);
 		});
 	}
 
 	test('with the slot, a new coder round is admitted after the approval', async () => {
 		await refuseAtThreshold(fixture);
-		await storeUnattributedApproval(fixture.directory);
+		await storeMissedApproval(fixture.directory);
+		await failStageA(fixture.directory);
 		await fixture.approve();
 
 		await fixture.coder('after-approval');
@@ -62,8 +63,8 @@ describe('#4391 AC3: an APPROVED consultation can be recorded', () => {
 
 	test('with the slot, an approval of an earlier retry epoch is refused', async () => {
 		await fixture.coder('one-round');
-		await storeUnattributedApproval(fixture.directory);
-		for (const generation of [0, 1]) {
+		await storeMissedApproval(fixture.directory);
+		for (const generation of [1, 2]) {
 			await transitionTaskWorkflowEvidence(fixture.directory, '1.1', {
 				type: 'repair_idle',
 				expectedGeneration: generation,

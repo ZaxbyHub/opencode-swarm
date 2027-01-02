@@ -1955,7 +1955,9 @@ export function createBackgroundCompletionObserver(opts: {
 										? criticNote
 											? 'skipped (empty captured result — capture loss, not a content verdict)'
 											: `skipped (empty captured result — capture loss, not a content verdict) — re-dispatch the ${record.normalizedAgent} gate; sibling gate proofs preserved; task remains Stage B eligible`
-										: 'skipped (tests not run) — re-dispatch the test gate; reviewer proof preserved; task remains Stage B eligible',
+										: applied.skipKind === 'answer_cut'
+											? 'skipped (no verdict read) — no retry charged; sibling gate proofs preserved; task remains Stage B eligible'
+											: 'skipped (tests not run) — re-dispatch the test gate; reviewer proof preserved; task remains Stage B eligible',
 								) + criticNote
 							: legacyTransferPending
 								? 'ingestion failed; legacy coder settlement transfer is pending; durable reconciliation will retry'

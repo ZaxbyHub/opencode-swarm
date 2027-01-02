@@ -201,11 +201,12 @@ export function criticProofNote(role: string): string {
 	return `.${why} The other gate proofs and the task state are unchanged.`;
 }
 
-function structuredStageBVerdict(
+/** The different verdicts of the verdict lines for the task. */
+function stageBVerdicts(
 	role: StageBStateRole,
 	text: string,
 	taskId: string,
-): 'pass' | 'fail' | 'skip' | null {
+): Set<string> {
 	const escapedTaskId = taskId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 	const pattern =
 		role === 'reviewer'
@@ -217,9 +218,18 @@ function structuredStageBVerdict(
 					`^\\[TESTED\\]\\s*\\|\\s*(?:task-)?${escapedTaskId}\\s*\\|\\s*(PASS|FAIL|SKIPPED)\\s*\\|`,
 					'gim',
 				);
+	return new Set(Array.from(text.matchAll(pattern), (m) => m[1]));
+}
+
+function structuredStageBVerdict(
+	verdicts: ReadonlySet<string>,
+): 'pass' | 'fail' | 'skip' | null {
+	// Some tests passed and some were not run: not a failure.
+	if (verdicts.size === 2 && verdicts.has('PASS') && verdicts.has('SKIPPED')) {
+		return 'skip';
+	}
 	// Two different verdicts for the task are not a readable verdict: one of
 	// them can be an example or a quote (#4391).
-	const verdicts = new Set(Array.from(text.matchAll(pattern), (m) => m[1]));
 	if (verdicts.size !== 1) return null;
 	const [verdict] = verdicts;
 	if (verdict === 'APPROVED' || verdict === 'PASS') return 'pass';
@@ -447,9 +457,10 @@ export interface StageBIngestionResult {
 	/** Why `skipped` is set, so the observer advisory can name the right
 	 * remedy: `tests_not_run` = the #2756 TESTED SKIPPED verdict (re-dispatch
 	 * the test gate); `capture_loss` = the #4193 empty captured body
-	 * (re-dispatch the gate that returned it). Undefined is treated as
-	 * `tests_not_run` (legacy shape). Never persisted. */
-	skipKind?: 'tests_not_run' | 'capture_loss';
+	 * (re-dispatch the gate that returned it); `answer_cut` = a truncated
+	 * answer without a visible negative verdict (#4391). Undefined is treated
+	 * as `tests_not_run` (legacy shape). Never persisted. */
+	skipKind?: 'tests_not_run' | 'capture_loss' | 'answer_cut';
 	/** `superseded`: the coder completion answers a replaced coder dispatch
 	 * (issue #4202). */
 	code?: 'superseded';
@@ -1318,9 +1329,10 @@ export async function ingestBackgroundStageBCompletion(args: {
 		const stageBRole = isStageBRole
 			? (args.record.normalizedAgent as StageBStateRole)
 			: null;
-		const verdict = stageBRole
-			? structuredStageBVerdict(stageBRole, args.result.text ?? '', taskId)
-			: null;
+		const verdicts = stageBRole
+			? stageBVerdicts(stageBRole, args.result.text ?? '', taskId)
+			: new Set<string>();
+		const verdict = structuredStageBVerdict(verdicts);
 		if (isVerdictCritic(args.record.normalizedAgent)) {
 			const refusal = refuseCriticAnswer(
 				args.directory,
@@ -1329,6 +1341,22 @@ export async function ingestBackgroundStageBCompletion(args: {
 				args.result,
 			);
 			if (refusal) return refusal;
+		}
+		if (
+			stageBRole &&
+			args.result.truncated &&
+			(args.result.text ?? '').trim() &&
+			![...verdicts].some((v) => /^(?:FAIL|REJECTED|CONCERNS)$/i.test(v))
+		) {
+			// #4391: the lost part can hold the verdict or a different one. Skip as
+			// for the empty capture below; a visible negative verdict stays rework.
+			return {
+				ok: false,
+				consumed: true,
+				skipped: true,
+				skipKind: 'answer_cut',
+				reason: `background ${stageBRole} answer for task ${taskId} was cut or its end is not clear, so its verdict is unknown. Run the gate again with an answer that is below 20,000 characters and quotes no task envelope`,
+			};
 		}
 		if (stageBRole && verdict === 'skip') {
 			// TESTED SKIPPED = tests not run (issue #2756): consume the record so

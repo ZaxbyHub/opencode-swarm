@@ -2,10 +2,14 @@
 
 ## What
 
-- `approve_retry_sounding_board` always needs a stored `APPROVED` answer of a
-  background sounding board of the current retry epoch. Before, the refusal at the
-  retry threshold was enough, so the tool also recorded the gate without a
-  sounding board, or after a `REJECTED` answer.
+- `approve_retry_sounding_board` always needs proof: the newest answered background
+  sounding board of the task must have a complete `APPROVED` answer of the current
+  retry epoch. Before, the refusal at the retry threshold was enough, so the tool
+  also recorded the gate without a sounding board, or after a `REJECTED` answer.
+- An `APPROVED` answer whose gate write failed, because the generation changed while
+  the board ran, is such a proof. After a `repair_idle` an old approval is not.
+- The refusals at the retry threshold name the prompt line that the sounding board
+  needs: `TASK: <task id>` alone on a line.
 - The audit event of that tool names the answer that was the proof
   (`consultationProof`).
 - A background `critic_drift_verifier` or `critic_hallucination_verifier` run
@@ -23,7 +27,12 @@
   truncated, because its end is not certain.
 - A background reviewer or test engineer answer with two different verdict lines for
   the same task is no longer read as the first one. It has no valid verdict, so the
-  task goes to rework.
+  task goes to rework. `PASS` and `SKIPPED` together count as `SKIPPED`.
+- A truncated background reviewer or test engineer answer without a visible `FAIL`,
+  `REJECTED` or `CONCERNS` line for the task is stored as `skipped`: no gate, no
+  rework, no retry charge, and the other gate proofs stay. The notice asks for a
+  shorter answer. Before, a pass in the kept part passed the gate, and a pass after
+  the limit sent the task to rework.
 
 ## Why
 
@@ -45,11 +54,16 @@ Each of these paths could write a gate proof for an answer that was not an appro
 - Proofs that an older version wrote are not removed. Proofs of the three verifiers
   also stay after an accepted mutation or a repair of the task.
 - A foreground run of the three verifiers writes no task gate, as before.
-- `approve_retry_sounding_board` cannot use an answer that is not stored: a
-  foreground run, a run while `hooks.background_subagents` is off, or a lane of
-  `dispatch_lanes`. An answer that was compacted or truncated is also no proof.
+- A retry approval counts for the whole retry epoch, also after a code change, unless
+  a newer stored board answered differently.
+- `approve_retry_sounding_board` does not see a foreground answer, because it is not
+  stored. This is also true for a newer `REJECTED`. A foreground approval that did
+  not record its gate needs a new run with the `TASK:` line.
+- A board lane of `dispatch_lanes` has no task binding, so its approval is no proof.
+  An answer that was compacted or truncated is also no proof.
 - The envelope text is still limited to 20,000 characters. A critic answer above the
-  limit is refused. For a reviewer or a test engineer, only the kept part is read,
-  so a different verdict after the limit is not seen.
+  limit is refused.
+- A contradicting line that the strict format does not match, for example
+  `- [TESTED] | 1.1 | FAIL |`, is still not seen.
 - The foreground reviewer and test engineer path still uses the first verdict when
   one answer has two different verdicts for a task.
