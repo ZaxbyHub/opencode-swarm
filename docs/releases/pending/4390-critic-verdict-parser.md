@@ -7,9 +7,9 @@
 ### Changed
 
 - An answer that has a clean approval and also a verdict line with extra text, such as `VERDICT: APPROVED - sound` or `VERDICT: APPROVED | CONFIDENCE: HIGH`, is no longer accepted. The same applies to an empty `Verdict:` label with other text on the next line, and to a line that starts with `REJECTED`, `Rejected`, or `Needs revision` under a `## Verdict` heading. Run the critic again to get one clear `VERDICT: APPROVED` line.
-- A critic task that failed, was cancelled, or is still running never gives an approval, also when its text has an `APPROVED` line.
+- A critic answer whose task envelope says that the task failed, was cancelled, or is still running never gives an approval, also when its text has an `APPROVED` line.
 - On OpenCode 2, a foreground critic answer that was cut because it is too long is refused, and so is an answer that is completely inside a code fence.
 
 ### Known limits
 
-- As before this change, an answer can still read as `APPROVED` when a code fence is never closed before the rejection, when an unlabelled `REJECTED` is far above the end, or when it quotes a complete multi-line approved envelope.
+- As before this change, an answer can still read as `APPROVED` when a code fence is never closed before the rejection, when an unlabelled `REJECTED` is far above the end, or when it quotes a complete multi-line approved envelope. On OpenCode 2, the first two limits now also apply to an approval on the first or last line of a foreground answer.

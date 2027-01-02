@@ -1,7 +1,8 @@
 /**
  * Issue #4390 (AC1): a critic answer that states a verdict other than APPROVED
- * in the formats below is never read as APPROVED, whatever another line says. The old parser dropped every verdict line that
- * it could not read, so the other line decided.
+ * in the formats below is never read as APPROVED, whatever another line says.
+ * The old parser dropped every verdict line that it could not read, so the other
+ * line decided.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, writeFileSync } from 'node:fs';
