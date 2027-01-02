@@ -3062,7 +3062,13 @@ async function ensureCutoverLocked(
 					});
 				}
 				if (!traceUnverifiable) {
-					imported.push(...traceMemberships);
+					// A repair can come before the cutover, and the rows it keeps are newer.
+					imported.push(
+						...traceMemberships.filter(
+							(row) =>
+								!state.memberships.has(keyOf(row.trace_id, row.entry_id)),
+						),
+					);
 				}
 			}
 			for (const traceId of observedTraceIds) {
@@ -3519,11 +3525,19 @@ type UnnumberedScope = Omit<DroppedScope, 'phase'> & { phase?: string };
  * each row, and one open directive of any task is enough. No phase close waits
  * for `unnumbered` ones, because phase_complete asks with a number. Lane children
  * close no phase, so they are in neither list.
+ *
+ * `violations` are the dropped receipts of `numbered` phases whose current answer
+ * is a violation without a later `applied`. An older `applied` can be in the kept
+ * part, and it must not count as the answer to them.
  */
 function openDroppedScopes(
 	before: LedgerState,
 	kept: LedgerState,
-): { numbered: DroppedScope[]; unnumbered: UnnumberedScope[] } {
+): {
+	numbered: DroppedScope[];
+	unnumbered: UnnumberedScope[];
+	violations: Set<ReceiptMembership>;
+} {
 	const scopes = new Map<
 		string,
 		UnnumberedScope & {
@@ -3561,31 +3575,66 @@ function openDroppedScopes(
 	// A close sees the rows with its number. It sees a row with another number
 	// only while the plan has exactly the label of that row. An answer that one of
 	// these closes does not see must not hide that it was open there.
+	const violations = new Set<ReceiptMembership>();
 	const isOpen = (rows: ReceiptMembership[], id?: number): boolean => {
 		const numberOf = (row: ReceiptMembership) =>
 			row.phase_id ?? extractPhaseIdFromLabel(row.phase);
 		const own = rows.filter((row) => numberOf(row) === id);
 		const byLabel = rows.filter((row) => numberOf(row) !== id);
-		return [undefined, ...new Set(byLabel.map((row) => row.phase))].some(
-			(label) => {
-				const seen = own.concat(byLabel.filter((row) => row.phase === label));
-				return seen.some(isLost) && !directiveResolution(seen).resolved;
-			},
-		);
+		let open = false;
+		for (const label of [
+			undefined,
+			...new Set(byLabel.map((row) => row.phase)),
+		]) {
+			const seen = own.concat(byLabel.filter((row) => row.phase === label));
+			const { resolved, unremediated } = directiveResolution(seen);
+			if (resolved || !seen.some(isLost)) continue;
+			open = true;
+			if (id === undefined) continue;
+			for (const row of unremediated) if (isLost(row)) violations.add(row);
+		}
+		return open;
 	};
 	const numbered: DroppedScope[] = [];
 	const unnumbered: UnnumberedScope[] = [];
 	for (const { session_id, phase, id, directives } of scopes.values()) {
-		if (
-			provenParent(before, architects, session_id) !== undefined ||
-			![...directives.values()].some((rows) => isOpen(rows, id))
-		) {
-			continue;
-		}
+		if (provenParent(before, architects, session_id) !== undefined) continue;
+		// Each directive is looked at, because each can have a violation.
+		const open = [...directives.values()].filter((rows) => isOpen(rows, id));
+		if (open.length === 0) continue;
 		if (id === undefined) unnumbered.push({ session_id, phase });
 		else numbered.push({ session_id, phase: phase ?? `Phase ${id}` });
 	}
-	return { numbered, unnumbered };
+	return { numbered, unnumbered, violations };
+}
+
+/**
+ * Put a dropped receipt with its answer back into the rows that a repair keeps.
+ * It keeps the time of the answer, because only a later `applied` remediates it.
+ */
+function carryOver(
+	kept: LedgerState,
+	before: LedgerState,
+	archives: ReceiptArchives,
+	row: ReceiptMembership,
+): void {
+	// A live row must be newer than an archived row with the same key.
+	const archived = Math.max(
+		-1,
+		...archives.views.map((view) => view.revisions.get(archiveKey(row)) ?? -1),
+	);
+	kept.memberships.set(keyOf(row.trace_id, row.entry_id), {
+		...row,
+		...(archived >= (row.archive_revision ?? 0)
+			? { archive_revision: archived + 1 }
+			: {}),
+	});
+	if (row.origin === 'legacy') kept.legacyTraceRegistry.add(row.trace_id);
+	// No parent was proven for its session before the damage. The records that
+	// showed this can be dropped, and then a parent's close would settle the row.
+	if (before.sessionParents.has(row.session_id)) {
+		kept.sessionParents.set(row.session_id, null);
+	}
 }
 
 /** The first scopes for a result, and the same with the number of others as text. */
@@ -3826,15 +3875,13 @@ async function replaceCorruptJournal(
 	);
 
 	const journalHash = rawSha256(raw);
-	const fresh = emptyState(observations);
-	const checkpoint = makeCheckpoint(
-		fresh,
-		salvaged.state,
-		commitViews(archives.views),
-	);
-	applyRecord(fresh, checkpoint);
-	const checkpointLine = `${JSON.stringify(checkpoint)}\n`;
-	const checkpointBytes = Buffer.byteLength(checkpointLine, 'utf8');
+	const startFrom = (kept: LedgerState) => {
+		const state = emptyState(observations);
+		const checkpoint = makeCheckpoint(state, kept, commitViews(archives.views));
+		applyRecord(state, checkpoint);
+		return { fresh: state, checkpointLine: `${JSON.stringify(checkpoint)}\n` };
+	};
+	let { fresh, checkpointLine } = startFrom(salvaged.state);
 	const recordBlock = (uncertainty: ReceiptRepairUncertainty): JournalRecord =>
 		makeRecord(fresh, 'repair_uncertainty_installed', { uncertainty });
 	const newBlock = (
@@ -3896,6 +3943,11 @@ async function replaceCorruptJournal(
 			`${corruption_detail}; the dropped lines hold open critical directives of ${otherScopes.length} other phases, counted for each session, and one repair can block only ${_internals.maxRepairBlocks}. Without a block such a phase could close without an answer. So the repair changed no receipt file, every receipt gate stays shut, and repeating the repair does not help. ${restoreAllStep(paths)}. This needs such a backup, and it loses every receipt that was recorded after the backup. Without a backup, no supported step exists. The phases are: ${blockedScopes.text}`,
 		);
 	}
+	if (open.violations.size > 0) {
+		for (const row of open.violations) carryOver(fresh, before, archives, row);
+		({ fresh, checkpointLine } = startFrom(fresh));
+	}
+	const checkpointBytes = Buffer.byteLength(checkpointLine, 'utf8');
 	let blockLines = '';
 	for (const block of addedBlocks) {
 		const record = recordBlock(block);
@@ -3956,6 +4008,11 @@ async function replaceCorruptJournal(
 			? [
 					`The other dropped lines held open critical directives, or an older repair block, of: ${blockedScopes.text}. Each of these phases is blocked for its session until that session runs repair_knowledge_receipt_ledger for the phase and then the knowledge_recall that it names`,
 					'An ended session needs no action, because its block stops no other session. If such a block must go, use operation release_ended_session of the same tool',
+				]
+			: []),
+		...(open.violations.size > 0
+			? [
+					`The journal still has ${open.violations.size} of the dropped receipts, with the answer "violated" or "contradicted". For each, the phase close also needs a later answer "applied" or an authorized override`,
 				]
 			: []),
 		...(open.unnumbered.length > 0
@@ -4211,8 +4268,9 @@ function sessionEndedEvidence(
 
 /**
  * End the repair block of a session that has ended and can make no recall
- * (#4386). Nobody checks the dropped directives of that phase then, so this asks
- * for a reason and keeps an audit entry in the journal and its checkpoints.
+ * (#4386). Nobody checks the dropped directives of that phase then, except a
+ * violation that the repair kept. So this asks for a reason and keeps an audit
+ * entry in the journal and its checkpoints.
  */
 export async function releaseRepairBlock(
 	directory: string,

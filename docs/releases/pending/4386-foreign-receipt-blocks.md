@@ -6,9 +6,13 @@
   every record from the damaged line on. It now blocks each phase of each session whose
   open critical directives were in the dropped records that it can still read. That
   phase can close only after its session ran `repair_knowledge_receipt_ledger` for the
-  phase, made the `knowledge_recall` that the tool names, and answered the critical
-  directives of that recall. This replaces the statement in the notes of #4364 that
-  these directives no longer block.
+  phase and made the `knowledge_recall` that the tool names, and its critical directives
+  are answered. This replaces the statement in the notes of #4364 that these directives
+  no longer block.
+- **Dropped violations**: a dropped receipt with the answer `violated` or `contradicted`
+  and no later `applied` stays in the new journal, with the time of its answer. So an
+  older `applied` of the same directive does not close the phase. It needs a later
+  `applied` or an authorized override, also in the session that ran the repair.
 - **Older repair blocks**: a block whose record was in the dropped lines now stays, with
   the same `repair_id`.
 - **The result of the repair**: `dropped_scopes` now lists only phases that the repair
@@ -61,7 +65,11 @@ has written to a project.
   OpenCode does not know, the 7 days start at the block or at a newer receipt. If
   OpenCode gives no clear answer, the release is refused.
 - After a release nobody checks the dropped directives of that phase and session, also
-  not if the session is opened again.
+  not if the session is opened again. Only a violation that the repair kept in the
+  journal still stops the phase close of that session.
+- A dropped violation whose phase number and label name different phases stays for both
+  phases. If a dropped `applied` had already answered it in one of them, that phase needs
+  a new `applied`.
 - A delegated child session whose parent is unknown or contradictory also gets a block.
   The block stops only the gates of that child session.
 - A later repair keeps the audit of a release only from before the damaged line. The

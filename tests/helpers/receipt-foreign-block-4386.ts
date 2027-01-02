@@ -34,12 +34,14 @@ export async function answerAs(
 	session_id: string,
 	trace_id = `${session_id}-trace`,
 	outcome: ReceiptOutcome = 'applied',
+	entry_id = 'entry',
+	reason = 'done in this phase',
 ): Promise<void> {
 	const result = unwrap(
 		await validateAndCommitTerminalBatch(directory, {
 			trace_id,
 			session_id,
-			items: [{ entry_id: 'entry', outcome, reason: 'done in this phase' }],
+			items: [{ entry_id, outcome, reason }],
 		}),
 	);
 	if (result.committed.length !== 1) throw new Error(JSON.stringify(result));

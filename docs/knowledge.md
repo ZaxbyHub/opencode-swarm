@@ -754,6 +754,12 @@ each other phase and session that needs it:
   have different phase numbers, each close that could see an open one counts.
 - An older repair block was in the dropped lines. It keeps its `repair_id`.
 
+A dropped receipt with the answer `violated` or `contradicted` and no later `applied`
+also stays in the new journal, with the time of its answer. So an older `applied` of
+the same directive does not close the phase after the recall. As before the damage, it
+needs a later `applied` or an authorized override, also in the session that ran the
+repair. `salvage_note` gives the number of these receipts.
+
 The repair uses only dropped lines with a valid hash and payload of their own. Answered
 and closed directives set no block, and lane children with a known parent get none.
 **What the damaged line and other unreadable lines held is not known. An open critical
@@ -768,10 +774,14 @@ not listed, because no gate reads them.
 
 `dropped_scopes` lists up to 20 of the other blocked sessions and phases, and
 `dropped_scopes_total` counts all of them. In each of these sessions, the architect runs
-the repair tool for the phase and then the `knowledge_recall` that it names. Until then,
-the knowledge application gate in `enforce` mode also refuses the high-risk tools of
-that session in every phase, and names the session, the phase and these two steps. It
-never refuses the repair tool or `knowledge_recall` because of a block. The command
+the repair tool for the phase and then the `knowledge_recall` that it names. The phase
+can close after that when its critical directives are answered.
+
+In the default `warn` mode of the knowledge application gate no tool is refused, so a
+session normally first learns of the block when it calls `phase_complete`. In `enforce`
+mode the gate refuses the high-risk tools of that session in every phase until the
+recall, and names the session, the phase and these two steps. It never refuses the
+repair tool or `knowledge_recall` because of a block. The command
 `/swarm reset-session` releases nothing for a blocked session and names the same steps.
 An ended session needs no action, because its block stops no other session.
 
@@ -791,7 +801,8 @@ that write, the blocks stay, but nobody gets the warning or the list.
 recall. From another session, the architect runs `repair_knowledge_receipt_ledger` with
 `operation: release_ended_session`, the phase, the `session_id` of the ended session,
 and a substantive `reason`. Nobody checks the dropped directives of that phase and
-session after that, also not if the session is opened again. The rules are:
+session after that, also not if the session is opened again. Only a violation that the
+repair kept in the journal still stops the phase close of that session. The rules are:
 
 - The session counts as ended after 7 days without activity. The tool uses the time
   that OpenCode gives for the session and the newest receipts of the session, also those

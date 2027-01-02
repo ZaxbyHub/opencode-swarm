@@ -17,27 +17,31 @@ function isSatisfied({ terminal }: ReceiptMembership): boolean {
  * its receipts in the phase. The phase gate and the advice for a full receipt
  * journal share this rule. It is resolved when at least one receipt has a
  * satisfying answer and a later `applied` follows every violation. An
- * authorized override is an accepted violation, not an open one.
+ * authorized override is an accepted violation, not an open one. `unremediated`
+ * are the receipts whose violation has no later `applied`.
  */
 export function directiveResolution(members: readonly ReceiptMembership[]): {
 	resolved: boolean;
 	violated: boolean;
+	unremediated: ReceiptMembership[];
 } {
-	const violations = members.flatMap(({ terminal }) =>
-		terminal && !terminal.authorized_transition && isViolation(terminal.outcome)
-			? [terminal]
-			: [],
+	const violations = members.filter(
+		({ terminal }) =>
+			terminal &&
+			!terminal.authorized_transition &&
+			isViolation(terminal.outcome),
 	);
 	let lastApplied = '';
 	for (const { terminal } of members) {
 		if (terminal?.outcome === 'applied' && terminal.committed_at > lastApplied)
 			lastApplied = terminal.committed_at;
 	}
-	const remediated = violations.every(
-		(violation) => lastApplied > violation.committed_at,
+	const unremediated = violations.filter(
+		({ terminal }) => terminal && lastApplied <= terminal.committed_at,
 	);
 	return {
-		resolved: remediated && members.some(isSatisfied),
+		resolved: unremediated.length === 0 && members.some(isSatisfied),
 		violated: violations.length > 0,
+		unremediated,
 	};
 }
