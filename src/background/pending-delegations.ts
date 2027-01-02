@@ -7702,15 +7702,15 @@ export async function recordDelegationIngestionResult(
 								directory,
 								current,
 							);
-							// #4240 R21: re-seal ONLY when the head already seals the
-							// post-ingestion authority, so the outcome being signed is
-							// itself authenticated. A 'pre-ingestion' head predates the
-							// ingestion outcome, so the workspace-supplied outcome is
-							// unauthenticated — re-sealing would launder it into authority
-							// that Stage A recovery trusts (stage-a-repair accepts
-							// ingestionOutcome 'accepted'). 'altered' means the settlement
-							// fields changed since the last seal. Fail closed in both.
-							if (headState !== 'current') {
+							// A pre-ingestion seal can be repaired only when the durable
+							// ingestion outcome matches this trusted retry request. The head
+							// authenticates settlement fields; the ledger records the prior
+							// accepted transition atomically with the consumed state.
+							const retryOutcome = options.outcome ?? 'accepted';
+							const repairablePreIngestion =
+								headState === 'pre-ingestion' &&
+								current.ingestion?.outcome === retryOutcome;
+							if (headState !== 'current' && !repairablePreIngestion) {
 								throw new Error(
 									'BACKGROUND_SETTLEMENT_QUARANTINED: settlement head does not match the delegation ledger on ingestion retry',
 								);

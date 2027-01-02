@@ -9,6 +9,8 @@
  *
  * All writes use atomic temp+rename to prevent partial-file artifacts on failure.
  */
+
+import * as syncFs from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import {
@@ -212,6 +214,18 @@ function phaseRelativePath(phase: number): string {
 	return `.swarm/evidence/${phase}/lean-turbo/lean-turbo-phase.json`;
 }
 
+function quarantineHeadlessMember(
+	directory: string,
+	relativePath: string,
+): void {
+	const member = path.join(directory, ...relativePath.split('/'));
+	try {
+		syncFs.renameSync(member, `${member}.legacy-quarantined`);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+	}
+}
+
 /**
  * Writes a single lane's evidence to disk.
  *
@@ -265,7 +279,14 @@ export async function readLaneEvidence(
 	validateLaneId(laneId);
 	const rel = laneRelativePath(phase, laneId);
 	const binding = leanBinding(directory, phase, 'lean-turbo-lane', rel, laneId);
-	const bytes = readAuthenticatedRecord(binding, rel);
+	let bytes: Buffer | null;
+	try {
+		bytes = readAuthenticatedRecord(binding, rel);
+	} catch (error) {
+		if (!String(error).includes('missing authenticated head')) throw error;
+		quarantineHeadlessMember(directory, rel);
+		return null;
+	}
 	if (bytes === null) return null;
 	try {
 		return JSON.parse(bytes.toString('utf-8')) as LaneEvidence;
@@ -317,7 +338,14 @@ export async function readPhaseEvidence(
 	// #4240: authenticate the phase aggregate before trusting it.
 	const rel = phaseRelativePath(phase);
 	const binding = leanBinding(directory, phase, 'lean-turbo-phase', rel);
-	const bytes = readAuthenticatedRecord(binding, rel);
+	let bytes: Buffer | null;
+	try {
+		bytes = readAuthenticatedRecord(binding, rel);
+	} catch (error) {
+		if (!String(error).includes('missing authenticated head')) throw error;
+		quarantineHeadlessMember(directory, rel);
+		return null;
+	}
 	if (bytes === null) return null;
 	try {
 		return JSON.parse(bytes.toString('utf-8')) as PhaseEvidence;

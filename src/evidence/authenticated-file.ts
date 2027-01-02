@@ -22,7 +22,31 @@ interface AuthenticatedHead {
 	version: typeof HEAD_VERSION;
 	counter: number;
 	binding: AuthenticatedFileBinding;
+	transactionToken: string;
 	mac: string;
+}
+
+// Heads are trusted only when this process committed their exact serialized
+// bytes. A same-user process that can invoke plugin internals remains in scope;
+// a shell actor that only edits the hive cannot register a new transaction.
+const committedHeads = new Map<string, { token: string; serialized: string }>();
+const pendingHeadTokens = new Map<string, string>();
+const liveWriteTokens = new Set<string>();
+const MAX_LIVE_HEADS = 10_000;
+
+function rememberCommittedHead(
+	id: string,
+	token: string,
+	serialized: string,
+): void {
+	committedHeads.delete(id);
+	committedHeads.set(id, { token, serialized });
+	liveWriteTokens.add(token);
+	while (committedHeads.size > MAX_LIVE_HEADS) {
+		const oldest = committedHeads.keys().next().value;
+		if (oldest === undefined) break;
+		committedHeads.delete(oldest);
+	}
 }
 
 export interface AuthenticatedFileBytes {
@@ -258,6 +282,7 @@ function payloadMac(
 	key: Buffer,
 	binding: AuthenticatedFileBinding,
 	counter: number,
+	transactionToken: string,
 	members: AuthenticatedFileBytes[],
 ): string {
 	const entries = members.map(({ path: relativePath, bytes }) => ({
@@ -266,7 +291,13 @@ function payloadMac(
 	}));
 	return createHmac('sha256', key)
 		.update(
-			JSON.stringify({ version: HEAD_VERSION, binding, counter, entries }),
+			JSON.stringify({
+				version: HEAD_VERSION,
+				binding,
+				counter,
+				transactionToken,
+				entries,
+			}),
 		)
 		.digest('hex');
 }
@@ -285,9 +316,23 @@ function readHead(binding: AuthenticatedFileBinding): AuthenticatedHead | null {
 			!Number.isSafeInteger(value.counter) ||
 			value.counter < 1 ||
 			JSON.stringify(value.binding) !== JSON.stringify(binding) ||
-			!/^[a-f0-9]{64}$/.test(value.mac)
+			!/^[a-f0-9]{64}$/.test(value.mac) ||
+			typeof value.transactionToken !== 'string' ||
+			!/^[a-f0-9]{64}$/.test(value.transactionToken)
 		) {
 			throw new Error('AUTHENTICATED_FILE_HEAD_INVALID');
+		}
+		const serialized = JSON.stringify(value);
+		const id = bindingId(binding);
+		const live = committedHeads.get(id);
+		if (
+			!liveWriteTokens.has(value.transactionToken) ||
+			live?.token !== value.transactionToken ||
+			live.serialized !== serialized
+		) {
+			throw new Error(
+				'AUTHENTICATED_FILE_QUARANTINED: head lacks a live write transaction',
+			);
 		}
 		return value;
 	} catch (error) {
@@ -308,6 +353,26 @@ function readMember(filePath: string): Buffer | null {
 	}
 }
 
+function isLegacyLeanBinding(binding: AuthenticatedFileBinding): boolean {
+	return binding.recordFamily.startsWith('lean-turbo-');
+}
+
+function quarantineLegacyLeanMembers(
+	binding: AuthenticatedFileBinding,
+	members: AuthenticatedFileBytes[],
+): void {
+	if (!isLegacyLeanBinding(binding)) return;
+	for (const member of members) {
+		if (member.bytes === null) continue;
+		const file = path.join(binding.projectRoot, ...member.path.split('/'));
+		try {
+			fs.renameSync(file, `${file}.legacy-quarantined`);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+		}
+	}
+}
+
 function verifyMembers(
 	binding: AuthenticatedFileBinding,
 	paths: readonly string[],
@@ -323,8 +388,27 @@ function verifyMembers(
 	if (!head) {
 		if (members.every((member) => member.bytes === null)) {
 			return {
-				head: { version: HEAD_VERSION, counter: 0, binding, mac: '' },
+				head: {
+					version: HEAD_VERSION,
+					counter: 0,
+					binding,
+					transactionToken: '',
+					mac: '',
+				},
 				members,
+			};
+		}
+		if (isLegacyLeanBinding(binding)) {
+			quarantineLegacyLeanMembers(binding, members);
+			return {
+				head: {
+					version: HEAD_VERSION,
+					counter: 0,
+					binding,
+					transactionToken: '',
+					mac: '',
+				},
+				members: members.map((member) => ({ ...member, bytes: null })),
 			};
 		}
 		throw new Error(
@@ -332,7 +416,7 @@ function verifyMembers(
 		);
 	}
 	const expected = Buffer.from(
-		payloadMac(key, binding, head.counter, members),
+		payloadMac(key, binding, head.counter, head.transactionToken, members),
 		'hex',
 	);
 	const supplied = Buffer.from(head.mac, 'hex');
@@ -352,10 +436,6 @@ function verifyMembers(
 // the head rename leaves the old head plus staged bytes; recoverStagedPublications
 // completes the intended publication forward (or drops orphan stages), so a
 // strand never persists and unauthenticated workspace bytes are never trusted.
-function stageToken(): string {
-	return `${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 10)}`;
-}
-
 function memberStagePath(target: string, token: string): string {
 	return `${target}.${token}.stage`;
 }
@@ -479,7 +559,14 @@ function recoverStagedPublicationsBody(
 		}
 	}
 	try {
+		liveWriteTokens.add(top.parsed.transactionToken);
 		fs.renameSync(path.join(headsDir, top.name), head);
+		const serialized = fs.readFileSync(head, 'utf8').trim();
+		rememberCommittedHead(
+			bindingId(binding),
+			top.parsed.transactionToken,
+			serialized,
+		);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 	}
@@ -550,7 +637,8 @@ export function readAuthenticatedFiles(
 		const message = String(error);
 		const recoverable =
 			message.includes('bytes do not match authenticated head') ||
-			message.includes('missing authenticated head');
+			message.includes('missing authenticated head') ||
+			message.includes('head lacks a live write transaction');
 		if (!recoverable) throw error;
 		recoverStagedPublications(binding, paths);
 		return verifyMembers(binding, paths, key).members;
@@ -574,8 +662,37 @@ export async function writeAuthenticatedFiles(
 		// publication before verifying, so a crash never blocks future writes. The
 		// binding lock is already held here, so call the body directly (R12).
 		recoverStagedPublicationsBody(binding, paths);
-		const prior = verifyMembers(binding, paths, key);
-		const token = stageToken();
+		let prior: { head: AuthenticatedHead; members: AuthenticatedFileBytes[] };
+		try {
+			prior = verifyMembers(binding, paths, key);
+		} catch (error) {
+			if (
+				!String(error).includes('AUTHENTICATED_FILE_UNREADABLE') &&
+				!String(error).includes('missing authenticated head')
+			) {
+				throw error;
+			}
+			if (readHead(binding)) {
+				throw error;
+			}
+			// Without a prior head, workspace members are untrusted legacy bytes.
+			// Do not read through a symlink; staged rename replaces the path.
+			prior = {
+				head: {
+					version: HEAD_VERSION,
+					counter: 0,
+					binding,
+					transactionToken: '',
+					mac: '',
+				},
+				members: paths.map((relativePath) => ({
+					path: relativePath,
+					bytes: null,
+				})),
+			};
+		}
+		const token = randomBytes(32).toString('hex');
+		pendingHeadTokens.set(bindingId(binding), token);
 		const absent = normalized
 			.filter((file) => file.bytes === null)
 			.map((file) => file.path);
@@ -595,7 +712,8 @@ export async function writeAuthenticatedFiles(
 			version: HEAD_VERSION,
 			counter: nextCounter,
 			binding,
-			mac: payloadMac(key, binding, nextCounter, normalized),
+			transactionToken: token,
+			mac: payloadMac(key, binding, nextCounter, token, normalized),
 			token,
 			absent,
 		};
@@ -618,15 +736,27 @@ export async function writeAuthenticatedFiles(
 				continue;
 			}
 			try {
+				if (prior.head.counter === 0) {
+					try {
+						if (fs.lstatSync(target).isSymbolicLink()) fs.unlinkSync(target);
+					} catch (error) {
+						if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+					}
+				}
 				fs.renameSync(memberStagePath(target, token), target);
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 			}
 		}
 		try {
+			liveWriteTokens.add(token);
 			fs.renameSync(headStagePath(headPath(binding), token), headPath(binding));
+			const serialized = fs.readFileSync(headPath(binding), 'utf8').trim();
+			rememberCommittedHead(bindingId(binding), token, serialized);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+		} finally {
+			pendingHeadTokens.delete(bindingId(binding));
 		}
 	});
 }
@@ -723,7 +853,9 @@ export function authenticateRecordBytes(
 	}
 	const rel = relativePath.replaceAll('\\', '/');
 	const expected = Buffer.from(
-		payloadMac(key, binding, head.counter, [{ path: rel, bytes }]),
+		payloadMac(key, binding, head.counter, head.transactionToken, [
+			{ path: rel, bytes },
+		]),
 		'hex',
 	);
 	const supplied = Buffer.from(head.mac, 'hex');
@@ -746,13 +878,25 @@ function commitRecordHeadBody(
 	const prior = readHead(binding);
 	const counter = (prior?.counter ?? 0) + 1;
 	const rel = relativePath.replaceAll('\\', '/');
+	const token = randomBytes(32).toString('hex');
+	pendingHeadTokens.set(bindingId(binding), token);
+	liveWriteTokens.add(token);
 	const head: AuthenticatedHead = {
 		version: HEAD_VERSION,
 		counter,
 		binding,
-		mac: payloadMac(key, binding, counter, [{ path: rel, bytes }]),
+		transactionToken: token,
+		mac: payloadMac(key, binding, counter, token, [{ path: rel, bytes }]),
 	};
-	writeAnyRootSync(headPath(binding), Buffer.from(`${JSON.stringify(head)}\n`));
+	try {
+		writeAnyRootSync(
+			headPath(binding),
+			Buffer.from(`${JSON.stringify(head)}\n`),
+		);
+		rememberCommittedHead(bindingId(binding), token, JSON.stringify(head));
+	} finally {
+		pendingHeadTokens.delete(bindingId(binding));
+	}
 }
 
 /**
@@ -1003,7 +1147,30 @@ export function writeAuthenticatedFilesSync(
 		const paths = files.map(({ path: relativePath }) =>
 			relativePath.replaceAll('\\', '/'),
 		);
-		const prior = verifyMembers(binding, paths, key);
+		let prior: { head: AuthenticatedHead; members: AuthenticatedFileBytes[] };
+		try {
+			prior = verifyMembers(binding, paths, key);
+		} catch (error) {
+			if (
+				!String(error).includes('AUTHENTICATED_FILE_UNREADABLE') &&
+				!String(error).includes('missing authenticated head')
+			)
+				throw error;
+			if (readHead(binding)) throw error;
+			prior = {
+				head: {
+					version: HEAD_VERSION,
+					counter: 0,
+					binding,
+					transactionToken: '',
+					mac: '',
+				},
+				members: paths.map((relativePath) => ({
+					path: relativePath,
+					bytes: null,
+				})),
+			};
+		}
 		const counter = prior.head.counter + 1;
 		for (const file of files) {
 			const target = path.join(binding.projectRoot, ...file.path.split('/'));
@@ -1017,24 +1184,38 @@ export function writeAuthenticatedFilesSync(
 				writeAnyRootSync(target, file.bytes);
 			}
 		}
+		const transactionToken = randomBytes(32).toString('hex');
+		pendingHeadTokens.set(bindingId(binding), transactionToken);
+		liveWriteTokens.add(transactionToken);
 		const nextHead: AuthenticatedHead = {
 			version: HEAD_VERSION,
 			counter,
 			binding,
+			transactionToken,
 			mac: payloadMac(
 				key,
 				binding,
 				counter,
+				transactionToken,
 				files.map((file) => ({
 					path: file.path.replaceAll('\\', '/'),
 					bytes: file.bytes,
 				})),
 			),
 		};
-		writeAnyRootSync(
-			headPath(binding),
-			Buffer.from(`${JSON.stringify(nextHead)}\n`),
-		);
+		try {
+			writeAnyRootSync(
+				headPath(binding),
+				Buffer.from(`${JSON.stringify(nextHead)}\n`),
+			);
+			rememberCommittedHead(
+				bindingId(binding),
+				transactionToken,
+				JSON.stringify(nextHead),
+			);
+		} finally {
+			pendingHeadTokens.delete(bindingId(binding));
+		}
 	});
 }
 
@@ -1059,6 +1240,9 @@ export function writeTaskEvidencePairSync(
  */
 export const _internals = {
 	tryAcquireBindingLock,
+	committedHeads,
+	pendingHeadTokens,
+	liveWriteTokens,
 	releaseBindingLock,
 	withBindingLock,
 	withBindingLockSync,

@@ -122,6 +122,7 @@ describe('background settlement seal-log indeterminate state (R21/R22)', () => {
 		const { correlationId, eventId } = await seedClaimedBackgroundRound(taskId);
 		// Make the seal-log path an existing directory: the log is present but
 		// unreadable, so its state is indeterminate — not a proven absence.
+		fs.mkdirSync(path.dirname(settlementSealLogFile()), { recursive: true });
 		fs.mkdirSync(settlementSealLogFile());
 		// The settle crashes at the seal-log append (EISDIR): a live 'intent'
 		// marker, no head, and an indeterminate log.

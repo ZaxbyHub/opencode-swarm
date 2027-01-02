@@ -1,7 +1,5 @@
-### Fixed (#4240)
+﻿### Stage-B evidence trust and legacy lean records
 
-- Background Stage-B completion now honors `review_routing.enforce_receipts: false` throughout route admission and recovery. Disabled mode no longer stamps incomplete route state that blocks gate advancement.
-- Task evidence and its requirements chain use an external authenticated pair head. Forged, replayed, truncated, mixed, and cross-project bytes cannot authorize gates or exemptions. Legacy unsigned members are quarantined and require a fresh current-plan coder `accepted_mutation` before authority returns.
-- Council, lean-turbo, settlement, and background recovery evidence now require authenticated heads at their authoritative read and write boundaries.
-
-The HMAC key and heads stay in user-scoped hive application data, outside project workspaces. Same-OS-user processes remain outside this trust boundary.
+- Lean Turbo lane, phase, reviewer, and critic records without authenticated heads are moved to `.legacy-quarantined` and treated as absent. Trusted writers then publish a fresh authenticated record; the old unsigned bytes are not imported as authority.
+- Authenticated heads now require a live in-memory writer transaction token. This blocks direct hive-file forgery by a shell actor that cannot call plugin internals. A same-user process that can invoke those internals remains inside the trust boundary.
+- Trusted writers replace untrusted headless member paths, including symlinks, while records with an existing unverifiable authenticated head remain quarantined.

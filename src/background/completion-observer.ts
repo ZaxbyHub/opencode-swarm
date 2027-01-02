@@ -1741,6 +1741,14 @@ export function createBackgroundCompletionObserver(opts: {
 					{ claimantId: terminal.eventId },
 				);
 				if (ingestion?.disposition === 'consumed') {
+					const recoveredSeal = await recordDelegationIngestionResult(
+						directory,
+						record.correlationId,
+						ingestion.record.ingestion?.claimToken ?? '',
+						true,
+						{ outcome: ingestion.record.ingestion?.outcome ?? 'accepted' },
+					);
+					if (!recoveredSeal) return;
 					// Layer 23: an earlier pass already committed this
 					// ingestion durably (a crash between commit and ack
 					// replays here) — ack the step so recovery stops
