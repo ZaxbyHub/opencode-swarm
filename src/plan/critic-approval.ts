@@ -248,7 +248,7 @@ function unwrapTaskEnvelope(text: string): string | null {
 	const open = ENVELOPE_OPEN.exec(text);
 	if (!open) return text;
 	if (open[1] !== 'completed') return null;
-	if (open[2] && !ENVELOPE_END.test(text)) return null;
+	if (!ENVELOPE_END.test(text)) return null;
 	const close = ENVELOPE_CLOSE.exec(text);
 	if (!open[2] || !close) return text;
 	const answer = text.slice(open[0].length, close.index);

@@ -127,6 +127,15 @@ describe('an envelope that cannot prove a verdict', () => {
 		).toBeNull();
 	});
 
+	test.each([
+		['with a summary, cut', '<summary>Done</summary>\n<task_result>\n'],
+		['without a result tag', ''],
+	])('a completed envelope %s', (_name, start) => {
+		const cut = `<task id="ses_1" state="completed">\n${start}${APPROVED}\n`;
+		expect(extractPlanCriticVerdict(cut)).toBeNull();
+		expect(extractPlanCriticVerdict(`${cut}</task>`)).toBeNull();
+	});
+
 	// Known limit: the quoted tags look like the end of the envelope.
 	test('a cut answer that quotes both closing tags is still read', () => {
 		const whole = v1(
@@ -158,6 +167,15 @@ describe('controls: these verdicts do not change', () => {
 	test('a whole OpenCode 2 envelope with text after it', () => {
 		const answer = `${v2(`Review.\n${APPROVED}\nDone.`)}\n\nA note.`;
 		expect(extractPlanCriticVerdict(answer)).toBe('APPROVED');
+	});
+
+	test('a whole envelope with a summary', () => {
+		const whole = v1(APPROVED).replace(
+			'<task_result>',
+			'<summary>Done</summary>\n<task_result>',
+		);
+		expect(whole).toContain('<summary>');
+		expect(extractPlanCriticVerdict(whole)).toBe('APPROVED');
 	});
 
 	test('a whole OpenCode 1 envelope with text after it', () => {
