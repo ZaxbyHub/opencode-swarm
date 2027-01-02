@@ -357,7 +357,10 @@ describe('background completion observer reviewer receipts', () => {
 				parentSessionID: 'parent_session',
 				coderCallID: 'coder-bg-call',
 			}),
-		).toBeNull();
+		).toMatchObject({
+			status: 'ready',
+			consumedReviewerCallIDs: ['reviewer-bg-call'],
+		});
 		expect(await readAllReceipts(dir)).toHaveLength(1);
 	});
 

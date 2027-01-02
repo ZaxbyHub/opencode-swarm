@@ -329,6 +329,8 @@ export interface ReviewerScopeGeneration {
 	readyAt?: number;
 	reviewerCallID?: string;
 	reviewerDispatchScope?: ReviewerScopeDispatchSnapshot;
+	/** Reviewer Task calls that successfully recorded APPROVED for this generation. */
+	consumedReviewerCallIDs?: string[];
 	mergeback?: ReviewerScopeMergebackState;
 }
 
@@ -356,6 +358,9 @@ function cloneReviewerScopeGeneration(
 			}),
 		),
 		captureFailures: generation.captureFailures.map((entry) => ({ ...entry })),
+		consumedReviewerCallIDs: generation.consumedReviewerCallIDs
+			? [...generation.consumedReviewerCallIDs]
+			: undefined,
 		reviewerDispatchScope: generation.reviewerDispatchScope
 			? {
 					...generation.reviewerDispatchScope,
@@ -1348,6 +1353,8 @@ export const STALE_SESSION_IN_FLIGHT_MAX_MS = (480 + 30) * 60_000;
 export const MAX_REVIEWER_SCOPE_GENERATION_FILES = 256;
 /** One parent session may retain at most this many parallel task generations. */
 export const MAX_REVIEWER_SCOPE_GENERATIONS = 256;
+/** A generation cannot authorize more than this many distinct reviewer calls. */
+export const MAX_CONSUMED_REVIEWER_CALL_IDS = 256;
 /** Recent consumed owners are bounded to the maximum parallel generation set. */
 export const MAX_REVIEWER_SCOPE_OWNERSHIP_HISTORY = 256;
 /** Generation expiry never exceeds the parent session's normal idle TTL. */
@@ -2155,13 +2162,22 @@ export function claimReviewerScopeGeneration(input: {
 	}
 	sweepReviewerScopeGenerations(session, input.now ?? Date.now());
 	const { generations } = ensureReviewerScopeGenerationState(session);
-	const matches = [...generations.values()].filter(
-		(entry) => entry.taskId === input.taskId && entry.status === 'ready',
+	const matches = [...generations.entries()].filter(
+		([, entry]) => entry.taskId === input.taskId && entry.status === 'ready',
 	);
 	if (matches.length !== 1) return null;
-	matches[0].status = 'claimed';
-	matches[0].reviewerCallID = input.reviewerCallID;
-	return cloneReviewerScopeGeneration(matches[0]);
+	const [key, generation] = matches[0];
+	const consumedReviewerCallIDs = generation.consumedReviewerCallIDs ?? [];
+	// Preserve every consumed ID. The next admission retires a full generation
+	// instead of evicting an older ID and making that call replayable.
+	if (consumedReviewerCallIDs.length >= MAX_CONSUMED_REVIEWER_CALL_IDS) {
+		generations.delete(key);
+		return null;
+	}
+	if (consumedReviewerCallIDs.includes(input.reviewerCallID)) return null;
+	generation.status = 'claimed';
+	generation.reviewerCallID = input.reviewerCallID;
+	return cloneReviewerScopeGeneration(generation);
 }
 
 /** Bind the immutable scope captured immediately before the reviewer Task dispatch. */
@@ -2293,6 +2309,9 @@ export function discardReviewerScopeGenerationClaim(input: {
 	parentSessionID: string;
 	taskId?: string;
 	reviewerCallID: string;
+	coderCallID?: string;
+	generation?: number;
+	sessionIncarnation?: string;
 }): boolean {
 	const session = swarmState.agentSessions.get(input.parentSessionID);
 	if (!session) return false;
@@ -2300,11 +2319,72 @@ export function discardReviewerScopeGenerationClaim(input: {
 	const matches = [...generations.entries()].filter(
 		([, entry]) =>
 			(input.taskId === undefined || entry.taskId === input.taskId) &&
+			(input.coderCallID === undefined ||
+				entry.coderCallID === input.coderCallID) &&
+			(input.generation === undefined ||
+				entry.generation === input.generation) &&
+			(input.sessionIncarnation === undefined ||
+				entry.sessionIncarnation === input.sessionIncarnation) &&
 			entry.reviewerCallID === input.reviewerCallID &&
 			entry.status === 'claimed',
 	);
 	if (matches.length !== 1) return false;
 	generations.delete(matches[0][0]);
+	return true;
+}
+
+/**
+ * Return one exact, current APPROVED reviewer claim to ready for a distinct
+ * reviewer call. Fail closed for superseded identities or exhausted replay state.
+ */
+export function releaseApprovedReviewerScopeGenerationClaim(input: {
+	parentSessionID: string;
+	taskId: string;
+	coderCallID: string;
+	generation: number;
+	sessionIncarnation: string;
+	reviewerCallID: string;
+}): boolean {
+	const session = swarmState.agentSessions.get(input.parentSessionID);
+	if (
+		!session ||
+		!isBoundedGenerationValue(input.taskId, 512) ||
+		!isBoundedGenerationValue(input.coderCallID, 512) ||
+		!Number.isSafeInteger(input.generation) ||
+		input.generation < 1 ||
+		!isBoundedGenerationValue(input.sessionIncarnation, 512) ||
+		!isBoundedGenerationValue(input.reviewerCallID, 512) ||
+		!isReviewerScopeGenerationCurrent(input)
+	) {
+		return false;
+	}
+	const { generations } = ensureReviewerScopeGenerationState(session);
+	const matches = [...generations.entries()].filter(
+		([, entry]) =>
+			entry.taskId === input.taskId &&
+			entry.coderCallID === input.coderCallID &&
+			entry.generation === input.generation &&
+			entry.sessionIncarnation === input.sessionIncarnation &&
+			entry.reviewerCallID === input.reviewerCallID &&
+			entry.status === 'claimed',
+	);
+	if (matches.length !== 1) return false;
+	const [key, generation] = matches[0];
+	const consumedReviewerCallIDs = generation.consumedReviewerCallIDs ?? [];
+	if (
+		consumedReviewerCallIDs.length >= MAX_CONSUMED_REVIEWER_CALL_IDS ||
+		consumedReviewerCallIDs.includes(input.reviewerCallID)
+	) {
+		generations.delete(key);
+		return false;
+	}
+	generation.consumedReviewerCallIDs = [
+		...consumedReviewerCallIDs,
+		input.reviewerCallID,
+	];
+	generation.status = 'ready';
+	delete generation.reviewerCallID;
+	delete generation.reviewerDispatchScope;
 	return true;
 }
 
