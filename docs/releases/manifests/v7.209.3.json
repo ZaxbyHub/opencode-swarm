@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.209.3",
+  "tagCommit": "1b12515453816482cd42f6d8ffbab0fc616f33dd",
+  "targetCommitish": "1b12515453816482cd42f6d8ffbab0fc616f33dd",
+  "releaseBodySha256": "a2a484d982b312c91bb3e6c3b939ea32a605a9a8ac4286cae9774dff5d4a6c96",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/4364-receipt-repair-gaps.md",
+      "sha256": "1ce35e9923cde5bdf22a7b362c6d811ee0e9039fd5fe446adaaf1272a08e648a"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/4379-critic-verdict-proof.md",
+      "sha256": "a290f27ed10e334e7b0ab1bf39e64e69192276f7058e367863c8f6dd4f575bcd"
+    },
+    {
+      "prNumber": null,
+      "order": 2,
+      "path": "docs/releases/pending/4390-critic-verdict-parser.md",
+      "sha256": "0fda21f0a770e16174535ffa4750a6670da7978ee49ff711b53d8ab7701d5c66"
+    },
+    {
+      "prNumber": null,
+      "order": 3,
+      "path": "docs/releases/pending/4391-critic-gates.md",
+      "sha256": "c3c89bad469cd450e5fd3228b7b6392bb3b6dfba9eb973abd164efd6f850b96b"
+    },
+    {
+      "prNumber": null,
+      "order": 4,
+      "path": "docs/releases/pending/4396-false-sync-timeout.md",
+      "sha256": "d80a378b729c2d430b6d1714b4b0717acedc29455c03c71436c0a0ac6a7db3d2"
+    }
+  ]
+}
