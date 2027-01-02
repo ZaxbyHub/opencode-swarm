@@ -40,6 +40,7 @@ import { classifySettlementWalState } from '../../../src/workflow/task-recovery-
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { openEpicForTest } from '../../helpers/epic-lifecycle';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
+import { sealDiskWalHead } from '../../helpers/stage-b-auth-evidence';
 import { freezeClock, type Restore } from '../../helpers/test-clock';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 import { createStartProject } from '../epic/start-fixture';
@@ -194,6 +195,8 @@ describe('stale in-process claim: guards, listing contract, failed recovery, rec
 		path.join(directory, '.swarm', 'coder-settlements', `${id}.json`);
 	const readWal = (id: string) =>
 		JSON.parse(fs.readFileSync(walFile(id), 'utf8')) as Record<string, unknown>;
+	const sealWal = (id: string) =>
+		sealDiskWalHead('coder-settlement', walFile(id), id);
 	const t0 = () => Date.parse(String(readWal('1.1').recordedAt));
 	const releaseEvents = () =>
 		eventsOf(directory, 'coder_settlement').filter(
@@ -219,6 +222,7 @@ describe('stale in-process claim: guards, listing contract, failed recovery, rec
 				recordedAt: new Date(recordedAtMs).toISOString(),
 			}),
 		);
+		sealWal(id);
 		if (claim)
 			settlementInternals.liveDispatches.add(
 				settlementInternals.dispatchKey(directory, id, transitionId),
@@ -279,6 +283,7 @@ describe('stale in-process claim: guards, listing contract, failed recovery, rec
 		const wal = readWal('1.1');
 		wal.processId = process.ppid;
 		fs.writeFileSync(walFile('1.1'), JSON.stringify(wal));
+		sealWal('1.1');
 		settlementInternals.now = () => t0() + 10 * TTL;
 		await expect(
 			settlementInternals.recoverCoderSettlement(directory, '1.1'),
@@ -382,6 +387,7 @@ describe('stale in-process claim: guards, listing contract, failed recovery, rec
 		const wal = readWal('1.1');
 		wal.processId = dead;
 		fs.writeFileSync(walFile('1.1'), JSON.stringify(wal));
+		sealWal('1.1');
 		const out = await handleRecoverCommand(directory, []);
 		expect(out).toContain('Task 1.1: settlement recovered');
 		expect(out).not.toContain('CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT');

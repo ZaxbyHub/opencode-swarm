@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ToolContext } from '@opencode-ai/plugin/tool';
+import { writeTaskEvidencePairSync } from '../../../src/evidence/authenticated-file';
 import {
 	assertTaskEvidenceWriteAllowed,
 	transitionTaskWorkflowEvidence,
@@ -13,6 +14,7 @@ import {
 	_internals as statusInternals,
 } from '../../../src/tools/update-task-status';
 import { _internals as terminalInternals } from '../../../src/workflow/task-terminal';
+import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file';
 import { canonicalTmpDir } from '../../helpers/tmpdir.js';
 
 function seedReadyTask(directory: string): void {
@@ -45,38 +47,71 @@ function seedReadyTask(directory: string): void {
 			],
 		}),
 	);
-	fs.writeFileSync(
-		path.join(directory, '.swarm', 'evidence', '1.1.json'),
-		JSON.stringify({
-			taskId: '1.1',
-			required_gates: ['reviewer', 'test_engineer'],
-			gates: {
-				pre_check: {
-					sessionId: 'stage-a',
-					timestamp: '2026-08-14T00:00:00.000Z',
-					agent: 'pre_check',
-				},
-				reviewer: {
-					sessionId: 'reviewer',
-					timestamp: '2026-08-14T00:00:01.000Z',
-					agent: 'reviewer',
-				},
-				test_engineer: {
-					sessionId: 'test',
-					timestamp: '2026-08-14T00:00:02.000Z',
-					agent: 'test_engineer',
-				},
+	// #4240: seed the flat evidence through the authenticated boundary so the
+	// terminal-transition reader (which quarantines a member with no key) accepts
+	// it. A raw write here would be treated as unauthenticated and fail closed.
+	const evidence = {
+		taskId: '1.1',
+		required_gates: ['reviewer', 'test_engineer'],
+		gates: {
+			pre_check: {
+				sessionId: 'stage-a',
+				timestamp: '2026-08-14T00:00:00.000Z',
+				agent: 'pre_check',
 			},
-			workflow: {
-				schema: 'exact-task-v1',
-				generation: 1,
-				state: 'tests_run',
-				retryCount: 0,
-				lastOutcome: 'stage_b_completed',
-				lastTransitionId: 'tested',
-				updatedAt: '2026-08-14T00:00:02.000Z',
+			reviewer: {
+				sessionId: 'reviewer',
+				timestamp: '2026-08-14T00:00:01.000Z',
+				agent: 'reviewer',
 			},
-		}),
+			test_engineer: {
+				sessionId: 'test',
+				timestamp: '2026-08-14T00:00:02.000Z',
+				agent: 'test_engineer',
+			},
+		},
+		workflow: {
+			schema: 'exact-task-v1',
+			generation: 1,
+			state: 'tests_run',
+			retryCount: 0,
+			lastOutcome: 'stage_b_completed',
+			lastTransitionId: 'tested',
+			updatedAt: '2026-08-14T00:00:02.000Z',
+		},
+	};
+	writeTaskEvidencePairSync(
+		directory,
+		'1.1',
+		Buffer.from(JSON.stringify(evidence)),
+		null,
+	);
+}
+
+/**
+ * #4240: write a hand-built terminal WAL and commit its authenticated head, so
+ * the reader's fail-closed head check sees a valid record. The production
+ * writer does this automatically; hand-built fixtures must do it explicitly.
+ */
+function writePreparedTerminalWal(
+	directory: string,
+	taskId: string,
+	wal: Record<string, unknown>,
+): void {
+	const walPath = path.join(
+		directory,
+		'.swarm',
+		'task-terminals',
+		`${taskId}.json`,
+	);
+	fs.mkdirSync(path.dirname(walPath), { recursive: true });
+	const serialized = JSON.stringify(wal);
+	fs.writeFileSync(walPath, serialized);
+	commitWorkflowWalHead(
+		'task-terminal',
+		walPath,
+		taskId,
+		Buffer.from(serialized),
 	);
 }
 
@@ -227,24 +262,21 @@ describe('issue #2098 terminal status WAL', () => {
 			oldProjection,
 		);
 		const terminalDirectory = path.join(directory, '.swarm', 'task-terminals');
-		fs.mkdirSync(terminalDirectory, { recursive: true });
-		fs.writeFileSync(
-			path.join(terminalDirectory, '1.1.json'),
-			JSON.stringify({
-				version: 1,
-				state: 'PREPARED',
-				taskId: '1.1',
-				transitionId: 'ledger-first-completion',
-				actor: 'caller',
-				oldPlanStatus: 'in_progress',
-				newPlanStatus: 'completed',
-				oldWorkflowState: 'tests_run',
-				newWorkflowState: 'complete',
-				generation: 1,
-				qaExempt: false,
-				recordedAt: '2026-08-14T00:00:03.000Z',
-			}),
-		);
+		// #4240: seal the hand-built PREPARED WAL through the authenticated head.
+		writePreparedTerminalWal(directory, '1.1', {
+			version: 1,
+			state: 'PREPARED',
+			taskId: '1.1',
+			transitionId: 'ledger-first-completion',
+			actor: 'caller',
+			oldPlanStatus: 'in_progress',
+			newPlanStatus: 'completed',
+			oldWorkflowState: 'tests_run',
+			newWorkflowState: 'complete',
+			generation: 1,
+			qaExempt: false,
+			recordedAt: '2026-08-14T00:00:03.000Z',
+		});
 
 		await executeUpdateTaskStatus(
 			{ task_id: '1.1', status: 'completed' },
@@ -273,27 +305,31 @@ describe('issue #2098 terminal status WAL', () => {
 		evidence.workflow.state = 'complete';
 		evidence.workflow.lastOutcome = 'task_completed';
 		evidence.workflow.lastTransitionId = 'evidence-first-completion';
-		fs.writeFileSync(evidencePath, JSON.stringify(evidence));
+		// #4240: re-seal the mutated evidence through the authenticated boundary
+		// (a raw rewrite would break the head MAC and quarantine the read).
+		writeTaskEvidencePairSync(
+			directory,
+			'1.1',
+			Buffer.from(JSON.stringify(evidence)),
+			null,
+		);
 
 		const terminalDirectory = path.join(directory, '.swarm', 'task-terminals');
-		fs.mkdirSync(terminalDirectory, { recursive: true });
-		fs.writeFileSync(
-			path.join(terminalDirectory, '1.1.json'),
-			JSON.stringify({
-				version: 1,
-				state: 'PREPARED',
-				taskId: '1.1',
-				transitionId: 'evidence-first-completion',
-				actor: 'caller',
-				oldPlanStatus: 'in_progress',
-				newPlanStatus: 'completed',
-				oldWorkflowState: 'tests_run',
-				newWorkflowState: 'complete',
-				generation: 1,
-				qaExempt: false,
-				recordedAt: '2026-08-14T00:00:03.000Z',
-			}),
-		);
+		// #4240: seal the hand-built PREPARED WAL through the authenticated head.
+		writePreparedTerminalWal(directory, '1.1', {
+			version: 1,
+			state: 'PREPARED',
+			taskId: '1.1',
+			transitionId: 'evidence-first-completion',
+			actor: 'caller',
+			oldPlanStatus: 'in_progress',
+			newPlanStatus: 'completed',
+			oldWorkflowState: 'tests_run',
+			newWorkflowState: 'complete',
+			generation: 1,
+			qaExempt: false,
+			recordedAt: '2026-08-14T00:00:03.000Z',
+		});
 
 		await executeUpdateTaskStatus(
 			{ task_id: '1.1', status: 'completed' },

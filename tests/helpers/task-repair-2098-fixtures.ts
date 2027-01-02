@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { writeTaskEvidencePairSync } from '../../src/evidence/authenticated-file';
 
 export const TASK_ID = '1.1';
 
@@ -51,40 +52,46 @@ export function seedSettledRepairState(directory: string): void {
 			2,
 		),
 	);
-	fs.writeFileSync(
-		path.join(swarmDir, 'evidence', `${TASK_ID}.json`),
-		JSON.stringify(
-			{
-				taskId: TASK_ID,
-				required_gates: ['reviewer', 'test_engineer'],
-				gates: {
-					pre_check: {
-						sessionId: 'system',
-						timestamp: '2026-01-01T00:00:00Z',
-						agent: 'pre_check',
+	// #4240: seed the task evidence through the authenticated pair writer so the
+	// fail-closed evidence reader accepts this hand-written fixture.
+	writeTaskEvidencePairSync(
+		directory,
+		TASK_ID,
+		Buffer.from(
+			JSON.stringify(
+				{
+					taskId: TASK_ID,
+					required_gates: ['reviewer', 'test_engineer'],
+					gates: {
+						pre_check: {
+							sessionId: 'system',
+							timestamp: '2026-01-01T00:00:00Z',
+							agent: 'pre_check',
+						},
+						reviewer: {
+							sessionId: 'review',
+							timestamp: '2026-01-01T00:00:01Z',
+							agent: 'reviewer',
+						},
+						test_engineer: {
+							sessionId: 'test',
+							timestamp: '2026-01-01T00:00:02Z',
+							agent: 'test_engineer',
+						},
 					},
-					reviewer: {
-						sessionId: 'review',
-						timestamp: '2026-01-01T00:00:01Z',
-						agent: 'reviewer',
-					},
-					test_engineer: {
-						sessionId: 'test',
-						timestamp: '2026-01-01T00:00:02Z',
-						agent: 'test_engineer',
+					workflow: {
+						schema: 'exact-task-v1',
+						state: 'tests_run',
+						generation: 3,
+						retryCount: 0,
+						lastOutcome: 'stage_b_completed',
+						updatedAt: '2026-01-01T00:00:02Z',
 					},
 				},
-				workflow: {
-					schema: 'exact-task-v1',
-					state: 'tests_run',
-					generation: 3,
-					retryCount: 0,
-					lastOutcome: 'stage_b_completed',
-					updatedAt: '2026-01-01T00:00:02Z',
-				},
-			},
-			null,
-			2,
+				null,
+				2,
+			),
 		),
+		null,
 	);
 }

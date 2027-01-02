@@ -16,6 +16,10 @@ import {
 	computeCouncilReviewIdentity,
 	isIdentityDigest,
 } from '../../../council/council-review-identity';
+import {
+	evidenceRecordBinding,
+	readAuthenticatedRecord,
+} from '../../../evidence/authenticated-file';
 import { formatLegacyQaBindingRecovery } from '../../../qa-gate/recovery.js';
 import { resolveGatePreamble } from './gate-helpers';
 import type { GateContext, GateResult } from './types';
@@ -82,21 +86,26 @@ export async function runPhaseCouncilGate(
 				config: pluginConfig.council,
 			});
 			const maxAgeMs = resolveCouncilFreshnessMaxAgeMs(pluginConfig.council);
-			const pcPath = path.join(
-				dir,
-				'.swarm',
-				'evidence',
-				String(phase),
-				'phase-council.json',
-			);
 			let pcVerdictFound = false;
 			let _pcVerdict: string | undefined;
 			let pcQuorumSize: number | undefined;
 			let pcPhaseNumber: number | undefined;
 
 			try {
-				const pcContent = fs.readFileSync(pcPath, 'utf-8');
-				const pcBundle = JSON.parse(pcContent);
+				// #4240: authenticate the phase-council record before trusting it.
+				// A missing head or byte mismatch throws and is caught below, which
+				// fails closed to PHASE_COUNCIL_REQUIRED.
+				const pcBytes = readAuthenticatedRecord(
+					evidenceRecordBinding(dir, {
+						phase: String(phase),
+						recordFamily: 'phase-council',
+						relativePath: `.swarm/evidence/${phase}/phase-council.json`,
+					}),
+					`.swarm/evidence/${phase}/phase-council.json`,
+				);
+				const pcContent = pcBytes === null ? null : pcBytes.toString('utf-8');
+				const pcBundle =
+					pcContent === null ? { entries: [] } : JSON.parse(pcContent);
 				for (const entry of pcBundle.entries ?? []) {
 					if (
 						typeof entry.type === 'string' &&

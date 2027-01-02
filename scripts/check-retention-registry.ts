@@ -137,6 +137,8 @@ const RAW_DB_HANDLE_MODULES: Readonly<Record<string, string>> = {
 		'plan-ledger event/state/import store — owned by the plan-ledger registry row (#2484)',
 	'src/tools/repo-graph/indexed-storage.ts':
 		'repo-memory.sqlite store — owned by the repo-memory-index registry row',
+	'src/evidence/authenticated-file.ts':
+		'per-binding lock database under the hive app-data dir (#4240) — transient lock, never renamed/unlinked as a stream; the authenticated-write rows own the durable heads',
 };
 
 export function moduleReferencesRawDbHandle(source: string): boolean {

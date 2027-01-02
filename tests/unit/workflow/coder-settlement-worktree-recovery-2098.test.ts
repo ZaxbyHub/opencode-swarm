@@ -30,6 +30,7 @@ import {
 	settleCoderDispatch,
 } from '../../../src/workflow/coder-settlement';
 import type { MergeOperationProvenance } from '../../../src/worktree/merge';
+import { writeAndSealWal } from '../../helpers/stage-b-auth-evidence';
 import { canonicalTmpDir } from '../../helpers/tmpdir.js';
 import { registerDoomedBaselineWorktreeRecoveryTest } from './coder-settlement-doomed-baseline-recovery-case';
 
@@ -179,22 +180,20 @@ function writePreparedWal(
 	provenance: MergeOperationProvenance,
 ): void {
 	const wal = readWal(fixture);
-	fs.writeFileSync(
-		walPath(fixture),
-		`${JSON.stringify(
-			{
-				...wal,
-				state: 'PREPARED',
-				observedFiles: ['src/nested/feature.ts'],
-				mergeProvenance: provenance,
-				accepted: true,
-				testEngineerExempt: false,
-				settlementFailed: false,
-			},
-			null,
-			2,
-		)}\n`,
-	);
+	const serialized = `${JSON.stringify(
+		{
+			...wal,
+			state: 'PREPARED',
+			observedFiles: ['src/nested/feature.ts'],
+			mergeProvenance: provenance,
+			accepted: true,
+			testEngineerExempt: false,
+			settlementFailed: false,
+		},
+		null,
+		2,
+	)}\n`;
+	writeAndSealWal('coder-settlement', walPath(fixture), TASK_ID, serialized);
 }
 
 function branchExists(fixture: Fixture): boolean {

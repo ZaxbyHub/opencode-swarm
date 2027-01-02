@@ -67,10 +67,17 @@ import {
 } from '../db/index.js';
 import { appendCoreEventSync } from '../events/core-events.js';
 import {
+	authenticatedHeadExists,
+	authenticateRecordBytes,
+	commitRecordHead,
+	evidenceRecordBinding,
+} from '../evidence/authenticated-file.js';
+import {
 	EvidenceLockTimeoutError,
 	withEvidenceLock,
 } from '../evidence/lock.js';
 import { validateSwarmPath } from '../hooks/utils.js';
+import { resolveHiveDataDir } from '../knowledge/hive-paths.js';
 import {
 	type PrWorkflowPersistedStateBase,
 	readPrWorkflowGateStateFromDisk,
@@ -6482,6 +6489,410 @@ export interface UpdateCoderSettlementInput {
 	outcome?: BackgroundCoderSettlementOutcome;
 }
 
+// #4240 R2: the background coder settlement is the durable authority Stage A
+// recovery consumes (findLatestSettledBackgroundCoderSettlement). The ledger's
+// own manifest checksum is an unkeyed, in-workspace SHA-256 and a manifest-free
+// ledger folds through the legacy path, so neither is an external freshness
+// boundary. Anchor the settlement authority with the same HMAC head boundary as
+// the other Stage-B records: commit on the settled/preserved transition, verify
+// at the recovery consumer, and reject unsigned / modified / replayed state.
+const BACKGROUND_SETTLEMENT_REL_PREFIX = '.swarm/background-settlements/';
+
+function backgroundSettlementRelPath(
+	record: BackgroundDelegationRecord,
+): string {
+	return `${BACKGROUND_SETTLEMENT_REL_PREFIX}${record.correlationId}.json`;
+}
+
+function backgroundSettlementBinding(
+	directory: string,
+	record: BackgroundDelegationRecord,
+) {
+	const taskId =
+		record.evidenceTaskId ?? record.planTaskId ?? record.correlationId;
+	return evidenceRecordBinding(directory, {
+		phase: 'background',
+		recordFamily: 'background-coder-settlement',
+		relativePath: backgroundSettlementRelPath(record),
+		taskId,
+	});
+}
+
+/** The settlement facts Stage A recovery consumes, plus the fields that make a
+ *  modified or replayed settlement detectable. `ingestionOutcome` is passed
+ *  explicitly so a caller can verify against the PRE-ingestion seal (null) as
+ *  well as the post-ingestion seal (the record's current outcome). */
+function backgroundSettlementAuthorityWithOutcome(
+	record: BackgroundDelegationRecord,
+	ingestionOutcome: DurableIngestionOutcome | null,
+): Buffer {
+	const settlement = record.coderSettlement;
+	return Buffer.from(
+		JSON.stringify({
+			correlationId: record.correlationId,
+			taskId: record.evidenceTaskId ?? record.planTaskId ?? null,
+			state: settlement?.state ?? null,
+			observedFiles: settlement?.observedFiles ?? null,
+			outcome: settlement?.outcome ?? null,
+			ingestionOutcome,
+			updatedAt: settlement?.updatedAt ?? null,
+		}),
+	);
+}
+
+function backgroundSettlementAuthority(
+	record: BackgroundDelegationRecord,
+): Buffer {
+	return backgroundSettlementAuthorityWithOutcome(
+		record,
+		record.ingestion?.outcome ?? null,
+	);
+}
+
+function settlementSealLogPath(directory: string): string {
+	// Tag by project root so two projects sharing a correlationId cannot collide.
+	const rootTag = createHash('sha256')
+		.update(fs.realpathSync(directory))
+		.digest('hex')
+		.slice(0, 16);
+	return path.join(
+		resolveHiveDataDir(),
+		'stage-b-settlement-seal-log',
+		`${rootTag}.jsonl`,
+	);
+}
+
+// #4240 R18: durable seal log. Appended BEFORE the head rename so a committed
+// seal is distinguishable from an uncommitted intent across crashes and failed
+// writes: the log entry survives even if the head is later lost, so a surviving
+// 'intent' marker can never stand in for a seal that already committed.
+function appendSettlementSealLog(
+	directory: string,
+	record: BackgroundDelegationRecord,
+): void {
+	const digest = createHash('sha256')
+		.update(backgroundSettlementAuthority(record))
+		.digest('hex');
+	const file = settlementSealLogPath(directory);
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.appendFileSync(
+		file,
+		`${JSON.stringify({
+			correlationId: record.correlationId,
+			digest,
+			sealedAtMs: Date.now(),
+		})}\n`,
+	);
+}
+
+function hasSettlementSealLog(
+	directory: string,
+	record: BackgroundDelegationRecord,
+): boolean {
+	const digest = createHash('sha256')
+		.update(backgroundSettlementAuthority(record))
+		.digest('hex');
+	let lines: string[];
+	try {
+		lines = fs
+			.readFileSync(settlementSealLogPath(directory), 'utf8')
+			.split('\n');
+	} catch {
+		return false;
+	}
+	// #4240 R19: only the LATEST logged seal for this correlation is a trusted
+	// freshness boundary. An older matching entry (a superseded authority, e.g. a
+	// pre-ingestion settlement rolled back into the ledger) must not authorize
+	// recovery, so a replay of an older state fails closed.
+	let latestDigest: string | null = null;
+	for (const line of lines) {
+		if (!line.trim()) continue;
+		try {
+			const entry = JSON.parse(line) as {
+				correlationId: string;
+				digest: string;
+			};
+			if (entry.correlationId === record.correlationId)
+				latestDigest = entry.digest;
+		} catch {
+			// #4240 R22: a malformed line makes the latest seal indeterminate —
+			// fail closed rather than letting an earlier entry stand as latest.
+			return false;
+		}
+	}
+	return latestDigest !== null && latestDigest === digest;
+}
+
+// #4240 R19/R21: state of the seal log for this correlation. A live 'intent'
+// marker may only authorize recovery in the append-to-log window, i.e. when no
+// seal was ever logged for the correlation — and that window may only be
+// proven by an ABSENT log (no file, or a file with no entry for the
+// correlation). Any other read error (permission, I/O, malformed line) is
+// INDETERMINATE and must fail closed: an existing but unreadable log is not
+// proof that no seal was logged.
+type SettlementSealLogState = 'absent' | 'present' | 'indeterminate';
+
+function settlementSealLogState(
+	directory: string,
+	record: BackgroundDelegationRecord,
+): SettlementSealLogState {
+	let lines: string[];
+	try {
+		lines = fs
+			.readFileSync(settlementSealLogPath(directory), 'utf8')
+			.split('\n');
+	} catch (err) {
+		return (err as NodeJS.ErrnoException).code === 'ENOENT'
+			? 'absent'
+			: 'indeterminate';
+	}
+	let matched = false;
+	for (const line of lines) {
+		if (!line.trim()) continue;
+		try {
+			const entry = JSON.parse(line) as { correlationId: string };
+			if (entry.correlationId === record.correlationId) matched = true;
+		} catch {
+			// A malformed line cannot be ruled out as this correlation's entry.
+			return 'indeterminate';
+		}
+	}
+	return matched ? 'present' : 'absent';
+}
+
+const INGESTION_RESULT_LOG = 'stage-b-ingestion-results';
+
+function ingestionResultLogPath(directory: string): string {
+	const rootTag = createHash('sha256')
+		.update(fs.realpathSync(directory))
+		.digest('hex')
+		.slice(0, 16);
+	return path.join(
+		resolveHiveDataDir(),
+		INGESTION_RESULT_LOG,
+		`${rootTag}.jsonl`,
+	);
+}
+
+function appendRegisteredIngestionOutcome(
+	directory: string,
+	record: BackgroundDelegationRecord,
+	claimToken: string,
+	outcome: DurableIngestionOutcome,
+): void {
+	const file = ingestionResultLogPath(directory);
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.appendFileSync(
+		file,
+		`${JSON.stringify({
+			correlationId: record.correlationId,
+			claimToken,
+			outcome,
+		})}\n`,
+		{ mode: 0o600 },
+	);
+}
+
+export function readRegisteredIngestionOutcome(
+	directory: string,
+	record: BackgroundDelegationRecord,
+): DurableIngestionOutcome | null {
+	try {
+		let found: DurableIngestionOutcome | null = null;
+		for (const line of fs
+			.readFileSync(ingestionResultLogPath(directory), 'utf8')
+			.split('\n')) {
+			if (!line) continue;
+			try {
+				const entry = JSON.parse(line) as {
+					correlationId?: string;
+					claimToken?: string;
+					outcome?: DurableIngestionOutcome;
+				};
+				if (
+					entry.correlationId === record.correlationId &&
+					entry.claimToken === record.ingestion?.claimToken &&
+					['accepted', 'rejected', 'skipped', 'stale'].includes(
+						String(entry.outcome),
+					)
+				) {
+					found = entry.outcome ?? null;
+				}
+			} catch {
+				return null;
+			}
+		}
+		return found === record.ingestion?.outcome ? found : null;
+	} catch {
+		return null;
+	}
+}
+
+function commitBackgroundSettlementHead(
+	directory: string,
+	record: BackgroundDelegationRecord,
+): void {
+	// #4240 R18: log the seal BEFORE the head rename so the committed seal is
+	// durable independently of the head file.
+	appendSettlementSealLog(directory, record);
+	commitRecordHead(
+		backgroundSettlementBinding(directory, record),
+		backgroundSettlementRelPath(record),
+		backgroundSettlementAuthority(record),
+	);
+}
+
+/**
+ * #4240 R15/R17: durable seal-intent marker. The settle transition writes this
+ * marker (keyed by correlationId, bound to the exact authority digest and the
+ * settle operationId) BEFORE appendRecord, then consumes it to a durable
+ * 'sealed' tombstone once the head seal lands. A retry that finds an ABSENT head
+ * can re-seal ONLY when the marker is present, still 'intent', and matches the
+ * record's operationId; otherwise it fails closed. So neither a legacy/altered
+ * headless terminal record nor a marker surviving a successful seal can mint
+ * authority out of workspace data.
+ */
+const SETTLEMENT_SEAL_INTENT_DIR = 'stage-b-settlement-seal-intent';
+
+function settlementSealIntentPath(
+	directory: string,
+	record: BackgroundDelegationRecord,
+): string {
+	const digest = createHash('sha256')
+		.update(backgroundSettlementAuthority(record))
+		.digest('hex');
+	// Tag by project root so two projects sharing a correlationId cannot collide.
+	const rootTag = createHash('sha256')
+		.update(fs.realpathSync(directory))
+		.digest('hex')
+		.slice(0, 16);
+	return path.join(
+		resolveHiveDataDir(),
+		SETTLEMENT_SEAL_INTENT_DIR,
+		`${rootTag}.${record.correlationId}.${digest}.json`,
+	);
+}
+
+interface SettlementSealIntent {
+	correlationId: string;
+	operationId: string;
+	createdAtMs: number;
+	state: 'intent' | 'sealed';
+}
+
+function writeSettlementSealIntent(
+	directory: string,
+	record: BackgroundDelegationRecord,
+	operationId: string,
+): void {
+	const file = settlementSealIntentPath(directory, record);
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(
+		file,
+		`${JSON.stringify({
+			correlationId: record.correlationId,
+			operationId,
+			createdAtMs: Date.now(),
+			state: 'intent' as const,
+		})}\n`,
+	);
+}
+
+function readSettlementSealIntent(
+	directory: string,
+	record: BackgroundDelegationRecord,
+): SettlementSealIntent | null {
+	try {
+		return JSON.parse(
+			fs.readFileSync(settlementSealIntentPath(directory, record), 'utf8'),
+		) as SettlementSealIntent;
+	} catch {
+		return null;
+	}
+}
+
+// #4240 R17: consume the marker by rewriting it to a durable 'sealed' tombstone,
+// so a marker that survives a successful seal can never re-authorize a later
+// headless retry. If the tombstone write fails, remove the marker instead, so a
+// failed consumption never leaves a stale 'intent' behind either.
+function consumeSettlementSealIntent(
+	directory: string,
+	record: BackgroundDelegationRecord,
+): void {
+	const file = settlementSealIntentPath(directory, record);
+	const prior = readSettlementSealIntent(directory, record);
+	try {
+		fs.writeFileSync(
+			file,
+			`${JSON.stringify({
+				correlationId: record.correlationId,
+				operationId: prior?.operationId ?? '',
+				createdAtMs: prior?.createdAtMs ?? Date.now(),
+				state: 'sealed' as const,
+			})}\n`,
+		);
+	} catch {
+		try {
+			fs.unlinkSync(file);
+		} catch {
+			/* best effort */
+		}
+	}
+}
+
+function verifyBackgroundSettlementHead(
+	directory: string,
+	record: BackgroundDelegationRecord,
+): boolean {
+	try {
+		authenticateRecordBytes(
+			backgroundSettlementBinding(directory, record),
+			backgroundSettlementRelPath(record),
+			backgroundSettlementAuthority(record),
+		);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** #4240 R17: classify the existing settlement head for a same-token ingestion
+ *  retry. `'current'` — the head already seals the post-ingestion record.
+ *  `'pre-ingestion'` — the head is the settlement seal (ingestionOutcome null),
+ *  the crash window where appendRecord landed but the re-seal did not. `'altered'`
+ *  — the head matches neither, so the ledger's settlement fields were changed
+ *  since the last seal and must not be re-signed. */
+type SettlementHeadIngestionState = 'current' | 'pre-ingestion' | 'altered';
+
+function verifySettlementHeadForIngestion(
+	directory: string,
+	record: BackgroundDelegationRecord,
+): SettlementHeadIngestionState {
+	const binding = backgroundSettlementBinding(directory, record);
+	const rel = backgroundSettlementRelPath(record);
+	try {
+		authenticateRecordBytes(
+			binding,
+			rel,
+			backgroundSettlementAuthority(record),
+		);
+		return 'current';
+	} catch {
+		/* not the post-ingestion seal */
+	}
+	try {
+		authenticateRecordBytes(
+			binding,
+			rel,
+			backgroundSettlementAuthorityWithOutcome(record, null),
+		);
+		return 'pre-ingestion';
+	} catch {
+		/* not the pre-ingestion seal */
+	}
+	return 'altered';
+}
+
 /**
  * Persist settlement progress or its terminal outcome. Once settled/preserved, every
  * replay returns the original snapshot and ignores recomputation attempts.
@@ -6506,6 +6917,35 @@ export async function updateCoderSettlement(
 				const existing = current?.coderSettlement;
 				if (!current || !existing) return;
 				if (existing.state === 'settled' || existing.state === 'preserved') {
+					// #4240 R7/R11: the record is already terminal, but a crash between
+					// appendRecord and commitBackgroundSettlementHead can leave the
+					// durable head ABSENT. Re-seal only that proven crash window — an
+					// ABSENT head on a settled record. A present head (verifying or
+					// mismatched) is never re-sealed here: a mismatched head means the
+					// ledger was altered since the last seal and must fail closed, not be
+					// re-signed (mirrors the ingestion policy at the re-seal site).
+					const priorBinding = backgroundSettlementBinding(directory, current);
+					if (!authenticatedHeadExists(priorBinding)) {
+						// #4240 R15/R17/R18/R19/R21: re-seal only with durable proof the
+						// seal was intended for this exact authority — a seal-log entry
+						// whose digest is the LATEST for the correlation (a committed seal
+						// whose head was later lost) OR a live 'intent' marker matching the
+						// operationId in the append-to-log window, proven by an ABSENT log.
+						// A 'sealed' tombstone, a missing marker, a mismatched operation, a
+						// surviving intent once any seal is logged, or an indeterminate log
+						// all fail closed, so neither a legacy/altered headless terminal
+						// record nor a stale marker can mint or replay authority.
+						const intent = readSettlementSealIntent(directory, current);
+						const intentProves =
+							intent !== null &&
+							intent.state === 'intent' &&
+							intent.operationId === existing.operationId &&
+							settlementSealLogState(directory, current) === 'absent';
+						if (hasSettlementSealLog(directory, current) || intentProves) {
+							commitBackgroundSettlementHead(directory, current);
+							consumeSettlementSealIntent(directory, current);
+						}
+					}
 					result = current;
 					return;
 				}
@@ -6595,7 +7035,22 @@ export async function updateCoderSettlement(
 					updatedAt,
 				};
 				if (!RecordSchema.safeParse(next).success) return;
+				const sealsSettlement =
+					settlement.state === 'settled' || settlement.state === 'preserved';
+				// #4240 R15: record the seal intent BEFORE the ledger append, so a crash
+				// between appendRecord and the head seal is provably the interrupted
+				// trusted transition for this exact authority.
+				if (sealsSettlement)
+					writeSettlementSealIntent(directory, next, input.operationId);
 				appendRecord(directory, next);
+				// #4240 R2: anchor the durable settlement authority with an external
+				// head so the recovery consumer can reject forged/modified/replayed state.
+				if (sealsSettlement) {
+					commitBackgroundSettlementHead(directory, next);
+					// #4240 R17: consume the marker to a 'sealed' tombstone so a marker
+					// surviving this successful seal cannot re-authorize a later retry.
+					consumeSettlementSealIntent(directory, next);
+				}
 				maybeCompactDelegationsLocked(directory);
 				result = next;
 			},
@@ -7328,6 +7783,78 @@ export async function recordDelegationIngestionResult(
 				if (records === null) return;
 				const current = findRecordForWrite(records, correlationId);
 				if (!current) return;
+				const requestedOutcome = options.outcome ?? 'accepted';
+				const registeredPendingOutcome =
+					success &&
+					current.ingestion?.state === 'claimed' &&
+					current.ingestion.claimToken === claimToken &&
+					readRegisteredIngestionOutcome(directory, {
+						...current,
+						status: 'consumed',
+						ingestion: {
+							...current.ingestion,
+							state: 'consumed',
+							outcome: requestedOutcome,
+						},
+					}) === requestedOutcome;
+				if (
+					registeredPendingOutcome &&
+					current.ingestion?.state === 'claimed' &&
+					current.ingestion.claimToken === claimToken
+				) {
+					// Complete a retry after the outcome was logged but the consumed
+					// record append did not reach durable storage.
+					const now = options.now ?? Date.now();
+					const recovered: BackgroundDelegationRecord = {
+						...current,
+						status: 'consumed',
+						ingestion: {
+							...current.ingestion,
+							state: 'consumed',
+							updatedAt: now,
+							outcome: requestedOutcome,
+						},
+						updatedAt: now,
+					};
+					const resealsSettlement =
+						recovered.coderSettlement?.state === 'settled' ||
+						recovered.coderSettlement?.state === 'preserved';
+					let priorHeadVerified = false;
+					if (resealsSettlement) {
+						const priorBinding = backgroundSettlementBinding(
+							directory,
+							current,
+						);
+						if (authenticatedHeadExists(priorBinding)) {
+							const headState = verifySettlementHeadForIngestion(
+								directory,
+								current,
+							);
+							const registeredOutcome = readRegisteredIngestionOutcome(
+								directory,
+								recovered,
+							);
+							const repairablePreIngestion =
+								headState === 'pre-ingestion' &&
+								registeredOutcome === requestedOutcome;
+							if (
+								registeredOutcome !== requestedOutcome ||
+								(headState !== 'current' && !repairablePreIngestion)
+							) {
+								throw new Error(
+									'BACKGROUND_SETTLEMENT_QUARANTINED: settlement head does not match the delegation ledger on outcome recovery',
+								);
+							}
+							priorHeadVerified = true;
+						}
+					}
+					appendRecord(directory, recovered);
+					if (resealsSettlement && priorHeadVerified) {
+						commitBackgroundSettlementHead(directory, recovered);
+					}
+					result = recovered;
+					return;
+				}
 				if (
 					(success &&
 						current.status === 'consumed' &&
@@ -7338,6 +7865,52 @@ export async function recordDelegationIngestionResult(
 						current.ingestion?.state === 'retryable' &&
 						current.ingestion.claimToken === claimToken)
 				) {
+					// #4240 R14/R17: a prior call may have appended this transition and
+					// crashed before re-sealing the settlement head. Re-seal here so a
+					// same-token retry repairs the stale head instead of leaving Stage A
+					// unable to verify the already-consumed record. But the retry reads the
+					// settlement fields from the workspace ledger, so authenticate the prior
+					// head first: re-seal only when the head is the post-ingestion seal or
+					// the pre-ingestion (crash-stale) seal, and fail closed when it matches
+					// neither (an altered ledger). An ABSENT head is never bootstrapped (R19).
+					if (
+						current.coderSettlement?.state === 'settled' ||
+						current.coderSettlement?.state === 'preserved'
+					) {
+						const priorBinding = backgroundSettlementBinding(
+							directory,
+							current,
+						);
+						if (authenticatedHeadExists(priorBinding)) {
+							const headState = verifySettlementHeadForIngestion(
+								directory,
+								current,
+							);
+							// A pre-ingestion seal can be repaired only when the durable
+							// ingestion outcome matches this trusted retry request. The head
+							// authenticates settlement fields; the ledger records the prior
+							// accepted transition atomically with the consumed state.
+							const retryOutcome = options.outcome;
+							const registeredOutcome = readRegisteredIngestionOutcome(
+								directory,
+								current,
+							);
+							const outcomeMatches =
+								retryOutcome !== undefined &&
+								retryOutcome === registeredOutcome;
+							const repairablePreIngestion =
+								headState === 'pre-ingestion' && outcomeMatches;
+							if (
+								!outcomeMatches ||
+								(headState !== 'current' && !repairablePreIngestion)
+							) {
+								throw new Error(
+									'BACKGROUND_SETTLEMENT_QUARANTINED: settlement head does not match the delegation ledger on ingestion retry',
+								);
+							}
+							commitBackgroundSettlementHead(directory, current);
+						}
+					}
 					result = current;
 					return;
 				}
@@ -7401,7 +7974,48 @@ export async function recordDelegationIngestionResult(
 					},
 					updatedAt,
 				};
+				// #4240 R7: the ingestion outcome is part of the settlement
+				// authority, so the accepted/rejected transition must re-seal the
+				// head — otherwise the head committed at settlement time no longer
+				// matches the record and Stage A recovery rejects the accepted
+				// settlement it is supposed to justify.
+				const resealsSettlement =
+					next.coderSettlement?.state === 'settled' ||
+					next.coderSettlement?.state === 'preserved';
+				// #4240 R13/R19: the re-seal signs settlement fields read from the
+				// workspace ledger, so it may only re-anchor an EXISTING head that
+				// still verifies. A present-but-mismatched head means the ledger was
+				// altered since the last seal → fail closed instead of signing the
+				// altered fields. An ABSENT head (unsealed/legacy record) is NOT
+				// bootstrapped here: it stays non-authoritative until a fresh trusted
+				// settlement transition seals it, so a workspace-selected binding can
+				// never mint authority out of nothing.
+				let priorHeadVerified = false;
+				if (resealsSettlement) {
+					const priorBinding = backgroundSettlementBinding(directory, current);
+					if (authenticatedHeadExists(priorBinding)) {
+						if (!verifyBackgroundSettlementHead(directory, current)) {
+							throw new Error(
+								'BACKGROUND_SETTLEMENT_QUARANTINED: prior settlement head does not match the delegation ledger',
+							);
+						}
+						priorHeadVerified = true;
+					}
+				}
+				if (success) {
+					// Register first. If the process stops before appendRecord, the retry
+					// sees the claimed record and can append the same outcome again.
+					appendRegisteredIngestionOutcome(
+						directory,
+						next,
+						claimToken,
+						next.ingestion?.outcome ?? 'accepted',
+					);
+				}
 				appendRecord(directory, next);
+				if (resealsSettlement && priorHeadVerified) {
+					commitBackgroundSettlementHead(directory, next);
+				}
 				maybeCompactDelegationsLocked(directory);
 				result = next;
 			},
@@ -10706,6 +11320,10 @@ export function findLatestSettledBackgroundCoderSettlement(
 		if (recordTaskId !== taskId) continue;
 		const settlement = record.coderSettlement;
 		if (settlement?.state !== 'settled') continue;
+		// #4240 R2: only an authenticated settlement authorizes Stage A recovery.
+		// Unsigned (legacy), modified, or replayed records fail this check and are
+		// skipped, so they never justify the background_settlement wedge.
+		if (!verifyBackgroundSettlementHead(directory, record)) continue;
 		if (latest === null || settlement.updatedAt >= latest.settledAtMs) {
 			latest = {
 				correlationId: record.correlationId,

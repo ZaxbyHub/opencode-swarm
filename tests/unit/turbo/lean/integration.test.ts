@@ -12,6 +12,7 @@ import {
 	dispatchPhaseCritic,
 	type PhaseCriticResult,
 } from '../../../../src/turbo/lean/integration';
+import { sealLeanRecord } from '../../../helpers/lean-phase-evidence';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -33,18 +34,14 @@ function writeLaneEvidence(
 	phase: number,
 	lane: LaneEvidence,
 ): void {
-	const evidenceDir = path.join(
+	// sealLeanRecord creates the parent directory itself.
+	sealLeanRecord(
 		dir,
-		'.swarm',
-		'evidence',
-		String(phase),
-		'lean-turbo',
-	);
-	fs.mkdirSync(evidenceDir, { recursive: true });
-	fs.writeFileSync(
-		path.join(evidenceDir, `${lane.laneId}.json`),
+		phase,
+		'lean-turbo-lane',
+		`.swarm/evidence/${phase}/lean-turbo/${lane.laneId}.json`,
 		JSON.stringify(lane),
-		'utf-8',
+		lane.laneId,
 	);
 }
 
@@ -53,18 +50,12 @@ function writePhaseEvidence(
 	phase: number,
 	evidence: PhaseEvidence,
 ): void {
-	const evidenceDir = path.join(
+	sealLeanRecord(
 		dir,
-		'.swarm',
-		'evidence',
-		String(phase),
-		'lean-turbo',
-	);
-	fs.mkdirSync(evidenceDir, { recursive: true });
-	fs.writeFileSync(
-		path.join(evidenceDir, 'lean-turbo-phase.json'),
+		phase,
+		'lean-turbo-phase',
+		`.swarm/evidence/${phase}/lean-turbo/lean-turbo-phase.json`,
 		JSON.stringify(evidence),
-		'utf-8',
 	);
 }
 
@@ -74,17 +65,17 @@ function writeReviewerEvidence(
 	verdict: 'APPROVED' | 'NEEDS_REVISION' | 'REJECTED',
 	reason?: string,
 ): void {
-	const evidenceDir = path.join(dir, '.swarm', 'evidence', String(phase));
-	fs.mkdirSync(evidenceDir, { recursive: true });
-	fs.writeFileSync(
-		path.join(evidenceDir, 'lean-turbo-reviewer.json'),
+	sealLeanRecord(
+		dir,
+		phase,
+		'lean-turbo-reviewer',
+		`.swarm/evidence/${phase}/lean-turbo-reviewer.json`,
 		JSON.stringify({
 			phase,
 			verdict,
 			reason: reason ?? null,
 			timestamp: new Date().toISOString(),
 		}),
-		'utf-8',
 	);
 }
 

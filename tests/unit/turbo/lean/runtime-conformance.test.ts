@@ -19,7 +19,11 @@ import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { writeLeanDiffEvidence } from '../../../helpers/lean-phase-evidence';
+import {
+	sealLeanRecord,
+	writeLeanDiffEvidence,
+} from '../../../helpers/lean-phase-evidence';
+import { mockLeanVerdictsApproved } from '../../../helpers/stage-b-auth-evidence';
 
 // --- Source module imports (for behavioral testing with _internals seams) ---
 
@@ -406,23 +410,19 @@ describe('Lean Turbo runtime conformance', () => {
 					JSON.stringify(planJson),
 				);
 
-				// Create lane evidence directory and file
-				const laneEvidenceDir = path.join(
+				// Lane evidence (#4240: sealed; sealLeanRecord creates the dir).
+				sealLeanRecord(
 					dir,
-					'.swarm',
-					'evidence',
-					'1',
-					'lean-turbo',
-				);
-				fs.mkdirSync(laneEvidenceDir, { recursive: true });
-				fs.writeFileSync(
-					path.join(laneEvidenceDir, 'lane-1.json'),
+					1,
+					'lean-turbo-lane',
+					'.swarm/evidence/1/lean-turbo/lane-1.json',
 					JSON.stringify({
 						laneId: 'lane-1',
 						status: 'completed',
 						taskIds: ['1.1'],
 						completedAt: new Date().toISOString(),
 					}),
+					'lane-1',
 				);
 				writeLeanDiffEvidence(dir, 1); // check-7 default flipped true (#2954)
 
@@ -460,17 +460,12 @@ describe('Lean Turbo runtime conformance', () => {
 					}),
 				);
 
-				// Mock the _internals.readCriticEvidence to return APPROVED
-				// (the real function reads from .swarm/evidence/{phase}/lean-turbo-critic.json
-				// which we haven't created — so mock it to avoid ENOENT)
-				const originalReadCriticEvidence =
-					phaseReadyInternals.readCriticEvidence;
-				phaseReadyInternals.readCriticEvidence = mock(() => ({
-					phase: 1,
-					verdict: 'APPROVED',
-					reason: null,
-					timestamp: new Date().toISOString(),
-				}));
+				// #4240 R1: the reviewer + critic gates read authenticated evidence;
+				// mock both APPROVED so the lean gate is the only one under test.
+				const restoreVerdicts = mockLeanVerdictsApproved(
+					phaseReadyInternals,
+					1,
+				);
 
 				try {
 					// Execute phase_complete with Lean Turbo active — should succeed
@@ -486,7 +481,7 @@ describe('Lean Turbo runtime conformance', () => {
 					// (may still succeed, be incomplete, etc. depending on other gates)
 					expect(parsed.status).not.toBe('blocked');
 				} finally {
-					phaseReadyInternals.readCriticEvidence = originalReadCriticEvidence;
+					restoreVerdicts();
 				}
 			} finally {
 				fs.rmSync(dir, { recursive: true, force: true });

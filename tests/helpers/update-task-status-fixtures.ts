@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { writeTaskEvidencePairSync } from '../../src/evidence/authenticated-file';
 
 type FixtureGateValue = unknown;
 
@@ -51,11 +52,15 @@ export function writeExactTaskEvidence(
 	gates: Record<string, FixtureGateValue>,
 	requiredGates: string[],
 ): void {
-	const evidenceDir = path.join(directory, '.swarm', 'evidence');
-	fs.mkdirSync(evidenceDir, { recursive: true });
-	fs.writeFileSync(
-		path.join(evidenceDir, `${taskId}.json`),
-		JSON.stringify(buildExactTaskEvidence(taskId, gates, requiredGates)),
+	// #4240: publish through the authenticated boundary so rehydration and the
+	// gate readers treat this fixture as authoritative.
+	writeTaskEvidencePairSync(
+		directory,
+		taskId,
+		Buffer.from(
+			JSON.stringify(buildExactTaskEvidence(taskId, gates, requiredGates)),
+		),
+		null,
 	);
 }
 

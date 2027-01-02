@@ -16,6 +16,10 @@ import * as path from 'node:path';
 import { getSwarmAgents, resolveFallbackModel } from '../../agents/index';
 import { deriveSwarmIdentity } from '../../config/schema';
 import { DEFAULT_EPHEMERAL_TIMEOUT_MS } from '../../evaluation/ephemeral-agent-dispatcher';
+import {
+	evidenceRecordBinding,
+	writeAuthenticatedRecord,
+} from '../../evidence/authenticated-file';
 import { sanitizeFailureEvidenceDisplay } from '../../failures/invocation-failure';
 import {
 	createReviewModelDispatcher,
@@ -386,6 +390,7 @@ async function writeReviewerEvidence(
 	await fs.mkdir(evidenceDir, { recursive: true });
 
 	const evidencePath = path.join(evidenceDir, 'lean-turbo-reviewer.json');
+	const rel = `.swarm/evidence/${phase}/lean-turbo-reviewer.json`;
 	const content = JSON.stringify(
 		{
 			phase,
@@ -397,21 +402,18 @@ async function writeReviewerEvidence(
 		2,
 	);
 
-	// Atomic write: temp file in same directory, then rename
-	const tempPath = `${evidencePath}.tmp.${process.pid}.${Date.now()}`;
-	try {
-		await fs.writeFile(tempPath, content, 'utf-8');
-		await fs.rename(tempPath, evidencePath);
-		invalidateCachedArtifact(evidencePath);
-	} catch (error) {
-		// Clean up temp file on failure
-		try {
-			await fs.unlink(tempPath);
-		} catch {
-			// ignore cleanup failure
-		}
-		throw error;
-	}
+	// #4240: publish through the authenticated boundary so the phase-readiness
+	// consumer can trust this verdict. The head commits after the workspace bytes.
+	await writeAuthenticatedRecord(
+		evidenceRecordBinding(directory, {
+			phase: String(phase),
+			recordFamily: 'lean-turbo-reviewer',
+			relativePath: rel,
+		}),
+		rel,
+		Buffer.from(content),
+	);
+	invalidateCachedArtifact(evidencePath);
 
 	return evidencePath;
 }

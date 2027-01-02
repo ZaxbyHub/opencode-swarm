@@ -149,8 +149,8 @@ export const SWARM_TEMP_GRAMMARS: readonly SwarmTempGrammar[] = [
 			'src/hooks/review-receipt.ts:1025',
 			'src/knowledge/identity.ts:234',
 			'src/evidence/phase-participation.ts (pre-#2035; migrated-to=src/evidence/phase-participation.ts:atomicWriteBytes)',
-			'src/turbo/lean/integration.ts:427',
-			'src/turbo/lean/reviewer.ts:401',
+			'src/turbo/lean/integration.ts (pre-#4240; migrated-to=src/evidence/authenticated-file.ts:writeAuthenticatedFiles)',
+			'src/turbo/lean/reviewer.ts (pre-#4240; migrated-to=src/evidence/authenticated-file.ts:writeAuthenticatedFiles)',
 			'src/plan/ledger.ts:1492',
 			'src/services/synonym-map.ts:389',
 			'src/services/skill-optimizer/store.ts:340',
@@ -192,7 +192,7 @@ export const SWARM_TEMP_GRAMMARS: readonly SwarmTempGrammar[] = [
 			'src/background/lane-output-store.ts:353',
 			'src/background/pending-delegations.ts:writeDurableFileSync',
 			'src/background/delegation-health.ts:475',
-			'src/tools/submit-phase-council-verdicts.ts:477',
+			'src/tools/submit-phase-council-verdicts.ts (pre-#4240; migrated-to=src/evidence/authenticated-file.ts:writeAuthenticatedFiles)',
 			'src/summaries/store.ts (pre-#2035; migrated-to=src/summaries/store.ts:writeRawSidecar)',
 			'src/retention/jsonl-cap.ts:213',
 			'src/services/skill-changelog.ts:58',
@@ -231,7 +231,7 @@ export const SWARM_TEMP_GRAMMARS: readonly SwarmTempGrammar[] = [
 		producers: [
 			'src/utils/bun-compat.ts:138',
 			'src/tools/repo-graph/freshness.ts:171',
-			'src/turbo/lean/evidence.ts:191',
+			'src/turbo/lean/evidence.ts (pre-#4240; migrated-to=src/evidence/authenticated-file.ts:writeAuthenticatedFiles)',
 		],
 		note: 'bunWrite Node-fallback internal temp, repo-graph fingerprint temp, and lean evidence temp (2-4 numeric token groups); leading-dot temps are standalone, target not parsed',
 	},
@@ -307,7 +307,7 @@ export const SWARM_TEMP_GRAMMARS: readonly SwarmTempGrammar[] = [
 			'src/tools/write-drift-evidence.ts:286',
 			'src/tools/write-mutation-evidence.ts:173',
 			'src/tools/write-hallucination-evidence.ts:129',
-			'src/tools/write-final-council-evidence.ts:424',
+			'src/tools/write-final-council-evidence.ts (pre-#4240; migrated-to=src/evidence/authenticated-file.ts:writeAuthenticatedFiles)',
 		],
 		note: 'constant-name temps: no per-invocation token — reported when stale, never auto-quarantined (may be an in-flight writer of any process)',
 	},
@@ -489,6 +489,11 @@ export const WRITER_CLASSIFICATION: Readonly<
 	// external: writes outside .swarm with its own containment logic
 	'src/config/bundled-skills.ts': 'external',
 	'src/services/config-doctor.ts': 'external',
+	// #4240: the authenticated-evidence boundary. Members publish through the
+	// canonical any-root atomic writer; the head commits to the user-scoped hive
+	// app-data dir (outside .swarm), so its bespoke sync temp grammar is external
+	// to the .swarm containment contract.
+	'src/evidence/authenticated-file.ts': 'external',
 	// registered-bespoke (final-critic round): lock-metadata sidecar temps
 	// under the scanner-skipped .swarm/locks/ subtree; see target-constant-tmp
 	'src/parallel/file-locks.ts': 'registered-bespoke',

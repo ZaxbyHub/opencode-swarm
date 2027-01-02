@@ -4,8 +4,10 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { writeTaskEvidencePairSync } from '../../../src/evidence/authenticated-file';
 import { saveEvidence } from '../../../src/evidence/manager';
 import { transitionTaskWorkflowEvidence } from '../../../src/gate-evidence';
+import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file';
 
 export const FIXED_NOW_MS = new Date('2026-01-01T00:00:00.000Z').getTime();
 export const SETTLED_AT_ISO = new Date(FIXED_NOW_MS - 60_000).toISOString();
@@ -23,31 +25,36 @@ export function writeCommittedWal(
 		`${taskId}.json`,
 	);
 	fs.mkdirSync(path.dirname(walPath), { recursive: true });
-	fs.writeFileSync(
-		walPath,
-		JSON.stringify({
-			version: 1,
-			state: 'COMMITTED',
-			taskId,
-			transitionId: `coder:test-${taskId}`,
-			actor: 'test',
-			processId: process.pid,
-			runtimeId: '00000000-0000-4000-8000-000000000000',
-			expectedGeneration: 1,
-			context: {
-				baseline: {
-					directory,
-					gitHead: null,
-					dirtyHash: null,
-					prHeadSha: null,
-					scope: null,
-					changedFiles: [],
-				},
-				declaredFiles: ['src/changed.ts'],
+	const serialized = JSON.stringify({
+		version: 1,
+		state: 'COMMITTED',
+		taskId,
+		transitionId: `coder:test-${taskId}`,
+		actor: 'test',
+		processId: process.pid,
+		runtimeId: '00000000-0000-4000-8000-000000000000',
+		expectedGeneration: 1,
+		context: {
+			baseline: {
+				directory,
+				gitHead: null,
+				dirtyHash: null,
+				prHeadSha: null,
+				scope: null,
+				changedFiles: [],
 			},
-			accepted,
-			recordedAt: SETTLED_AT_ISO,
-		}),
+			declaredFiles: ['src/changed.ts'],
+		},
+		accepted,
+		recordedAt: SETTLED_AT_ISO,
+	});
+	fs.writeFileSync(walPath, serialized);
+	// #4240: seal the authenticated head so the fail-closed WAL reader accepts it.
+	commitWorkflowWalHead(
+		'coder-settlement',
+		walPath,
+		taskId,
+		Buffer.from(serialized),
 	);
 }
 
@@ -138,12 +145,12 @@ export function stripRequirementsLedger(
 	directory: string,
 	taskId: string,
 ): void {
-	const ledgerPath = path.join(
-		directory,
-		'.swarm',
-		'evidence',
-		'task-gate-requirements',
-		`${taskId}.jsonl`,
-	);
-	fs.rmSync(ledgerPath, { force: true });
+	const flatPath = path.join(directory, '.swarm', 'evidence', `${taskId}.json`);
+	if (!fs.existsSync(flatPath)) return;
+	// #4240: the authenticated pair head covers the chain member, so deleting the
+	// ledger alone orphans the head and quarantines the flat evidence. Re-seal the
+	// pair with the flat bytes and no chain: the writer verifies the current head
+	// (flat + chain, both present), unlinks the chain member, and commits a
+	// chain-less head — leaving a readable receipt-less fixture.
+	writeTaskEvidencePairSync(directory, taskId, fs.readFileSync(flatPath), null);
 }

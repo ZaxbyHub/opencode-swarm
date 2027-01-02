@@ -2036,8 +2036,8 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/evidence/task-gate-repair.ts', 'src/evidence/task-gate-requirements.ts'],
 		writerCitations: [
-			'src/evidence/task-gate-requirements.ts:521 appendTaskGateRequirementsReceiptIfNeeded via atomicWriteFile (schemaVersion 1 records); :540 read-back before append',
-			'src/evidence/task-gate-repair.ts:499 fileHandle.writeFile repaired evidence under withTaskEvidenceLock; :1006 atomicWriteFile; quarantine moves into task-gate-quarantine/ (:32-35)',
+			'src/evidence/task-gate-requirements.ts:470 appendTaskGateRequirementsReceiptIfNeeded via writeAuthenticatedFiles (schemaVersion 1 records); :488 read-back before append; :530 authenticated pair write',
+			'src/evidence/task-gate-repair.ts:502 fileHandle.writeFile repaired evidence under withTaskEvidenceLock; :1112 writeAuthenticatedFiles publishes the repaired authenticated pair; quarantine moves into task-gate-quarantine/ (:35)',
 		],
 		readerCitations: [
 			'src/evidence/task-gate-requirements.ts:245 readTaskGateRequirementsReceipts — bounded read (256 KiB cap enforced :149-175), async',
@@ -4955,6 +4955,7 @@ export const EXEMPT_WRITER_MODULES: Readonly<Record<string, string>> = Object.fr
 	'src/utils/atomic-write.ts': 'canonical atomic-write helper — callers own the streams (issue #2035)',
 	'src/utils/bun-compat.ts': 'bunWrite Node-fallback helper — callers own the streams',
 	'src/evidence/task-file.ts': 'atomic-write adapter for evidence/{taskId}.json — rows task-workflow-evidence/council-evidence-files own the stream',
+	'src/evidence/authenticated-file.ts': 'authenticated-write adapter (writeAuthenticatedFiles/commitRecordHead, #4240) — rows citing these helpers own the streams; the per-binding lock DB under the hive app-data dir is a transient lock, not a durable stream',
 	'src/evidence/immutable-store.ts': 'writeImmutableArtifact executes on behalf of the evaluation-store row owners',
 	'src/workflow/workflow-wal-file.ts': 'WAL write helper — the workflow-wal-dirs row owns the streams',
 	'src/db/sqlite-loader.ts': 'bun:sqlite/node:sqlite loader (issue #1873) — DB rows own the streams',

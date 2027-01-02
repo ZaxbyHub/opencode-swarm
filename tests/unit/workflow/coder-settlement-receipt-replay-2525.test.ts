@@ -3,6 +3,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ToolContext } from '@opencode-ai/plugin/tool';
 import { captureWorkspaceSnapshot } from '../../../src/background/workspace-snapshot.js';
+import {
+	taskEvidencePairPaths,
+	writeTaskEvidencePairSync,
+} from '../../../src/evidence/authenticated-file.js';
 import { readTaskGateRequirementsReceipts } from '../../../src/evidence/task-gate-requirements.js';
 import {
 	_internals as gateEvidenceInternals,
@@ -45,10 +49,13 @@ function writeLegacyEvidence(directory: string): void {
 			updatedAt: '2026-01-01T00:00:00.000Z',
 		},
 	};
-	fs.mkdirSync(path.join(directory, '.swarm', 'evidence'), { recursive: true });
-	fs.writeFileSync(
-		path.join(directory, '.swarm', 'evidence', `${TASK_ID}.json`),
-		JSON.stringify(evidence, null, 2),
+	// #4240: seed the task evidence through the authenticated pair writer so the
+	// fail-closed evidence reader accepts this hand-written fixture.
+	writeTaskEvidencePairSync(
+		directory,
+		TASK_ID,
+		Buffer.from(JSON.stringify(evidence, null, 2)),
+		null,
 	);
 }
 
@@ -217,7 +224,18 @@ describe('coder settlement requirements-receipt replay (issue #2525)', () => {
 		// Before FB-005, this registered-tool sequence stopped after replay and
 		// never proved that a later receipt-backed repair could recover the same
 		// task independently of the earlier receipt-less refusal.
-		fs.rmSync(evidencePath);
+		// #4240: drop the flat member through the authenticated pair writer (which
+		// unlinks it and re-commits the head over the surviving chain) so the pair
+		// reads as authenticated-but-missing and the repair reconstructs from the
+		// receipt instead of refusing a tampered head.
+		const [, chainRel] = taskEvidencePairPaths(TASK_ID);
+		const chainPath = path.join(directory, ...chainRel.split('/'));
+		writeTaskEvidencePairSync(
+			directory,
+			TASK_ID,
+			null,
+			fs.existsSync(chainPath) ? fs.readFileSync(chainPath) : null,
+		);
 		const receiptBackedRepair = JSON.parse(
 			await TOOL_MANIFEST.repair_gate_evidence().execute(
 				{ task_id: TASK_ID, reason: 'rebuild from the replayed receipt' },

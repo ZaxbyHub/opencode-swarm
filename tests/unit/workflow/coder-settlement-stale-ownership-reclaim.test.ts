@@ -36,6 +36,7 @@ import {
 import type { CoderSettlementWal } from '../../../src/workflow/workflow-wal-schema';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
+import { sealWalObject } from '../../helpers/stage-b-auth-evidence';
 import {
 	createStaleWorktreeFixture,
 	git as fixtureGit,
@@ -117,7 +118,7 @@ function writeWalProcessId(
 ): void {
 	const wal = readWalJson(directory, taskId);
 	wal.processId = processId;
-	fs.writeFileSync(walPath(directory, taskId), JSON.stringify(wal));
+	sealWalObject('coder-settlement', walPath(directory, taskId), taskId, wal);
 }
 
 type SettlementEvent = Record<string, unknown>;

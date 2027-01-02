@@ -1,11 +1,4 @@
-import {
-	existsSync,
-	mkdirSync,
-	readFileSync,
-	renameSync,
-	unlinkSync,
-	writeFileSync,
-} from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ToolContext, tool } from '@opencode-ai/plugin';
 import { z } from 'zod';
@@ -25,6 +18,11 @@ import type {
 	PhaseCouncilSynthesis,
 } from '../council/types';
 import { COUNCIL_MEMBER_ROLES } from '../council/types';
+import {
+	evidenceRecordBinding,
+	readAuthenticatedRecord,
+	writeAuthenticatedRecord,
+} from '../evidence/authenticated-file';
 import { COUNCIL_VERDICT_REWARDS } from '../memory/config';
 import { createConfiguredMemoryProvider } from '../memory/gateway';
 import {
@@ -398,6 +396,18 @@ function phaseEvidencePath(workingDir: string, phaseNumber: number): string {
 	);
 }
 
+function phaseCouncilRelativePath(phaseNumber: number): string {
+	return `.swarm/evidence/${phaseNumber}/phase-council.json`;
+}
+
+function phaseCouncilBinding(workingDir: string, phaseNumber: number) {
+	return evidenceRecordBinding(workingDir, {
+		phase: String(phaseNumber),
+		recordFamily: 'phase-council',
+		relativePath: phaseCouncilRelativePath(phaseNumber),
+	});
+}
+
 function hasPhaseEvidenceAttempt(
 	workingDir: string,
 	phaseNumber: number,
@@ -405,9 +415,13 @@ function hasPhaseEvidenceAttempt(
 	round: number,
 ): boolean {
 	try {
-		const parsed = JSON.parse(
-			readFileSync(phaseEvidencePath(workingDir, phaseNumber), 'utf8'),
-		) as {
+		// #4240: only an authenticated phase-council record is authoritative.
+		const bytes = readAuthenticatedRecord(
+			phaseCouncilBinding(workingDir, phaseNumber),
+			phaseCouncilRelativePath(phaseNumber),
+		);
+		if (bytes === null) return false;
+		const parsed = JSON.parse(bytes.toString('utf8')) as {
 			entries?: Array<{
 				type?: unknown;
 				attemptId?: unknown;
@@ -474,14 +488,14 @@ async function writePhaseCouncilEvidence(
 			},
 		],
 	};
-	const tempFile = `${evidenceFile}.tmp-${Date.now()}`;
-	try {
-		writeFileSync(tempFile, JSON.stringify(content, null, 2), 'utf8');
-		renameSync(tempFile, evidenceFile);
-		invalidateCachedArtifact(evidenceFile);
-	} finally {
-		if (existsSync(tempFile)) unlinkSync(tempFile);
-	}
+	// #4240: publish through the authenticated boundary so Gate 5 can trust this
+	// phase-council record. The head commits after the workspace bytes.
+	await writeAuthenticatedRecord(
+		phaseCouncilBinding(workingDir, synthesis.phaseNumber),
+		phaseCouncilRelativePath(synthesis.phaseNumber),
+		Buffer.from(JSON.stringify(content, null, 2)),
+	);
+	invalidateCachedArtifact(evidenceFile);
 }
 
 function getPhaseMutationGapFinding(

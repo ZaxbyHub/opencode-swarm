@@ -1430,31 +1430,38 @@ export async function ingestBackgroundStageBCompletion(args: {
 			| ReturnType<typeof resolveBackgroundStageBRoute>
 			| undefined;
 		let routeCompleteForPersistence: boolean | undefined;
+		const routeEnabled = (() => {
+			try {
+				return (
+					loadPluginConfig(args.directory).review_routing?.enforce_receipts ??
+					true
+				);
+			} catch {
+				return true;
+			}
+		})();
 		if (stageBRole) {
 			const parentSession = swarmState.agentSessions.get(
 				args.record.parentSessionId,
 			);
 			if (parentSession) {
-				preparedRoute = resolveBackgroundStageBRoute({
-					directory: args.directory,
-					taskId,
-					parentSessionId: args.record.parentSessionId,
-					role: stageBRole,
-					callId: args.record.callID,
-					childSessionId: args.record.subagentSessionId,
-					generation: args.record.workflowGeneration,
-					session: parentSession,
-				});
-				const routeEnabled = (() => {
-					try {
-						return (
-							loadPluginConfig(args.directory).review_routing
-								?.enforce_receipts ?? true
-						);
-					} catch {
-						return true;
-					}
-				})();
+				try {
+					preparedRoute = resolveBackgroundStageBRoute({
+						directory: args.directory,
+						taskId,
+						parentSessionId: args.record.parentSessionId,
+						role: stageBRole,
+						callId: args.record.callID,
+						childSessionId: args.record.subagentSessionId,
+						generation: args.record.workflowGeneration,
+						session: parentSession,
+					});
+				} catch (error) {
+					if (routeEnabled) throw error;
+					logger.warn(
+						`[background-stage-b] disabled route reservation read failed for ${taskId}: ${error instanceof Error ? error.message : String(error)}`,
+					);
+				}
 				// #3509 consult site A (ingestion admission read): this
 				// completion's dispatch faulted before its route receipt
 				// persisted — a prior receipt must not authorize the background
@@ -1463,6 +1470,7 @@ export async function ingestBackgroundStageBCompletion(args: {
 				// commit does.
 				if (
 					routeEnabled &&
+					preparedRoute &&
 					isRouteBlockedForSettlement(
 						args.directory,
 						args.record.callID,
@@ -1479,26 +1487,29 @@ export async function ingestBackgroundStageBCompletion(args: {
 						reason: `route receipt invalidated before Stage-B evidence publication: this dispatch's routing faulted before its receipt persisted; a prior receipt does not authorize the background completion`,
 					};
 				}
-				const routeDecision = enforcePersistedReviewRouteReceipt({
-					projectRoot: args.directory,
-					sessionId: args.record.parentSessionId,
-					taskId,
-					receipts: preparedRoute.prospective,
-					enforcementEnabled: routeEnabled,
-					legacyUnrouted: preparedRoute.legacyUnrouted,
-					requireEvidenceBindings: true,
-					requireCompleteEvidence: false,
-					expectedDispatch: preparedRoute.binding
-						? {
-								role: preparedRoute.binding.role,
-								identity: preparedRoute.binding.identity,
-								callId: preparedRoute.binding.callId,
-								childSessionId: preparedRoute.binding.childSessionId,
-								generation: preparedRoute.binding.generation,
-							}
-						: undefined,
-				});
-				if (!routeDecision.canAdvance) {
+				const routeDecision =
+					routeEnabled && preparedRoute
+						? enforcePersistedReviewRouteReceipt({
+								projectRoot: args.directory,
+								sessionId: args.record.parentSessionId,
+								taskId,
+								receipts: preparedRoute.prospective,
+								enforcementEnabled: true,
+								legacyUnrouted: preparedRoute.legacyUnrouted,
+								requireEvidenceBindings: true,
+								requireCompleteEvidence: false,
+								expectedDispatch: preparedRoute.binding
+									? {
+											role: preparedRoute.binding.role,
+											identity: preparedRoute.binding.identity,
+											callId: preparedRoute.binding.callId,
+											childSessionId: preparedRoute.binding.childSessionId,
+											generation: preparedRoute.binding.generation,
+										}
+									: undefined,
+							})
+						: null;
+				if (routeDecision && !routeDecision.canAdvance) {
 					logger.warn(
 						`[background-stage-b] route receipt blocked before evidence publication for ${taskId}: ${routeDecision.reason ?? 'unknown reason'}`,
 					);
@@ -1517,7 +1528,7 @@ export async function ingestBackgroundStageBCompletion(args: {
 				// route a later head has claimed and settled must not overwrite
 				// that head's gates or regress its workflow. TERMINAL like the
 				// route block above: retrying reproduces the same chain state.
-				if (routeEnabled && preparedRoute.supersededReason) {
+				if (routeEnabled && preparedRoute?.supersededReason) {
 					logger.warn(
 						`[background-stage-b] route receipt superseded before evidence publication for ${taskId}: ${preparedRoute.supersededReason}`,
 					);
@@ -1529,7 +1540,7 @@ export async function ingestBackgroundStageBCompletion(args: {
 				}
 				if (
 					routeEnabled &&
-					preparedRoute.route?.kind === 'review_route_receipt'
+					preparedRoute?.route?.kind === 'review_route_receipt'
 				) {
 					// #3509 consult site B (completeness read): same call-scoped
 					// refusal before the completeness decision is recorded.
@@ -1567,23 +1578,10 @@ export async function ingestBackgroundStageBCompletion(args: {
 						testEngineerExempt: isTestEngineerDurablyExempt(existingEvidence),
 					}).canAdvance;
 				}
-			} else {
-				// #3509 consult site C (parent-unavailable recovery arm): the
-				// parent session is gone, so the registry consult is all this
-				// arm has — refuse before the durable fallback read. Gated on
-				// the same enforce_receipts config as every other consult.
-				const recoveryRouteEnabled = (() => {
-					try {
-						return (
-							loadPluginConfig(args.directory).review_routing
-								?.enforce_receipts ?? true
-						);
-					} catch {
-						return true;
-					}
-				})();
+			} else if (routeEnabled) {
+				// #3509 consult site C (parent-unavailable recovery arm): only
+				// enforced receipt mode requires the identity-bound recovery marker.
 				if (
-					recoveryRouteEnabled &&
 					isRouteBlockedForSettlement(
 						args.directory,
 						args.record.callID,
@@ -1681,6 +1679,7 @@ export async function ingestBackgroundStageBCompletion(args: {
 					routeBinding: preparedRoute?.binding,
 					routeComplete: routeCompleteForPersistence,
 					resolveRouteComplete:
+						routeEnabled &&
 						preparedRoute?.route?.kind === 'review_route_receipt' &&
 						preparedRoute.binding
 							? () => {

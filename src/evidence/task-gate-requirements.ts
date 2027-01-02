@@ -9,9 +9,12 @@ import type {
 import { validateSwarmPath } from '../hooks/utils.js';
 import type { ReviewRouteEvidence } from '../review/routing-enforcement.js';
 import { assertProjectRoot } from '../utils/project-boundary.js';
-import { atomicWriteFile } from './task-file.js';
-
-const MAX_TASK_GATE_REQUIREMENTS_BYTES = 256 * 1024;
+import {
+	readAuthenticatedFiles,
+	taskEvidenceBinding,
+	taskEvidencePairPaths,
+	writeAuthenticatedFiles,
+} from './authenticated-file.js';
 
 type DurableRouteBinding = ReviewRouteEvidence & {
 	sessionId: string;
@@ -128,15 +131,6 @@ function assertSafeRequirementsParent(
 	return current;
 }
 
-function safeTaskGateRequirementsReceiptPath(
-	directory: string,
-	taskId: string,
-	createParent: boolean,
-): string {
-	const parent = assertSafeRequirementsParent(directory, createParent);
-	return path.join(parent, `${taskId}.jsonl`);
-}
-
 function sha256(value: string): string {
 	return createHash('sha256').update(value).digest('hex');
 }
@@ -197,61 +191,16 @@ function routeBindingFromEvent(
 	return binding as DurableRouteBinding;
 }
 
-function readBoundedTextFile(filePath: string): string | null {
-	let pathStat: fs.Stats;
-	try {
-		pathStat = fs.lstatSync(filePath);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-		throw error;
-	}
-	if (pathStat.isSymbolicLink() || !pathStat.isFile()) {
-		throw new Error(
-			'TASK_GATE_REQUIREMENTS_UNREADABLE: receipt path is not a regular file',
-		);
-	}
-	if (pathStat.size > MAX_TASK_GATE_REQUIREMENTS_BYTES) {
-		throw new Error(
-			`TASK_GATE_REQUIREMENTS_OVERSIZED: ${pathStat.size} bytes exceeds ${MAX_TASK_GATE_REQUIREMENTS_BYTES}`,
-		);
-	}
-	const descriptor = fs.openSync(
-		filePath,
-		fs.constants.O_RDONLY |
-			((fs.constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0),
-	);
-	try {
-		const openedStat = fs.fstatSync(descriptor);
-		if (
-			!openedStat.isFile() ||
-			openedStat.dev !== pathStat.dev ||
-			openedStat.ino !== pathStat.ino
-		) {
-			throw new Error(
-				'TASK_GATE_REQUIREMENTS_UNREADABLE: receipt changed while being opened',
-			);
-		}
-		if (openedStat.size > MAX_TASK_GATE_REQUIREMENTS_BYTES) {
-			throw new Error(
-				`TASK_GATE_REQUIREMENTS_OVERSIZED: ${openedStat.size} bytes exceeds ${MAX_TASK_GATE_REQUIREMENTS_BYTES}`,
-			);
-		}
-		return fs.readFileSync(descriptor, 'utf-8');
-	} finally {
-		fs.closeSync(descriptor);
-	}
-}
-
 export async function readTaskGateRequirementsReceipts(
 	directory: string,
 	taskId: string,
 ): Promise<TaskGateRequirementsReceipt[]> {
-	const filePath = safeTaskGateRequirementsReceiptPath(
-		directory,
-		taskId,
-		false,
+	const pair = readAuthenticatedFiles(
+		taskEvidenceBinding(directory, taskId),
+		taskEvidencePairPaths(taskId),
 	);
-	const text = readBoundedTextFile(filePath);
+	const chainBytes = pair[1]?.bytes ?? null;
+	const text = chainBytes === null ? null : chainBytes.toString('utf8');
 	if (text === null) return [];
 	const receipts: TaskGateRequirementsReceipt[] = [];
 	for (const line of text.split('\n')) {
@@ -289,12 +238,12 @@ export function readTaskGateRequirementsReceiptsSync(
 	directory: string,
 	taskId: string,
 ): TaskGateRequirementsReceipt[] {
-	const filePath = safeTaskGateRequirementsReceiptPath(
-		directory,
-		taskId,
-		false,
+	const pair = readAuthenticatedFiles(
+		taskEvidenceBinding(directory, taskId),
+		taskEvidencePairPaths(taskId),
 	);
-	const text = readBoundedTextFile(filePath);
+	const chainBytes = pair[1]?.bytes ?? null;
+	const text = chainBytes === null ? null : chainBytes.toString('utf8');
 	if (text === null) return [];
 	const receipts: TaskGateRequirementsReceipt[] = [];
 	for (const line of text.split('\n')) {
@@ -536,7 +485,6 @@ export async function appendTaskGateRequirementsReceiptIfNeeded(
 		return;
 	}
 
-	const filePath = safeTaskGateRequirementsReceiptPath(directory, taskId, true);
 	const receipts = await readTaskGateRequirementsReceipts(directory, taskId);
 	const latest = receipts.at(-1);
 	const baseReceipt = {
@@ -573,5 +521,14 @@ export async function appendTaskGateRequirementsReceiptIfNeeded(
 
 	const lines = [...receipts, receipt].map((entry) => JSON.stringify(entry));
 	assertSafeRequirementsParent(directory, false);
-	await atomicWriteFile(filePath, `${lines.join('\n')}\n`);
+	const flatPath = taskEvidencePairPaths(taskId)[0]!;
+	const chainPath = taskEvidencePairPaths(taskId)[1]!;
+	const pair = readAuthenticatedFiles(
+		taskEvidenceBinding(directory, taskId),
+		taskEvidencePairPaths(taskId),
+	);
+	await writeAuthenticatedFiles(taskEvidenceBinding(directory, taskId), [
+		{ path: flatPath, bytes: pair[0]?.bytes ?? null },
+		{ path: chainPath, bytes: Buffer.from(`${lines.join('\n')}\n`) },
+	]);
 }

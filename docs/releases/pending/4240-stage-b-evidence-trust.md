@@ -1,0 +1,5 @@
+### Stage-B evidence trust and legacy lean records
+
+- Lean Turbo lane, phase, reviewer, and critic records without authenticated heads are moved to `.legacy-quarantined` and treated as absent. Trusted writers then publish a fresh authenticated record; the old unsigned bytes are not imported as authority.
+- Authenticated heads require an exact writer-registered commit. The plain-JSON durable commit log restores trusted heads after restart or cache eviction and rejects heads that lack a current writer-registered commit; shell-written heads are rejected only when the writer log remains trustworthy. A same-user process with hive read+write access can append a matching commit-log entry, so hive-write access is the residual trust boundary (including processes that invoke plugin internals).
+- Trusted writers replace untrusted headless member paths, including symlinks, while records with an existing unverifiable authenticated head remain quarantined. Ingestion retries bind re-sealing to a separately writer-registered durable outcome; keyless legacy lean reads quarantine bytes and return absent.

@@ -12,9 +12,12 @@ import {
 } from '../../../src/state';
 import { executePhaseComplete } from '../../../src/tools/phase-complete';
 import { createIsolatedTestEnv } from '../../helpers/isolated-test-env';
+import { writePhaseCouncilRecord } from '../../helpers/stage-b-auth-evidence';
+import { freezeClock, type Restore } from '../../helpers/test-clock.js';
 
 let tempDir: string;
 let cleanupEnv: () => void;
+let restoreClock: Restore;
 
 const PLAN_SWARM = 'test-swarm';
 const PLAN_TITLE = 'test-plan';
@@ -128,9 +131,6 @@ function writePhaseCouncil(options: {
 	timestamp?: string;
 	phaseNumber?: number;
 }) {
-	const evidencePath = join(tempDir, '.swarm', 'evidence', '1');
-	mkdirSync(evidencePath, { recursive: true });
-	const ts = options.timestamp ?? new Date().toISOString();
 	// Identity bound to the ACTUAL phase being completed (1), mirroring what
 	// the gate recomputes; wrong-phase-number entries must surface the
 	// precise PHASE_COUNCIL_PHASE_MISMATCH, not an identity failure.
@@ -143,33 +143,16 @@ function writePhaseCouncil(options: {
 		plan,
 		config: loadPluginConfig(tempDir).council,
 	});
-	writeFileSync(
-		join(evidencePath, 'phase-council.json'),
-		JSON.stringify({
-			schema_version: '1.0.0',
-			task_id: 'phase-1',
-			created_at: ts,
-			updated_at: ts,
-			entries: [
-				{
-					type: 'phase-council',
-					phase_number: options.phaseNumber ?? 1,
-					scope: 'phase',
-					timestamp: ts,
-					verdict: options.verdict,
-					quorumSize: options.quorumSize ?? 3,
-					requiredFixes: [],
-					advisoryNotes: [],
-					advisoryFindings: [],
-					roundNumber: 1,
-					allCriteriaMet: true,
-					identity_version: identity.version,
-					review_hash: identity.reviewHash,
-					policy_digest: identity.policyDigest,
-					identity_digest: identity.identityDigest,
-				},
-			],
-		}),
+	// #4240: the phase-council gate authenticates this record; seal it.
+	writePhaseCouncilRecord(
+		tempDir,
+		{
+			phaseNumber: options.phaseNumber ?? 1,
+			verdict: options.verdict,
+			quorumSize: options.quorumSize ?? 3,
+		},
+		identity,
+		options.timestamp ?? new Date().toISOString(),
 	);
 }
 
@@ -194,14 +177,21 @@ async function phaseComplete() {
 }
 
 beforeEach(() => {
+	restoreClock = freezeClock({
+		fixedNow: 1_700_000_000_000,
+		isoNow: '2023-11-14T22:13:20.000Z',
+	});
 	resetSwarmState();
-	// One temp dir serves as the project root AND the XDG/HOME roots, so the
-	// config loader never reads the developer's ~/.config/opencode and the hive
-	// path never lands in the real ~/.local/share (cleanup closes the DB).
-	({ configDir: tempDir, cleanup: cleanupEnv } = createIsolatedTestEnv());
+	// Isolated env keeps config/hive out of the real home; #4240: the project
+	// root is a SUBDIR of the config dir so the auth key lives outside it.
+	const env = createIsolatedTestEnv();
+	cleanupEnv = env.cleanup;
+	tempDir = join(env.configDir, 'project');
+	mkdirSync(tempDir, { recursive: true });
 });
 
 afterEach(() => {
+	restoreClock();
 	resetSwarmState();
 	cleanupEnv();
 });

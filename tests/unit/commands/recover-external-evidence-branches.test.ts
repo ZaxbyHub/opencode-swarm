@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { handleRecoverCommand } from '../../../src/commands/recover.js';
+import { writeTaskEvidencePairSync } from '../../../src/evidence/authenticated-file.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 
 /**
@@ -168,24 +169,29 @@ test('evidence-exists-incomplete branch: valid evidence without dispatch names t
 	writePlanWithTask('6.1');
 	mkdirSync(join(dir, '.swarm', 'evidence'), { recursive: true });
 	// A minimal parseable evidence file with no coder dispatch history
-	// (e.g. seeded by a todo scan) and no external bundle.
-	writeFileSync(
-		join(dir, '.swarm', 'evidence', '6.1.json'),
-		JSON.stringify({
-			taskId: '6.1',
-			required_gates: [],
-			gates: {},
-			workflow: {
-				schema: 'exact-task-v1',
-				generation: 0,
-				state: 'idle',
-				retryCount: 0,
-				retryHistory: [],
-				retryEpoch: 0,
-				lastOutcome: 'none',
-				updatedAt: '2026-01-15T00:00:00.000Z',
-			},
-		}),
+	// (e.g. seeded by a todo scan) and no external bundle. #4240: publish
+	// through the authenticated boundary so the fail-closed reader accepts it.
+	writeTaskEvidencePairSync(
+		dir,
+		'6.1',
+		Buffer.from(
+			JSON.stringify({
+				taskId: '6.1',
+				required_gates: [],
+				gates: {},
+				workflow: {
+					schema: 'exact-task-v1',
+					generation: 0,
+					state: 'idle',
+					retryCount: 0,
+					retryHistory: [],
+					retryEpoch: 0,
+					lastOutcome: 'none',
+					updatedAt: '2026-01-15T00:00:00.000Z',
+				},
+			}),
+		),
+		null,
 	);
 	const out = await handleRecoverCommand(dir, ['6.1']);
 	expect(out).toContain(

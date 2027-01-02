@@ -22,6 +22,11 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { getSwarmAgents, resolveFallbackModel } from '../../agents/index';
 import { deriveSwarmIdentity } from '../../config/schema';
+import {
+	evidenceRecordBinding,
+	readAuthenticatedRecord,
+	writeAuthenticatedRecord,
+} from '../../evidence/authenticated-file';
 import { sanitizeFailureEvidenceDisplay } from '../../failures/invocation-failure';
 import { throwIfProviderMessageError } from '../../failures/provider-message-error';
 import type { ReviewModelDispatcher } from '../../review/contracts';
@@ -180,30 +185,25 @@ async function readReviewerEvidence(
 	directory: string,
 	phase: number,
 ): Promise<ReviewerEvidence | null> {
-	const evidencePath = path.join(
-		directory,
-		'.swarm',
-		'evidence',
-		String(phase),
-		'lean-turbo-reviewer.json',
-	);
-
-	let content: string;
+	// #4240: authenticate the reviewer record before trusting it.
+	const rel = `.swarm/evidence/${phase}/lean-turbo-reviewer.json`;
+	let bytes: Buffer | null;
 	try {
-		content = await fs.readFile(evidencePath, 'utf-8');
-	} catch (error) {
-		// ENOENT / ENOTDIR means file doesn't exist — not an error
-		const code = (error as NodeJS.ErrnoException).code;
-		if (code === 'ENOENT' || code === 'ENOTDIR') {
-			return null;
-		}
-		throw error;
-	}
-
-	try {
-		return JSON.parse(content) as ReviewerEvidence;
+		bytes = readAuthenticatedRecord(
+			evidenceRecordBinding(directory, {
+				phase: String(phase),
+				recordFamily: 'lean-turbo-reviewer',
+				relativePath: rel,
+			}),
+			rel,
+		);
 	} catch {
-		// Invalid JSON — treat as missing
+		return null;
+	}
+	if (bytes === null) return null;
+	try {
+		return JSON.parse(bytes.toString('utf-8')) as ReviewerEvidence;
+	} catch {
 		return null;
 	}
 }
@@ -410,6 +410,7 @@ async function writeCriticEvidence(
 	await fs.mkdir(evidenceDir, { recursive: true });
 
 	const evidencePath = path.join(evidenceDir, 'lean-turbo-critic.json');
+	const rel = `.swarm/evidence/${phase}/lean-turbo-critic.json`;
 	const content = JSON.stringify(
 		{
 			phase,
@@ -421,23 +422,18 @@ async function writeCriticEvidence(
 		2,
 	);
 
-	// Atomic write: temp file in same directory, then rename. The random
-	// suffix (mirroring evidence.ts atomicWriteJson) prevents same-ms
-	// collisions now that lean_turbo_critic is a real production caller.
-	const tempPath = `${evidencePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}`;
-	try {
-		await fs.writeFile(tempPath, content, 'utf-8');
-		await fs.rename(tempPath, evidencePath);
-		invalidateCachedArtifact(evidencePath);
-	} catch (error) {
-		// Clean up temp file on failure
-		try {
-			await fs.unlink(tempPath);
-		} catch {
-			// ignore cleanup failure
-		}
-		throw error;
-	}
+	// #4240: publish through the authenticated boundary so the phase-readiness
+	// consumer can trust this verdict. The head commits after the workspace bytes.
+	await writeAuthenticatedRecord(
+		evidenceRecordBinding(directory, {
+			phase: String(phase),
+			recordFamily: 'lean-turbo-critic',
+			relativePath: rel,
+		}),
+		rel,
+		Buffer.from(content),
+	);
+	invalidateCachedArtifact(evidencePath);
 
 	return evidencePath;
 }

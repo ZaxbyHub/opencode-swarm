@@ -31,6 +31,7 @@ import { setGatesForIdentity } from '../../../src/db/qa-gate-profile';
 import { computePlanLedgerHash } from '../../../src/plan/ledger';
 import { derivePlanIdentityHash } from '../../../src/plan/utils';
 import { executePhaseComplete } from '../../../src/tools/phase-complete';
+import { sealCouncilRecord } from '../../helpers/council-evidence-seal';
 
 let tempDir: string;
 
@@ -38,6 +39,7 @@ const PLAN_SWARM = 'test-swarm';
 const PLAN_TITLE = 'test-plan';
 const PLAN_ID = `${PLAN_SWARM}-${PLAN_TITLE}`.replace(/[^a-zA-Z0-9-_]/g, '_');
 const SESSION_ID = 'test-session-fc-adversarial';
+const FC_REL = '.swarm/evidence/final-council.json';
 
 function writePlan(
 	phases: Array<{
@@ -128,8 +130,6 @@ function writeFinalCouncilEvidence(options: {
 	entries?: Array<Record<string, unknown>>;
 	summary?: string;
 }) {
-	const evidencePath = join(tempDir, '.swarm', 'evidence');
-	mkdirSync(evidencePath, { recursive: true });
 	const ts = new Date().toISOString();
 	const plan = readCurrentPlan();
 	const defaultEntry = {
@@ -142,8 +142,7 @@ function writeFinalCouncilEvidence(options: {
 		verdict: options.verdict,
 		summary: options.summary ?? 'Final council verdict',
 	};
-	writeFileSync(
-		join(evidencePath, 'final-council.json'),
+	sealFinalCouncilRecord(
 		JSON.stringify({
 			schema_version: '1.0.0',
 			task_id: 'final-council',
@@ -152,6 +151,9 @@ function writeFinalCouncilEvidence(options: {
 			entries: options.entries ?? [defaultEntry],
 		}),
 	);
+}
+function sealFinalCouncilRecord(content: string) {
+	sealCouncilRecord(tempDir, 'final', 'final-council', FC_REL, content);
 }
 
 function identityFieldsForCurrentPlan() {
@@ -363,10 +365,7 @@ describe('final_council gate (Gate 6) — adversarial attack vectors', () => {
 
 		const evidencePath = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(evidencePath, { recursive: true });
-		writeFileSync(
-			join(evidencePath, 'final-council.json'),
-			'{ "schema_version": "1.0.0", INVALID JSON<<<',
-		);
+		sealFinalCouncilRecord('{ "schema_version": "1.0.0", INVALID JSON<<<');
 
 		const result = await executePhaseComplete(
 			{ phase: 1, summary: 'test', sessionID: SESSION_ID },
@@ -400,8 +399,7 @@ describe('final_council gate (Gate 6) — adversarial attack vectors', () => {
 		const evidencePath = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(evidencePath, { recursive: true });
 		const ts = new Date().toISOString();
-		writeFileSync(
-			join(evidencePath, 'final-council.json'),
+		sealFinalCouncilRecord(
 			JSON.stringify({
 				schema_version: '1.0.0',
 				task_id: 'final-council',
@@ -504,8 +502,7 @@ describe('final_council gate (Gate 6) — adversarial attack vectors', () => {
 		const evidencePath = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(evidencePath, { recursive: true });
 		const ts = new Date().toISOString();
-		writeFileSync(
-			join(evidencePath, 'final-council.json'),
+		sealFinalCouncilRecord(
 			JSON.stringify({
 				schema_version: '1.0.0',
 				task_id: 'final-council',
@@ -555,8 +552,7 @@ describe('final_council gate (Gate 6) — adversarial attack vectors', () => {
 		const evidencePath = join(tempDir, '.swarm', 'evidence');
 		mkdirSync(evidencePath, { recursive: true });
 		const ts = new Date().toISOString();
-		writeFileSync(
-			join(evidencePath, 'final-council.json'),
+		sealFinalCouncilRecord(
 			JSON.stringify({
 				schema_version: '1.0.0',
 				task_id: 'final-council',

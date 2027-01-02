@@ -12,6 +12,7 @@ import {
 } from '../../../src/workflow/coder-settlement';
 import { repairTaskWorkflowUnderPlanLock } from '../../../src/workflow/task-repair';
 import { commitTaskTerminalUnderPlanLock } from '../../../src/workflow/task-terminal';
+import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 /**
@@ -37,7 +38,17 @@ describe('workflow state-conflict error diagnostics', () => {
 		const dir = path.join(directory, '.swarm', kind);
 		fs.mkdirSync(dir, { recursive: true });
 		const filePath = path.join(dir, `${taskId}.json`);
-		fs.writeFileSync(filePath, `${JSON.stringify(body, null, 2)}\n`);
+		const serialized = `${JSON.stringify(body, null, 2)}\n`;
+		fs.writeFileSync(filePath, serialized);
+		// #4240: seal the authenticated head so the fail-closed WAL reader accepts
+		// this hand-written fixture.
+		const walKind =
+			kind === 'coder-settlements'
+				? 'coder-settlement'
+				: kind === 'task-repairs'
+					? 'task-repair'
+					: 'task-terminal';
+		commitWorkflowWalHead(walKind, filePath, taskId, Buffer.from(serialized));
 		return filePath;
 	}
 

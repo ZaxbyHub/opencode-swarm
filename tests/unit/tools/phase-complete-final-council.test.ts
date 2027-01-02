@@ -29,6 +29,7 @@ import { computePlanLedgerHash } from '../../../src/plan/ledger';
 import { derivePlanIdentityHash } from '../../../src/plan/utils';
 import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import { executePhaseComplete } from '../../../src/tools/phase-complete';
+import { sealCouncilRecord } from '../../helpers/council-evidence-seal';
 
 let tempDir: string;
 
@@ -36,6 +37,11 @@ const PLAN_SWARM = 'test-swarm';
 const PLAN_TITLE = 'test-plan';
 const PLAN_ID = `${PLAN_SWARM}-${PLAN_TITLE}`.replace(/[^a-zA-Z0-9-_]/g, '_');
 const SESSION_ID = 'test-session-final-council';
+const FC_REL = '.swarm/evidence/final-council.json';
+
+function sealFinalCouncilRecord(content: string) {
+	sealCouncilRecord(tempDir, 'final', 'final-council', FC_REL, content);
+}
 
 function writePlan(
 	phases: Array<{
@@ -157,8 +163,7 @@ function writeFinalCouncilEvidence(options: {
 		plan,
 		config: undefined,
 	});
-	writeFileSync(
-		join(evidencePath, 'final-council.json'),
+	sealFinalCouncilRecord(
 		JSON.stringify({
 			schema_version: '1.0.0',
 			task_id: 'final-council',
@@ -519,15 +524,9 @@ describe('final_council gate (Gate 6)', () => {
 			const staleTimestamp = new Date(
 				Date.now() - 25 * 60 * 60 * 1000,
 			).toISOString();
-			const evidencePath = join(
-				tempDir,
-				'.swarm',
-				'evidence',
-				'final-council.json',
-			);
-			mkdirSync(join(tempDir, '.swarm', 'evidence'), { recursive: true });
-			writeFileSync(
-				evidencePath,
+			// #4240: seal the stale record so the gate reads it and reaches the
+			// stale-timestamp branch instead of failing closed to REQUIRED.
+			sealFinalCouncilRecord(
 				JSON.stringify({
 					schema_version: '1.0.0',
 					task_id: 'final-council',
@@ -727,13 +726,12 @@ describe('final_council gate (Gate 6)', () => {
 			setupLastPhaseOnly(true);
 			// Write evidence directly so we can omit the timestamp on the entry
 			// (the helper always injects a timestamp).
-			const evidencePath = join(tempDir, '.swarm', 'evidence');
-			mkdirSync(evidencePath, { recursive: true });
 			const plan = PlanSchema.parse(
 				JSON.parse(readFileSync(join(tempDir, '.swarm', 'plan.json'), 'utf-8')),
 			);
-			writeFileSync(
-				join(evidencePath, 'final-council.json'),
+			// #4240: seal the record so the gate reads it and reaches the
+			// timestamp-required branch instead of failing closed to REQUIRED.
+			sealFinalCouncilRecord(
 				JSON.stringify({
 					schema_version: '1.0.0',
 					task_id: 'final-council',

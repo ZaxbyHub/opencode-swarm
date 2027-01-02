@@ -50,6 +50,7 @@ import {
 	type Fixture,
 	git,
 	readWal,
+	sealFixtureWal,
 	STALE_WORKTREE_TASK_ID as TASK_ID,
 	walPath,
 } from '../../helpers/stale-worktree-2236';
@@ -252,6 +253,8 @@ describe('issue #2236 stale lane worktree recovery', () => {
 				2,
 			)}\n`,
 		);
+		// #4240: re-seal the head over the patched WAL bytes.
+		sealFixtureWal(fixture);
 		_internals.removeWorktreeProvisioningOwner = () => false;
 
 		await expect(
@@ -365,6 +368,8 @@ describe('#2236 concurrent recovery of a stale lane worktree', () => {
 			walPath(fixture),
 			`${JSON.stringify({ ...wal, cleanupComplete: false }, null, 2)}\n`,
 		);
+		// #4240: re-seal the head over the patched WAL bytes.
+		sealFixtureWal(fixture);
 		await completeCoderSettlementCleanup(
 			fixture.repo,
 			TASK_ID,

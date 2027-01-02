@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ToolContext } from '@opencode-ai/plugin/tool';
+import { writeTaskEvidencePairSync } from '../../../src/evidence/authenticated-file';
 import { resetStartupLedgerCheck } from '../../../src/plan/manager';
 import { resetSwarmState } from '../../../src/state';
 import { executeUpdateTaskStatus } from '../../../src/tools/update-task-status';
@@ -326,9 +327,15 @@ describe('issue #2098 task-repair audit-event resilience (FB-001)', () => {
 		const evidencePayload = JSON.parse(
 			fs.readFileSync(path.join(evidenceDir, `${TASK_ID}.json`), 'utf-8'),
 		) as Record<string, unknown>;
-		fs.writeFileSync(
-			path.join(evidenceDir, '1.2.json'),
-			JSON.stringify({ ...evidencePayload, taskId: '1.2' }, null, 2),
+		// #4240: seed the second task's evidence through the authenticated pair
+		// writer so the fail-closed evidence reader accepts it.
+		writeTaskEvidencePairSync(
+			directory,
+			'1.2',
+			Buffer.from(
+				JSON.stringify({ ...evidencePayload, taskId: '1.2' }, null, 2),
+			),
+			null,
 		);
 
 		const transitionId = 'shared-repair-transition';

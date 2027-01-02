@@ -21,6 +21,7 @@ import {
 	interrupted,
 	readWal,
 	removeLane,
+	sealWal,
 	TASK,
 	walPath,
 } from '../../helpers/coder-settlement-3409';
@@ -56,6 +57,7 @@ function legacySelfHealedAbort(f: ReturnType<typeof fixture>) {
 			'CODER_SETTLEMENT_SELF_HEALED_MISSING_WORKTREE: legacy false absence',
 	};
 	fs.writeFileSync(walPath(f), JSON.stringify(aborted));
+	sealWal(f);
 	return aborted;
 }
 
@@ -213,6 +215,7 @@ describe('#3409 historical terminal recovery and source certainty', () => {
 			abortReason: 'user cancelled dispatch',
 		};
 		fs.writeFileSync(walPath(f), JSON.stringify(aborted));
+		sealWal(f);
 		expect(await recoverCoderSettlement(f.repo, TASK)).toBeNull();
 		expect(readWal(f)).toEqual(aborted);
 		expect(
@@ -233,6 +236,7 @@ describe('#3409 historical terminal recovery and source certainty', () => {
 		if (!wal.mergeProvenance) throw new Error('fixture missing provenance');
 		wal.mergeProvenance.sourceHead = 'f'.repeat(40);
 		fs.writeFileSync(walPath(f), JSON.stringify(wal));
+		sealWal(f);
 		_internals.liveDispatches.clear();
 		expect(await recoverCoderSettlement(f.repo, TASK)).toBeNull();
 		expect(readWal(f).state).toBe('ABORTED');

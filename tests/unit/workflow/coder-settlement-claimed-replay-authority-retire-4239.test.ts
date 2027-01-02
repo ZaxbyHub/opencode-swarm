@@ -19,6 +19,7 @@ import {
 	recoverCoderSettlement,
 	_internals as settlementInternals,
 } from '../../../src/workflow/coder-settlement';
+import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file';
 import {
 	cleanupLaneFixtures4217,
 	createLaneFixture4217,
@@ -134,20 +135,25 @@ for (const [releaseClaim, distinctCanonical] of [
 			`${taskId}.json`,
 		);
 		const wal = JSON.parse(fs.readFileSync(walPath, 'utf8'));
-		fs.writeFileSync(
+		const serialized = JSON.stringify({
+			...wal,
+			state: 'COMMITTED',
+			cleanupComplete: false,
+			mergeProvenance: {
+				operationId: transitionId,
+				sourceHead,
+				targetHeadBefore: targetHead,
+				branchName: lane.branchName,
+				strategy: 'merge',
+			},
+		});
+		fs.writeFileSync(walPath, serialized);
+		// #4240: re-seal the head over the patched WAL bytes.
+		commitWorkflowWalHead(
+			'coder-settlement',
 			walPath,
-			JSON.stringify({
-				...wal,
-				state: 'COMMITTED',
-				cleanupComplete: false,
-				mergeProvenance: {
-					operationId: transitionId,
-					sourceHead,
-					targetHeadBefore: targetHead,
-					branchName: lane.branchName,
-					strategy: 'merge',
-				},
-			}),
+			taskId,
+			Buffer.from(serialized),
 		);
 		if (releaseClaim) {
 			if (!claim.authority.claim) throw new Error('claim state missing');

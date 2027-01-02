@@ -36,7 +36,11 @@ import type {
 	LeanTurboPersistedState,
 } from '../../../src/turbo/lean/state';
 import { writePersisted } from '../../../src/turbo/lean/state';
-import { writeLeanDiffEvidence } from '../../helpers/lean-phase-evidence';
+import {
+	sealLeanRecord,
+	writeLeanDiffEvidence,
+} from '../../helpers/lean-phase-evidence';
+import { writeReviewerAndCriticEvidence } from '../../helpers/stage-b-auth-evidence';
 
 const { phase_complete } = await import('../../../src/tools/phase-complete');
 
@@ -203,31 +207,25 @@ function writeValidTurboState(
 		JSON.stringify(persisted, null, 2),
 	);
 }
-
 function writeLaneEvidence(dir: string, phase: number, laneId: string): void {
-	const evidenceDir = path.join(
+	sealLeanRecord(
 		dir,
-		'.swarm',
-		'evidence',
-		String(phase),
-		'lean-turbo',
-	);
-	fs.mkdirSync(evidenceDir, { recursive: true });
-	fs.writeFileSync(
-		path.join(evidenceDir, `${laneId}.json`),
+		phase,
+		'lean-turbo-lane',
+		`.swarm/evidence/${phase}/lean-turbo/${laneId}.json`,
 		JSON.stringify({
 			laneId,
 			phase,
 			status: 'completed',
 			timestamp: new Date().toISOString(),
 		}),
+		laneId,
 	);
 }
 
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
-
 describe('phase_complete — Lean Turbo adversarial', () => {
 	let tempDir: string;
 	let originalCwd: string;
@@ -355,7 +353,7 @@ describe('phase_complete — Lean Turbo adversarial', () => {
 			},
 		]);
 		writeLaneEvidence(tempDir, 1, 'lane-1');
-
+		writeReviewerAndCriticEvidence(tempDir, 1);
 		const result = JSON.parse(
 			await phase_complete.execute({ phase: 1, sessionID: 'sess1' }),
 		);
@@ -739,7 +737,7 @@ describe('phase_complete — Lean Turbo adversarial', () => {
 			},
 		]);
 		writeLaneEvidence(tempDir, 1, 'lane-1');
-
+		writeReviewerAndCriticEvidence(tempDir, 1);
 		// Degraded task is in lane-1, which is completed
 		const turboPath = path.join(tempDir, '.swarm', 'turbo-state.json');
 		const state = JSON.parse(fs.readFileSync(turboPath, 'utf-8'));

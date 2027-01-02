@@ -27,6 +27,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { closeAllProjectDbs } from '../../../src/db/project-db';
 import {
+	evidenceRecordBinding,
+	writeAuthenticatedRecordSync,
+} from '../../../src/evidence/authenticated-file';
+import {
 	ensureAgentSession,
 	recordPhaseAgentDispatch,
 	resetSwarmState,
@@ -190,17 +194,32 @@ function writeTurboState(
 }
 
 function writeLaneEvidence(dir: string, phase: number, laneId: string): void {
-	const evidenceDir = path.join(
-		dir,
-		'.swarm',
-		'evidence',
-		String(phase),
-		'lean-turbo',
+	// #4240 R4: seal the lane record (terminal status) through the authenticated
+	// boundary so the real lane reader counts it as completion evidence.
+	const rel = `.swarm/evidence/${phase}/lean-turbo/${laneId}.json`;
+	writeAuthenticatedRecordSync(
+		evidenceRecordBinding(dir, {
+			phase: String(phase),
+			recordFamily: 'lean-turbo-lane',
+			relativePath: rel,
+			taskId: laneId,
+		}),
+		rel,
+		Buffer.from(JSON.stringify({ laneId, phase, status: 'completed' })),
 	);
-	fs.mkdirSync(evidenceDir, { recursive: true });
-	fs.writeFileSync(
-		path.join(evidenceDir, `${laneId}.json`),
-		JSON.stringify({ laneId, phase, status: 'completed' }),
+}
+
+/** #4240 R1: seal an APPROVED reviewer record (authenticated verdict authority). */
+function writeReviewerEvidence(dir: string, phase: number): void {
+	const rel = `.swarm/evidence/${phase}/lean-turbo-reviewer.json`;
+	writeAuthenticatedRecordSync(
+		evidenceRecordBinding(dir, {
+			phase: String(phase),
+			recordFamily: 'lean-turbo-reviewer',
+			relativePath: rel,
+		}),
+		rel,
+		Buffer.from(JSON.stringify({ phase, verdict: 'APPROVED', reason: null })),
 	);
 }
 
@@ -249,6 +268,9 @@ describe('lean opt-out config-file journey (#2954 / PRR-002 + PRR-013)', () => {
 			{ lastCriticVerdict: undefined },
 		);
 		writeLaneEvidence(tempDir, 1, 'lane-1');
+		// #4240 R1: reviewer gate runs before critic gate; satisfy it with
+		// authenticated evidence so check 9 (critic) is the visible blocker.
+		writeReviewerEvidence(tempDir, 1);
 
 		const result = JSON.parse(
 			await phase_complete.execute({ phase: 1, sessionID: 'sess1' }),

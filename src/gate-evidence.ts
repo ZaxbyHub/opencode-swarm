@@ -37,6 +37,13 @@ import { appendFile, unlink } from 'node:fs/promises';
 import * as path from 'node:path';
 import { z } from 'zod';
 import {
+	readAuthenticatedFiles,
+	removeAuthenticatedHead,
+	taskEvidenceBinding,
+	taskEvidencePairPaths,
+	writeAuthenticatedFiles,
+} from './evidence/authenticated-file.js';
+import {
 	atomicWriteFile,
 	taskEvidencePath,
 	withTaskEvidenceLock,
@@ -163,14 +170,53 @@ export function isTaskEvidenceReceiptRollbackFailure(
 	return error instanceof TaskEvidenceReceiptRollbackError;
 }
 
+/**
+ * #4240: the task evidence file is an authenticated pair (flat + chain) with a
+ * hive-resident head. Compensating a failed route-receipt append must restore
+ * or remove the WHOLE pair through the authenticated boundary — otherwise the
+ * fail-closed reader quarantines the leftover member (a head that no longer
+ * matches the surviving bytes). These defaults re-publish / delete the pair;
+ * the seams stay injectable for the PR 3919 fence tests.
+ */
+interface EvidenceRestoreContext {
+	directory: string;
+	taskId: string;
+	flat: Buffer;
+	chain: Buffer | null;
+}
+interface EvidenceRemoveContext {
+	directory: string;
+	taskId: string;
+}
+
+async function restoreEvidencePair(ctx: EvidenceRestoreContext): Promise<void> {
+	const pairPaths = taskEvidencePairPaths(ctx.taskId);
+	await writeAuthenticatedFiles(
+		taskEvidenceBinding(ctx.directory, ctx.taskId),
+		[
+			{ path: pairPaths[0]!, bytes: ctx.flat },
+			{ path: pairPaths[1]!, bytes: ctx.chain },
+		],
+	);
+}
+
+async function removeEvidencePair(ctx: EvidenceRemoveContext): Promise<void> {
+	const pairPaths = taskEvidencePairPaths(ctx.taskId);
+	removeAuthenticatedHead(taskEvidenceBinding(ctx.directory, ctx.taskId));
+	// taskEvidencePairPaths yields workspace-RELATIVE paths; resolve against the
+	// project root or the unlink would miss the real members.
+	await unlink(path.join(ctx.directory, pairPaths[0]!)).catch(() => undefined);
+	await unlink(path.join(ctx.directory, pairPaths[1]!)).catch(() => undefined);
+}
+
 export const _internals = {
 	appendTaskGateRequirementsReceiptIfNeeded,
 	/** Test seam: the compensating restore after a failed receipt append. */
-	restoreEvidenceFile: atomicWriteFile,
+	restoreEvidenceFile: restoreEvidencePair,
 	/** Test seam: the write-ahead PREPARED fence, written before evidence changes. */
 	writePreparedMarker: atomicWriteFile,
 	/** Test seam: the compensating unlink of a newly created evidence file. */
-	removeEvidenceFile: unlink,
+	removeEvidenceFile: removeEvidencePair,
 };
 
 export interface GateEvidence {
@@ -2486,8 +2532,14 @@ function readExisting(
 	taskId: string,
 ): TaskEvidence | null {
 	try {
-		const raw = readFileSync(evidencePath, 'utf-8');
-		return parseTaskEvidence(raw, taskId);
+		const projectRoot = path.resolve(evidencePath, '..', '..', '..');
+		const pair = readAuthenticatedFiles(
+			taskEvidenceBinding(projectRoot, taskId),
+			taskEvidencePairPaths(taskId),
+		);
+		const bytes = pair[0]?.bytes;
+		if (bytes === null || bytes === undefined) return null;
+		return parseTaskEvidence(bytes.toString('utf8'), taskId);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
 		telemetry.gateParseError(taskId, error as Error);
@@ -2849,8 +2901,31 @@ export async function withTaskEvidenceTransaction<T>(
 			// untouched.
 			const persisted = redactGateEvidenceExtrasForPersist(validated);
 			const priorBytes = readEvidenceBytesSync(evidencePath);
+			const pairPaths = taskEvidencePairPaths(taskId);
+			// #4240: capture the pre-transition chain bytes so the compensating
+			// restore can re-publish the authenticated pair with the same chain.
+			let chainBytes: Buffer | null = null;
 			try {
-				await atomicWriteFile(evidencePath, JSON.stringify(persisted, null, 2));
+				try {
+					chainBytes =
+						readAuthenticatedFiles(
+							taskEvidenceBinding(directory, taskId),
+							pairPaths,
+						)[1]?.bytes ?? null;
+				} catch (error) {
+					if (
+						priorBytes !== null ||
+						!String(error).includes('missing authenticated head')
+					)
+						throw error;
+				}
+				await writeAuthenticatedFiles(taskEvidenceBinding(directory, taskId), [
+					{
+						path: pairPaths[0]!,
+						bytes: Buffer.from(JSON.stringify(persisted, null, 2)),
+					},
+					{ path: pairPaths[1]!, bytes: chainBytes },
+				]);
 			} catch (error) {
 				// A write that left the evidence file byte-identical published
 				// nothing and appended no receipt, so the PREPARED fence has nothing
@@ -2892,12 +2967,18 @@ export async function withTaskEvidenceTransaction<T>(
 					// back live reservations without leaving durable advancement.
 					try {
 						if (current) {
-							await _internals.restoreEvidenceFile(
-								evidencePath,
-								JSON.stringify(current, null, 2),
-							);
+							// #4240: re-publish the prior pair through the authenticated
+							// boundary so the head re-commits over the restored bytes.
+							await _internals.restoreEvidenceFile({
+								directory,
+								taskId,
+								flat: Buffer.from(JSON.stringify(current, null, 2)),
+								chain: chainBytes,
+							});
 						} else {
-							await _internals.removeEvidenceFile(evidencePath);
+							// #4240: remove the whole pair + head; a leftover member
+							// would be quarantined by the fail-closed reader.
+							await _internals.removeEvidenceFile({ directory, taskId });
 						}
 					} catch (rollbackError) {
 						// Durable fence first: the split must survive a restart.
@@ -3220,9 +3301,13 @@ export async function readTaskEvidenceState(
 		return { kind: 'missing' };
 	}
 	try {
-		const evidencePath = getEvidencePath(directory, taskId);
-		const raw = readFileSync(evidencePath, 'utf-8');
-		const evidence = parseTaskEvidence(raw, taskId);
+		const pair = readAuthenticatedFiles(
+			taskEvidenceBinding(directory, taskId),
+			taskEvidencePairPaths(taskId),
+		);
+		const bytes = pair[0]?.bytes;
+		if (bytes === null || bytes === undefined) return { kind: 'missing' };
+		const evidence = parseTaskEvidence(bytes.toString('utf8'), taskId);
 		return { kind: 'ok', evidence };
 	} catch (error) {
 		const evidencePath = getEvidencePathSafe(directory, taskId);
@@ -3257,10 +3342,15 @@ export function readTaskEvidenceRaw(
 	taskId: string,
 ): TaskEvidence | null {
 	assertValidTaskId(taskId);
-	const evidencePath = getEvidencePath(directory, taskId);
 	try {
-		const raw = readFileSync(evidencePath, 'utf-8');
-		return parseTaskEvidence(raw, taskId);
+		const pair = readAuthenticatedFiles(
+			taskEvidenceBinding(directory, taskId),
+			taskEvidencePairPaths(taskId),
+		);
+		const bytes = pair[0]?.bytes;
+		return bytes === null || bytes === undefined
+			? null
+			: parseTaskEvidence(bytes.toString('utf8'), taskId);
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
 		// ENOENT: no evidence file → fall through to session state.

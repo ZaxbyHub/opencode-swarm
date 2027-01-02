@@ -27,6 +27,7 @@ import {
 	_internals as settlementInternals,
 } from '../../../src/workflow/coder-settlement';
 import { repairWedgedStageA } from '../../../src/workflow/stage-a-repair';
+import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 import { freezeClock } from '../../helpers/test-clock';
@@ -177,7 +178,15 @@ describe('recovery receipts link predecessors (issue #2665)', () => {
 			processId: number;
 		};
 		wal.processId = deadProcessId();
-		fs.writeFileSync(walFile, JSON.stringify(wal));
+		const serialized = JSON.stringify(wal);
+		fs.writeFileSync(walFile, serialized);
+		// #4240: re-seal the head over the patched WAL bytes.
+		commitWorkflowWalHead(
+			'coder-settlement',
+			walFile,
+			'1.1',
+			Buffer.from(serialized),
+		);
 		settlementInternals.liveDispatches.clear();
 		const before = await listCoderSettlementWalStates(directory);
 		expect(typeof before.states[0]?.expectedGeneration).toBe('number');
@@ -232,6 +241,13 @@ describe('recovery receipts link predecessors (issue #2665)', () => {
 				accepted: true,
 				recordedAt: '2026-09-09T11:59:00.000Z',
 			}),
+		);
+		// #4240: seal the headless fixture WAL.
+		commitWorkflowWalHead(
+			'coder-settlement',
+			walPath(directory, '2.1'),
+			'2.1',
+			fs.readFileSync(walPath(directory, '2.1')),
 		);
 		await saveEvidence(directory, 'secretscan', {
 			task_id: 'secretscan',

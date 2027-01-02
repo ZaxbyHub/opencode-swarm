@@ -18,6 +18,10 @@ import {
 	PluginConfigSchema,
 } from '../../../../src/config/schema';
 import {
+	evidenceRecordBinding,
+	writeAuthenticatedRecordSync,
+} from '../../../../src/evidence/authenticated-file';
+import {
 	_internals,
 	DEFAULT_CONFIG,
 	verifyLeanTurboPhaseReady,
@@ -26,6 +30,30 @@ import type { LeanTurboPersistedState } from '../../../../src/turbo/lean/state';
 import { canonicalMkdtemp } from '../../../helpers/tmpdir';
 
 const SESSION = 'defaults-pin-session';
+
+// #4240: seed lean-turbo records through the authenticated boundary so the
+// fail-closed lane/phase readers accept the hand-written fixture. Each seal uses
+// the SAME binding the reader derives (phase, recordFamily, relativePath, taskId
+// for lane records).
+function sealLeanRecord(
+	dir: string,
+	phase: number,
+	recordFamily: string,
+	rel: string,
+	content: string,
+	taskId?: string,
+): void {
+	writeAuthenticatedRecordSync(
+		evidenceRecordBinding(dir, {
+			phase: String(phase),
+			recordFamily,
+			relativePath: rel,
+			...(taskId !== undefined ? { taskId } : {}),
+		}),
+		rel,
+		Buffer.from(content),
+	);
+}
 
 function buildCompletedLeanState(): LeanTurboPersistedState {
 	return {
@@ -124,15 +152,36 @@ describe('lean turbo phase-ready no-config behavior (#2954)', () => {
 			'utf-8',
 		);
 		// Real lane evidence files (the real listLaneEvidenceSync reads these).
+		// #4240: sealed through the authenticated boundary.
 		const evidenceDir = path.join(dir, '.swarm', 'evidence', '1', 'lean-turbo');
 		fs.mkdirSync(evidenceDir, { recursive: true });
 		for (const laneId of ['lane-1', 'lane-2']) {
-			fs.writeFileSync(
-				path.join(evidenceDir, `${laneId}.json`),
+			sealLeanRecord(
+				dir,
+				1,
+				'lean-turbo-lane',
+				`.swarm/evidence/1/lean-turbo/${laneId}.json`,
 				JSON.stringify({ laneId, status: 'completed' }),
-				'utf-8',
+				laneId,
 			);
 		}
+		// #4240 R1: the reviewer/critic gates read authenticated evidence, not the
+		// run-state shortcut. Seal APPROVED records so the satisfiable-path tests
+		// below are not pre-empted by those gates.
+		sealLeanRecord(
+			dir,
+			1,
+			'lean-turbo-reviewer',
+			'.swarm/evidence/1/lean-turbo-reviewer.json',
+			JSON.stringify({ phase: 1, verdict: 'APPROVED', reason: null }),
+		);
+		sealLeanRecord(
+			dir,
+			1,
+			'lean-turbo-critic',
+			'.swarm/evidence/1/lean-turbo-critic.json',
+			JSON.stringify({ phase: 1, verdict: 'APPROVED', reason: null }),
+		);
 		// Seam: direct file read for readPersisted (shipped-suite pattern,
 		// avoids the state module's coordination machinery, which is
 		// orthogonal to the default under test).
@@ -167,14 +216,16 @@ describe('lean turbo phase-ready no-config behavior (#2954)', () => {
 	});
 
 	test('no config + diff evidence present → ready (satisfiable path)', () => {
-		const evidenceDir = path.join(dir, '.swarm', 'evidence', '1', 'lean-turbo');
-		fs.writeFileSync(
-			path.join(evidenceDir, 'lean-turbo-phase.json'),
+		// #4240: sealed through the authenticated boundary.
+		sealLeanRecord(
+			dir,
+			1,
+			'lean-turbo-phase',
+			'.swarm/evidence/1/lean-turbo/lean-turbo-phase.json',
 			JSON.stringify({
 				phase: 1,
 				integratedDiffSummary: 'fixture integrated diff summary',
 			}),
-			'utf-8',
 		);
 		const result = verifyLeanTurboPhaseReady(dir, 1, SESSION);
 		expect(result.ok).toBe(true);

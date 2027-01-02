@@ -29,8 +29,8 @@
 # Freeze provenance (issue #2969): the issue's 95/49 figures are NOT
 # claimed — they were not reproducible from the tree. This freeze is the
 # live scan at introduction:
-#   src arm:   70 raw renameSync site(s) across 42 file(s)
-#   tests arm: 154 raw rm site(s) across 79 file(s)
+#   src arm:   75 raw renameSync site(s) across 41 file(s)
+#   tests arm: 158 raw rm site(s) across 81 file(s)
 
 # --- src arm (raw renameSync) ---
 src/background/delegation-health.ts: 1
@@ -43,7 +43,9 @@ src/context-map/capsule-persistence.ts: 1
 src/context-map/telemetry.ts: 1
 src/db/legacy-import.ts: 1
 src/epic/legacy-migration.ts: 2
+src/evidence/authenticated-file.ts: 8
 # APPROVED-NEW: src/evidence/manager.ts: 2
+# APPROVED-NEW: src/evidence/authenticated-file.ts: 8
 src/evidence/manager.ts: 2
 src/harness/store.ts: 2
 src/hooks/delegation-gate/worktree-merge-status.ts: 1
@@ -64,13 +66,14 @@ src/sdd/effective-spec.ts: 1
 src/services/config-doctor.ts: 2
 src/services/skill-optimizer/activation.ts: 1
 src/services/skill-optimizer/store.ts: 1
-src/services/swarm-residue.ts: 2
+src/services/swarm-residue.ts: 1
 src/session/snapshot-reader.ts: 1
 src/telemetry.ts: 1
 src/tools/apply-patch.ts: 1
 src/tools/checkpoint.ts: 1
 src/tools/sast-baseline.ts: 2
-src/tools/submit-phase-council-verdicts.ts: 1
+# APPROVED-NEW: src/turbo/lean/evidence.ts: 1
+src/turbo/lean/evidence.ts: 1
 src/turbo/lean/recovery.ts: 1
 src/turbo/lean/state.ts: 3
 src/utils/atomic-write.ts: 2

@@ -37,6 +37,7 @@ import {
 	recoverCoderSettlement,
 	_internals as settlementInternals,
 } from '../../../src/workflow/coder-settlement';
+import { commitWorkflowWalHead } from '../../../src/workflow/workflow-wal-file';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 
@@ -82,6 +83,15 @@ function walJson(directory: string): Record<string, unknown> {
 		string,
 		unknown
 	>;
+}
+// #4240: re-seal the head over the WAL bytes currently on disk.
+function sealWal(directory: string): void {
+	commitWorkflowWalHead(
+		'coder-settlement',
+		walFile(directory),
+		'1.1',
+		fs.readFileSync(walFile(directory)),
+	);
 }
 
 describe('stale-ttl reclaim: late completion and veto identity (#4200 round 6)', () => {
@@ -287,6 +297,7 @@ describe('stale-ttl reclaim: late completion and veto identity (#4200 round 6)',
 				settlementFailed: false,
 			}),
 		);
+		sealWal(directory);
 		fs.writeFileSync(
 			path.join(directory, 'src', 'feature.ts'),
 			'export const feature = 2;\n',
@@ -323,6 +334,7 @@ describe('stale-ttl reclaim: late completion and veto identity (#4200 round 6)',
 				settlementFailed: false,
 			}),
 		);
+		sealWal(directory);
 		fs.writeFileSync(
 			path.join(directory, 'src', 'feature.ts'),
 			'export const feature = 2;\n',

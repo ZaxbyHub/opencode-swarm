@@ -31,8 +31,10 @@ import {
 	computeSavePlanEpicShaping,
 	type EpicSavePlanShaping,
 } from '../epic/plan-shaping-seam.js';
-import { taskEvidencePath } from '../evidence/task-file.js';
-import { transitionTaskWorkflowEvidence } from '../gate-evidence';
+import {
+	readTaskEvidenceRaw,
+	transitionTaskWorkflowEvidence,
+} from '../gate-evidence';
 import { tryAcquireLock } from '../parallel/file-locks.js';
 import { writeCheckpoint } from '../plan/checkpoint';
 import {
@@ -1903,13 +1905,13 @@ export async function executeSavePlan(
 				let workflowState: string | undefined;
 				let workflowGeneration = 0;
 				try {
-					const parsedEvidence = JSON.parse(
-						fs.readFileSync(taskEvidencePath(dir, priorTask.id), 'utf-8'),
-					) as { workflow?: { state?: unknown; generation?: unknown } };
-					if (typeof parsedEvidence.workflow?.state === 'string') {
+					const parsedEvidence = readTaskEvidenceRaw(dir, priorTask.id) as {
+						workflow?: { state?: unknown; generation?: unknown };
+					} | null;
+					if (typeof parsedEvidence?.workflow?.state === 'string') {
 						workflowState = parsedEvidence.workflow.state;
 					}
-					if (typeof parsedEvidence.workflow?.generation === 'number') {
+					if (typeof parsedEvidence?.workflow?.generation === 'number') {
 						workflowGeneration = parsedEvidence.workflow.generation;
 					}
 				} catch {

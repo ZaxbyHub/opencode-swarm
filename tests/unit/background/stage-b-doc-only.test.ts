@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import type { BackgroundDelegationRecord } from '../../../src/background/pending-delegations';
 import { ingestBackgroundStageBCompletion } from '../../../src/background/stage-b-gates';
 import { captureWorkspaceSnapshot } from '../../../src/background/workspace-snapshot';
+import { writeTaskEvidencePairSync } from '../../../src/evidence/authenticated-file';
 import {
 	readTaskEvidence,
 	recordGateEvidence,
@@ -244,7 +245,25 @@ describe('background doc-only gate evidence', () => {
 		const raw = JSON.parse(fs.readFileSync(evidenceFile, 'utf-8'));
 		expect(raw.test_engineer_exempt).toBe(true);
 		raw.required_gates = ['reviewer', 'test_engineer'];
-		fs.writeFileSync(evidenceFile, JSON.stringify(raw, null, 2));
+		// #4240: the evidence file is an authenticated pair; re-publish the grown
+		// required_gates through the authenticated boundary (a raw write would
+		// leave the head stale and the fail-closed reader would quarantine it).
+		const chainPath = path.join(
+			testDirectory,
+			'.swarm',
+			'evidence',
+			'task-gate-requirements',
+			'1.10.jsonl',
+		);
+		const chainBytes = fs.existsSync(chainPath)
+			? fs.readFileSync(chainPath)
+			: null;
+		writeTaskEvidencePairSync(
+			testDirectory,
+			'1.10',
+			Buffer.from(JSON.stringify(raw, null, 2)),
+			chainBytes,
+		);
 		await persistReviewRouteReceipt({
 			projectRoot: testDirectory,
 			receipt: buildReviewRouteReceipt({

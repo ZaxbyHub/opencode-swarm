@@ -38,6 +38,7 @@ import {
 } from '../../../src/workflow/workflow-wal-file';
 import type { TaskTerminalWal } from '../../../src/workflow/workflow-wal-schema';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
+import { writeEvidencePairAutoChain } from '../../helpers/stage-b-auth-evidence';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const TITLE = 'Issue 3422 external evidence fixture';
@@ -359,8 +360,7 @@ describe('issue #3422 — external evidence terminal path', () => {
 				workflow: Record<string, unknown>;
 			};
 			forged.workflow.externalEvidence = forgedBundle;
-			fs.writeFileSync(evidencePath, JSON.stringify(forged));
-
+			writeEvidencePairAutoChain(directory, TASK_ID, JSON.stringify(forged));
 			const result = await completeTask();
 			expect(result.success, candidate.label).toBe(false);
 			expect(result.errors?.[0], candidate.label).toContain(

@@ -7,6 +7,10 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import * as path from 'node:path';
+import {
+	taskEvidencePairPaths,
+	writeTaskEvidencePairSync,
+} from '../../../src/evidence/authenticated-file';
 import { resetSwarmState } from '../../../src/state';
 import { forceRecoverReworkTask } from '../../../src/workflow/rework-recovery';
 import { createIsolatedTestEnv } from '../../helpers/isolated-test-env.js';
@@ -417,7 +421,17 @@ describe('forceRecoverReworkTask (issue #2755)', () => {
 		};
 		expect(raw.workflow).toBeDefined();
 		raw.workflow!.updatedAt = 'garbage-not-a-date';
-		writeFileSync(evidencePath, JSON.stringify(raw), 'utf-8');
+		// #4240: re-seal the authenticated pair over the patched evidence bytes so
+		// the reader parses the (still schema-valid) JSON and reaches the
+		// recency-anchor timestamp check instead of quarantining on the head.
+		const [flatRel, chainRel] = taskEvidencePairPaths('1.9');
+		const chainPath = path.join(directory, ...chainRel.split('/'));
+		writeTaskEvidencePairSync(
+			directory,
+			'1.9',
+			Buffer.from(JSON.stringify(raw)),
+			existsSync(chainPath) ? readFileSync(chainPath) : null,
+		);
 		const { ensureAgentSession } = await import('../../../src/state');
 		ensureAgentSession('arch-11', 'architect', directory);
 		await expect(

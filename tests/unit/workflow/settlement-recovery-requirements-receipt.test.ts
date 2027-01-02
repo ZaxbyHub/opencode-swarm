@@ -16,6 +16,12 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import {
+	removeAuthenticatedHead,
+	taskEvidenceBinding,
+	taskEvidencePairPaths,
+	writeTaskEvidencePairSync,
+} from '../../../src/evidence/authenticated-file';
 import { saveEvidence } from '../../../src/evidence/manager';
 import { taskGateRequirementsReceiptPath } from '../../../src/evidence/task-gate-requirements';
 import {
@@ -114,6 +120,24 @@ async function writeGreenBundlesAfterReceipt(): Promise<void> {
 	});
 }
 
+/**
+ * #4240: re-seal the authenticated task-evidence pair from the bytes currently
+ * on disk. Tests that remove or tamper the requirements chain after the
+ * production transition sealed the pair must call this, or the orphaned/stale
+ * head quarantines the flat evidence before the recovery can classify it.
+ */
+function resealRequirementsPair(taskId: string): void {
+	const [flatRel, chainRel] = taskEvidencePairPaths(taskId);
+	const flatPath = path.join(directory, ...flatRel.split('/'));
+	const chainPath = path.join(directory, ...chainRel.split('/'));
+	const flat = fs.existsSync(flatPath) ? fs.readFileSync(flatPath) : null;
+	const chain = fs.existsSync(chainPath) ? fs.readFileSync(chainPath) : null;
+	removeAuthenticatedHead(taskEvidenceBinding(directory, taskId));
+	fs.rmSync(flatPath, { force: true });
+	fs.rmSync(chainPath, { force: true });
+	writeTaskEvidencePairSync(directory, taskId, flat, chain);
+}
+
 describe('recoverStageATaskSupervised (requirements-receipt justification)', () => {
 	test('repairs the WAL-less background-coder wedge from the accepted_mutation receipt', async () => {
 		await reopenAtIdleWithReceiptOnly('9.1');
@@ -176,6 +200,8 @@ describe('recoverStageATaskSupervised (requirements-receipt justification)', () 
 		});
 		// Remove the requirements ledger: no durable settlement receipt at all.
 		fs.rmSync(taskGateRequirementsReceiptPath(directory, '9.3'));
+		// #4240: re-seal the pair so the orphaned head does not quarantine evidence.
+		resealRequirementsPair('9.3');
 
 		let message = '';
 		try {
@@ -239,6 +265,9 @@ describe('recoverStageATaskSupervised (requirements-receipt justification)', () 
 				'"sourceEvent":"accepted_mutation "',
 			);
 		fs.writeFileSync(receiptPath, tampered);
+		// #4240: re-seal the pair over the tampered chain so the head matches and
+		// the recovery's internal chain-hash check (not the head) reports mismatch.
+		resealRequirementsPair('9.5');
 
 		let message = '';
 		try {

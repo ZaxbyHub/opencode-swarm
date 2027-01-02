@@ -18,6 +18,7 @@ import type {
 import { captureWorkspaceSnapshot } from '../../src/background/workspace-snapshot';
 import { recordWorktreeProvisioningOwner } from '../../src/hooks/delegation-gate/worktree-provisioning-owner';
 import { beginCoderSettlement } from '../../src/workflow/coder-settlement';
+import { commitWorkflowWalHead } from '../../src/workflow/workflow-wal-file';
 import { canonicalMkdtemp } from './tmpdir.js';
 
 export const STALE_WORKTREE_TASK_ID = '1.1';
@@ -84,6 +85,19 @@ export function readWal(fixture: Fixture): Record<string, unknown> {
 		string,
 		unknown
 	>;
+}
+/**
+ * #4240: re-seal the authenticated head over the WAL bytes currently on disk.
+ * Tests that patch the settlement WAL after `createStaleWorktreeFixture()` must
+ * call this so the fail-closed reader does not quarantine the patched fixture.
+ */
+export function sealFixtureWal(fixture: Fixture): void {
+	commitWorkflowWalHead(
+		'coder-settlement',
+		walPath(fixture),
+		STALE_WORKTREE_TASK_ID,
+		fs.readFileSync(walPath(fixture)),
+	);
 }
 
 /**
