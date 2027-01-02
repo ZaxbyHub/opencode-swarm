@@ -292,10 +292,9 @@ function parseV2StructuredSubagentResult(
 /**
  * Matches the tag sequences `parseTaskEnvelope` gives structural meaning
  * (result/error/summary open+close). Inside the re-rendered envelope these
- * must only exist where WE put them, or the non-greedy extraction truncates
- * and the task_error-over-result preference can be hijacked by crafted inner
- * text. Neutralized forms stay readable (display-only corruption of the tag
- * token; model content preserved verbatim otherwise).
+ * must only exist where WE put them, or crafted inner text can look like the
+ * boundaries of the envelope. Neutralized forms stay readable (display-only
+ * corruption of the tag token; model content preserved verbatim otherwise).
  */
 const V2_WRAPPER_STRUCTURAL_TAG_RE = /<\/?(?:task_result|task_error|summary)>/g;
 

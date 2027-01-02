@@ -66,6 +66,10 @@ export interface CoderRetryCircuitBreakerEvent {
 	 * architect-stated justification for the manual override, bounded to 500
 	 * chars by the recorder. */
 	reason?: string;
+	/** Present only on sounding_board_manual_approval (issue #4391): the stored
+	 * sounding-board answer that was the proof, `direct:<session>` or
+	 * `parent-coder:<session>`. */
+	consultationProof?: string;
 }
 
 export interface AgentConflictDetectedEvent {

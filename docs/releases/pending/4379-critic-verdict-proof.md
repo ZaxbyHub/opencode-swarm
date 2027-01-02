@@ -42,7 +42,7 @@ of a parent notice raises that time, so it does not show which run came last.
 - A refused background critic now ends like a refused reviewer: it does not count
   as a successful agent run of the phase, and it writes no success summary to the
   context map.
-- `approve_retry_sounding_board` reads the consultation only while the retry epoch
-  has no consultation slot. The refusal at the retry threshold writes that slot.
+- `approve_retry_sounding_board` reads only stored background answers. A
+  foreground answer that did not record its gate needs a new run (see #4391).
 - The binding of a sounding-board run without a task id counts only background
   coder runs. It does not see a later foreground coder run.

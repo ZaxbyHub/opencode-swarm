@@ -87,7 +87,7 @@ describe('#4379 AC2: a sounding-board record without text is no consultation pro
 		const record = findByCorrelationId(directory, SOUNDING_BOARD);
 		expect(record?.planTaskId).toBe(taskId);
 		expect(record?.workflowGeneration).toBe(workflowGeneration);
-		// The proof is read only while the retry slot is absent.
+		// No slot yet: a successful approval adds it.
 		expect(hasRetrySlot()).toBe(false);
 		return eventId;
 	}

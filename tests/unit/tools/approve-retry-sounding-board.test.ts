@@ -11,6 +11,7 @@ import {
 } from '../../../src/tools/approve-retry-sounding-board';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
+import { storeMissedApproval } from '../hooks/_approve-retry-4391-helpers';
 
 const config = {
 	max_iterations: 5,
@@ -161,13 +162,14 @@ describe('approve_retry_sounding_board tool (issue #2703)', () => {
 
 	test('records a manual approval from an architect session with audit markers', async () => {
 		await wedgeTask1_1();
+		await storeMissedApproval(directory);
 		ensureAgentSession('arch-tool', 'architect', directory);
 		const result = JSON.parse(
 			await executeApproveRetrySoundingBoard(
 				{
 					task_id: '1.1',
 					reason:
-						'sounding board returned APPROVED but the recorder missed the verdict format',
+						'the generation changed while the sounding board ran, so no gate was written',
 				},
 				directory,
 				{ sessionID: 'arch-tool' },
