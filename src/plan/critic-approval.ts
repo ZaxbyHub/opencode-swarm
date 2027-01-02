@@ -183,19 +183,40 @@ function outputText(output: unknown): string {
 }
 
 /**
- * A fully valid, unambiguous `VERDICT:` line. The label (optionally
- * markdown-bold), the colon, and EXACTLY ONE verdict token that ends the
- * line — no alternatives list (`|`, `/`, `,`), no trailing prose, no
- * partial prefix. Case-insensitive; CRLF is normalized before matching.
+ * A fully valid, unambiguous `VERDICT:` line. The label, the colon, and
+ * EXACTLY ONE verdict token that ends the line — no alternatives list (`|`,
+ * `/`, `,`), no trailing prose, no partial prefix. The label, the token, or
+ * both can be markdown-bold (issue #4390). Case-insensitive; CRLF is
+ * normalized before matching.
  */
 const VERDICT_LINE =
-	/^[ \t]*(?:\*\*)?VERDICT(?:\*\*)?[ \t]*:[ \t]*(APPROVED|NEEDS_REVISION|REJECTED)[ \t]*$/i;
+	/^[ \t]*(?:\*\*)?VERDICT(?:\*\*)?[ \t]*:(?:\*\*)?[ \t]*(?:\*\*)?(APPROVED|NEEDS_REVISION|REJECTED)(?:\*\*)?[ \t]*$/i;
 
 /** A `## Verdict`-style heading (the verdict section specifically). */
 const VERDICT_HEADING = /^#{1,6}[ \t]*Verdict[ \t]*$/i;
 
 /** A bare verdict token as the ONLY content of a line. */
 const BARE_VERDICT_LINE = /^[ \t]*(APPROVED|NEEDS_REVISION|REJECTED)[ \t]*$/i;
+
+// Issue #4390: the patterns below only find verdicts that CONTRADICT an
+// approval. They run on `plainVerdictText` and can never prove a verdict.
+
+/** A verdict label at the start of a line, in any markup. */
+const VERDICT_LABEL = /^VERDICT\s*:/i;
+
+/** Every verdict except APPROVED that a plan critic or sounding board has. */
+const OTHER_VERDICT =
+	'NEEDS[_ ]REVISION|REJECTED|UNNECESSARY|REPHRASE|RESOLVE|BLOCKED';
+const KNOWN_VERDICT = new RegExp(`^(?:APPROVED|${OTHER_VERDICT})$`, 'i');
+const OTHER_VERDICT_LINE = new RegExp(`^(${OTHER_VERDICT})[.!]?$`, 'i');
+
+/**
+ * A line that starts with another verdict ("REJECTED - gaps"). Upper case
+ * only, except for the two plan verdicts: "Resolve the naming first" is prose.
+ */
+const OTHER_VERDICT_START = new RegExp(
+	`^(${OTHER_VERDICT}|[Rr]ejected|[Nn]eeds[_ ][Rr]evision)\\b`,
+);
 
 /**
  * Opening fence marker: at least three backticks or tildes at line start
@@ -218,7 +239,8 @@ function leadingIndentColumns(line: string): number {
 }
 
 /**
- * Remove every region that can never carry the authoritative verdict:
+ * Replace every line that can never carry the authoritative verdict with
+ * `null`, so that a label above it does not take a later line as its value:
  * fenced code blocks (``` and ~~~ with proper open/close marker pairing),
  * INDENTED lines (r14 audit repair P1-6.1: any line indented by ≥4 columns
  * — the CommonMark indented-code threshold — is excluded: an "Example:"
@@ -228,21 +250,20 @@ function leadingIndentColumns(line: string): number {
  * deliberately MORE conservative than CommonMark: a critic that indents
  * its real verdict ≥4 columns fails closed (no approval, re-run the gate)
  * — a missed approval is recoverable, a false one is not. Shallow indents
- * (<4 columns) and nested-list headers keep working), markdown blockquote
- * lines, and table/enumeration rows containing `|`.
- * Returns the surviving lines joined with `\n`.
+ * (<4 columns) and nested-list headers keep working), and markdown
+ * blockquote lines. Lines with `|` stay: they never prove a verdict, but
+ * they can contradict one (issue #4390).
  *
  * Closing-fence pairing follows the CommonMark rule: a closing fence must
  * use the same marker character and be at least as long as the opening
  * fence, so a 4-backtick block containing a 3-backtick snippet does not
  * close early and leak its content as real verdict text.
  */
-function stripVerdictExclusionZones(text: string): string {
+function markVerdictExclusionZones(text: string): (string | null)[] {
 	const lines = text.split(/\r?\n/);
 	let fenceChar: '`' | '~' | null = null;
 	let fenceLength = 0;
-	const kept: string[] = [];
-	for (const line of lines) {
+	return lines.map((line) => {
 		const fenceMatch = FENCE_OPEN.exec(line);
 		if (fenceChar !== null) {
 			if (fenceMatch && fenceMatch[1][0] === fenceChar) {
@@ -254,37 +275,122 @@ function stripVerdictExclusionZones(text: string): string {
 					fenceLength = 0;
 				}
 			}
-			// Any other line inside the fence is dropped.
-			continue;
+			// Any other line inside the fence is excluded too.
+			return null;
 		}
 		if (fenceMatch) {
 			fenceChar = fenceMatch[1][0] as '`' | '~';
 			fenceLength = fenceMatch[1].length;
-			continue;
+			return null;
 		}
 		// r14 (P1-6.1): deep-indented lines (≥4 columns) never carry the
 		// authoritative verdict — indented examples/code are excluded.
-		if (leadingIndentColumns(line) >= 4) continue;
+		if (leadingIndentColumns(line) >= 4) return null;
 		// Markdown blockquote (incl. nested `>>`) — quoted output templates.
-		if (/^[ \t]*>/.test(line)) continue;
-		// Table rows AND the rubric enumeration
-		// (`VERDICT: APPROVED | NEEDS_REVISION | REJECTED`) — a `|` on a
-		// verdict-shaped line is an alternatives list, never a verdict.
-		if (line.includes('|')) continue;
-		kept.push(line);
-	}
-	return kept.join('\n');
+		if (/^[ \t]*>/.test(line)) return null;
+		return line;
+	});
 }
 
+/**
+ * The line without its markup: task-envelope tags (the OpenCode 2 adapter
+ * puts them on the same line as the critic's text), emphasis, code and escape
+ * marks, and leading heading or list marks. Underscores inside a word stay.
+ */
+function plainVerdictText(line: string): string {
+	return line
+		.replace(/<\/?task(?:_result)?\b[^<>]*>|\\/g, '')
+		.replace(/[*`]|(?<![A-Z])_|_(?![A-Z])/gi, '')
+		.replace(/^[\s#+-]*(?:\d{1,9}[.)])?[\s#+-]*/, '')
+		.trimEnd();
+}
+
+/**
+ * The output template (`APPROVED | NEEDS_REVISION | REJECTED`), not a
+ * decision. Only verdicts, and APPROVED is one of them: `REJECTED |
+ * CONFIDENCE: HIGH` is a decision.
+ */
+function isVerdictTemplate(plain: string): boolean {
+	const parts = plain.split('|').map((part) => part.trim());
+	return (
+		parts.length > 1 &&
+		parts.every((part) => KNOWN_VERDICT.test(part)) &&
+		parts.some((part) => part.toUpperCase() === 'APPROVED')
+	);
+}
+
+/**
+ * Every statement in the answer that is not an approval, in any markup
+ * (issue #4390): the value of a verdict label that is not exactly APPROVED, a
+ * line under a verdict heading that starts with another verdict, and a line
+ * in `tail` that is only another verdict. An unreadable label value is
+ * returned as it is, so it agrees with no verdict.
+ */
+function collectOtherVerdicts(
+	answer: readonly (string | null)[],
+	tail: readonly string[],
+): string[] {
+	const found: string[] = [];
+
+	// Bottom-up, so `below` is the next non-blank line when a label is empty
+	// (only its value, when that line is a label too).
+	let below = '';
+	for (let i = answer.length - 1; i >= 0; i--) {
+		const line = answer[i];
+		if (line === null) {
+			below = '(excluded)';
+			continue;
+		}
+		const plain = plainVerdictText(line);
+		if (!plain) continue;
+		const label = VERDICT_LABEL.exec(plain);
+		let value = plain;
+		if (label) {
+			value = plain.slice(label[0].length).trim() || below;
+			if (!isVerdictTemplate(value)) found.push(value.toUpperCase());
+		}
+		below = value;
+	}
+
+	let underHeading = false;
+	for (const line of answer) {
+		if (line === null) continue;
+		const plain = plainVerdictText(line);
+		if (underHeading && !isVerdictTemplate(plain)) {
+			const match =
+				OTHER_VERDICT_START.exec(plain) ?? OTHER_VERDICT_LINE.exec(plain);
+			if (match) found.push(match[1].toUpperCase());
+		}
+		if (/^VERDICT$/i.test(plain)) underHeading = true;
+		else if (/^[ \t]*#{1,6}[ \t]/.test(line)) underHeading = false;
+	}
+
+	for (const line of tail) {
+		const match = OTHER_VERDICT_LINE.exec(plainVerdictText(line));
+		if (match) found.push(match[1].toUpperCase());
+	}
+
+	return found.filter((verdict) => verdict !== 'APPROVED');
+}
+
+/**
+ * The critic's verdict, or null when the answer has none, or has one that
+ * cannot be read, or has two that do not agree. Three formats can prove a
+ * verdict (below); a contradiction counts in any format
+ * ({@link collectOtherVerdicts}), because a missed approval only costs a new
+ * run and a false one opens a gate.
+ */
 export function extractPlanCriticVerdict(
 	output: unknown,
 ): 'APPROVED' | 'NEEDS_REVISION' | 'REJECTED' | null {
 	const rawText = outputText(output);
 	if (!rawText) return null;
 
-	const text = stripVerdictExclusionZones(rawText);
-	if (!text) return null;
-	const lines = text.split('\n');
+	const answer = markVerdictExclusionZones(rawText);
+	// A line with `|` (table row, output template) never proves a verdict.
+	const lines = answer.filter(
+		(line): line is string => line !== null && !line.includes('|'),
+	);
 
 	type VerdictToken = 'APPROVED' | 'NEEDS_REVISION' | 'REJECTED';
 	const candidates: VerdictToken[] = [];
@@ -308,7 +414,7 @@ export function extractPlanCriticVerdict(
 	}
 
 	// Fallback 1: a `## Verdict` heading followed (within 3 lines) by a line
-	// whose only content is the verdict token. Runs on the stripped text, so
+	// whose only content is the verdict token. Runs on the kept lines, so
 	// a token inside a fence/quote/table under the heading is never read.
 	for (let i = 0; i < lines.length; i++) {
 		if (!VERDICT_HEADING.test(lines[i])) continue;
@@ -324,23 +430,22 @@ export function extractPlanCriticVerdict(
 	}
 
 	// Fallback 2: a BARE verdict token on its own line, only in the final
-	// few lines of the (stripped) output — recovers the "the critic just
+	// few kept lines of the output — recovers the "the critic just
 	// wrote APPROVED at the end" case (issue #2012) while a mid-review
 	// mention cannot trigger it.
-	const tailStart = Math.max(0, lines.length - 6);
-	for (let i = lines.length - 1; i >= tailStart; i--) {
-		const match = BARE_VERDICT_LINE.exec(lines[i]);
-		if (match) {
-			candidates.push(match[1].toUpperCase() as VerdictToken);
-			break;
-		}
+	const tail = lines.slice(-6);
+	for (const line of tail) {
+		const match = BARE_VERDICT_LINE.exec(line);
+		if (match) candidates.push(match[1].toUpperCase() as VerdictToken);
 	}
 
-	// Cross-strategy agreement: every recovered candidate must agree.
+	// Agreement: every recovered candidate, and every contradicting statement
+	// in any other format, must be the same verdict.
 	if (candidates.length === 0) return null;
 	const verdict = candidates[0];
 	if (!candidates.every((token) => token === verdict)) return null;
-	return verdict;
+	const others = collectOtherVerdicts(answer, tail);
+	return others.every((other) => other === verdict) ? verdict : null;
 }
 
 /** Which Task transport produced the approval request (audit metadata). */
