@@ -107,13 +107,37 @@ const GATE_EVIDENCE_ROLES = new Set([
 
 type StageBStateRole = 'reviewer' | 'test_engineer';
 
-/** Critics whose answer is gate proof only with the verdict APPROVED (#4379). */
+/** Critics whose answer is gate proof only when it is positive (#4379, #4391). */
+const VERDICT_CRITICS = new Set([
+	'critic',
+	'critic_sounding_board',
+	'critic_drift_verifier',
+	'critic_hallucination_verifier',
+	'critic_architecture_supervisor',
+]);
+
 function isVerdictCritic(role: string): boolean {
-	return role === 'critic' || role === 'critic_sounding_board';
+	return VERDICT_CRITICS.has(role);
 }
 
 /**
- * #4379: null when the answer is APPROVED, else the refusal. A refusal is
+ * The verdict of critic_architecture_supervisor. Its prompt asks for one JSON
+ * object and no other text. Null for another format, also when the key `verdict`
+ * is there two times.
+ */
+function supervisorVerdict(text: string): string | null {
+	const json = text.trim().replace(/^```(?:json)?\s([\s\S]*)```$/, '$1');
+	if (json.match(/"verdict"\s*:/g)?.length !== 1) return null;
+	try {
+		const verdict = JSON.parse(json)?.verdict;
+		return ['APPROVE', 'CONCERNS', 'REJECT'].includes(verdict) ? verdict : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * #4379: null when the answer is positive, else the refusal. A refusal is
  * consumed and touches no evidence. A truncated answer keeps only its head, so a
  * later verdict can be lost: it is refused also when the head says APPROVED, as
  * the plan-critic approval does. The reason stays below the 240 characters that
@@ -121,13 +145,24 @@ function isVerdictCritic(role: string): boolean {
  * explanation.
  */
 function refuseCriticAnswer(
+	directory: string,
 	role: string,
 	taskId: string,
 	result: BackgroundDelegationResult,
 ): StageBIngestionResult | null {
 	const text = result.text ?? '';
-	const verdict = extractPlanCriticVerdict(text);
-	if (verdict === 'APPROVED' && !result.truncated) return null;
+	const supervisor = role === 'critic_architecture_supervisor';
+	const verdict = supervisor
+		? supervisorVerdict(text)
+		: extractPlanCriticVerdict(text);
+	// CONCERNS has the rule of the phase gate (architecture-supervisor-gate.ts).
+	const positive =
+		verdict === 'APPROVED' ||
+		verdict === 'APPROVE' ||
+		(verdict === 'CONCERNS' &&
+			loadPluginConfig(directory).architectural_supervision
+				?.allow_concerns_to_complete !== false);
+	if (positive && !result.truncated) return null;
 	const empty = !text.trim();
 	const found = empty
 		? 'empty captured result'
@@ -137,11 +172,17 @@ function refuseCriticAnswer(
 				? `verdict ${verdict}`
 				: 'no parseable verdict';
 	const task = taskId.length > 24 ? `${taskId.slice(0, 21)}...` : taskId;
+	// The longer role names are not repeated, to stay below the limit.
+	const again =
+		role === 'critic' || role === 'critic_sounding_board'
+			? `a new ${role} run`
+			: 'a new run';
+	const answer = supervisor ? '"verdict": "APPROVE"' : 'VERDICT: APPROVED';
 	return {
 		ok: false,
 		consumed: true,
 		...(empty ? { skipped: true, skipKind: 'capture_loss' as const } : {}),
-		reason: `background ${role} answer for task ${task} is not proof (${found}). If the task waits for this gate: a new ${role} run that returns VERDICT: APPROVED`,
+		reason: `background ${role} answer for task ${task} is not proof (${found}). If the task waits for this gate: ${again} that returns ${answer}`,
 	};
 }
 
@@ -153,9 +194,11 @@ export function criticProofNote(role: string): string {
 	if (!isVerdictCritic(role)) return '';
 	const why =
 		role === 'critic'
-			? 'A MODE: ANALYZE answer has no such verdict and cannot be the proof.'
-			: 'UNNECESSARY, REPHRASE and RESOLVE are not approvals, also when the [SOUNDING_BOARD] notice shows UNNECESSARY as APPROVED (always-surface policy). Never use approve_retry_sounding_board for an answer that is not APPROVED.';
-	return `. ${why} The other gate proofs and the task state are unchanged.`;
+			? ' A MODE: ANALYZE answer has no such verdict and cannot be the proof.'
+			: role === 'critic_sounding_board'
+				? ' UNNECESSARY, REPHRASE and RESOLVE are not approvals, also when the [SOUNDING_BOARD] notice shows UNNECESSARY as APPROVED (always-surface policy). Never use approve_retry_sounding_board for an answer that is not APPROVED.'
+				: '';
+	return `.${why} The other gate proofs and the task state are unchanged.`;
 }
 
 function structuredStageBVerdict(
@@ -168,18 +211,21 @@ function structuredStageBVerdict(
 		role === 'reviewer'
 			? new RegExp(
 					`^\\[REVIEWED\\]\\s*\\|\\s*(?:task-)?${escapedTaskId}\\s*\\|\\s*(APPROVED|REJECTED|CONCERNS)\\s*\\|`,
-					'im',
+					'gim',
 				)
 			: new RegExp(
 					`^\\[TESTED\\]\\s*\\|\\s*(?:task-)?${escapedTaskId}\\s*\\|\\s*(PASS|FAIL|SKIPPED)\\s*\\|`,
-					'im',
+					'gim',
 				);
-	const match = pattern.exec(text);
-	if (!match) return null;
-	if (match[1] === 'APPROVED' || match[1] === 'PASS') return 'pass';
+	// Two different verdicts for the task are not a readable verdict: one of
+	// them can be an example or a quote (#4391).
+	const verdicts = new Set(Array.from(text.matchAll(pattern), (m) => m[1]));
+	if (verdicts.size !== 1) return null;
+	const [verdict] = verdicts;
+	if (verdict === 'APPROVED' || verdict === 'PASS') return 'pass';
 	// SKIPPED means the tests were not run (issue #2756): a tool-argument
 	// outcome the caller can retry, not a code failure.
-	if (match[1] === 'SKIPPED') return 'skip';
+	if (verdict === 'SKIPPED') return 'skip';
 	return 'fail';
 }
 
@@ -1277,6 +1323,7 @@ export async function ingestBackgroundStageBCompletion(args: {
 			: null;
 		if (isVerdictCritic(args.record.normalizedAgent)) {
 			const refusal = refuseCriticAnswer(
+				args.directory,
 				args.record.normalizedAgent,
 				taskId,
 				args.result,

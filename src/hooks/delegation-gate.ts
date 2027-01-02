@@ -2186,9 +2186,10 @@ export async function forceRecordPlanCriticApproval(
  * accepted record whose text was compacted away proves nothing (#4379): older
  * versions stored a REJECTED verdict as accepted.
  *
- * Limit: this proof is read only when the epoch has no
- * `sounding_board_consultation` slot. The retry-threshold refusal writes that
- * slot itself; with the slot, the manual approval does not come here.
+ * #4391: this proof is necessary with and without the slot. The retry-threshold
+ * refusal writes the slot before a sounding board has run, so the slot is no
+ * proof. A foreground run has no record here: its way out is a new run that
+ * names the task, which records the gate itself.
  *
  * Fail-closed by construction: no matching record or an uncertain
  * parent-coder binding yields null and the caller's refusal stands; an
@@ -2279,10 +2280,9 @@ function proveSoundingBoardConsultation(
  * verdict — leaving the gate blocked across sessions and resets with no
  * recovery path (unlike the plan-critic gate's approve_plan_critic, issue
  * #2012). This helper writes the exact evidence the mechanical recorder would
- * have written. It records evidence ONLY, and it can reconstruct a MISSING
- * sounding_board_consultation escalation slot exclusively from durable proof
- * that the consultation already ran (see proveSoundingBoardConsultation);
- * without that proof it refuses, and it never emits
+ * have written. It needs durable proof of an APPROVED consultation (see
+ * proveSoundingBoardConsultation) and refuses without it. It records evidence
+ * ONLY: it adds a missing sounding_board_consultation slot, and it never emits
  * simplification / user_escalation, so it cannot fabricate or skip the
  * escalation protocol.
  */
@@ -2374,32 +2374,21 @@ export async function forceRecordRetrySoundingBoardApproval(
 		}
 		throw error;
 	}
-	let reconstructedConsultationProof: string | null = null;
-	if (!prior.has('sounding_board_consultation')) {
-		// 2026-12-05 (consumer field incident, 3.9/3.22 completion wedges):
-		// the slot this check demands is emitted ONLY by the bounded
-		// retry-threshold error path, so an epoch that rotated without that
-		// trigger (settlement/rework recovery, restart-era attribution misses)
-		// leaves a REAL consultation un-slotted and this escape hatch refused
-		// in exactly the recorder-failure mode it exists to repair. Reconstruct
-		// the slot from durable proof the consultation ran; no proof → the
-		// refusal stands (this tool still cannot substitute for a consultation
-		// that never happened).
-		const consultationProof = proveSoundingBoardConsultation(
-			directory,
-			taskId,
-			workflow.retryEpoch,
+	// #4391: the slot is no proof, because the retry-threshold refusal writes it
+	// before a sounding board has run. An epoch that rotated without that refusal
+	// (settlement/rework recovery, restart-era attribution misses) has no slot
+	// although a board ran; the slot is then added after the gate write below.
+	const consultationProof = proveSoundingBoardConsultation(
+		directory,
+		taskId,
+		workflow.retryEpoch,
+	);
+	if (consultationProof === null) {
+		throw new Error(
+			`APPROVE_RETRY_CONSULTATION_REQUIRED: no stored critic_sounding_board answer with the verdict APPROVED was found for task ${taskId} in retry epoch ${workflow.retryEpoch}. ` +
+				`Run critic_sounding_board again, with a prompt line that contains only "TASK: ${taskId}". An answer with the line "VERDICT: APPROVED" then records the gate itself. ` +
+				'An earlier foreground answer is not stored, so this tool cannot record it.',
 		);
-		if (consultationProof === null) {
-			throw new Error(
-				`APPROVE_RETRY_CONSULTATION_REQUIRED: task ${taskId} has no durable sounding_board_consultation escalation for retry epoch ${workflow.retryEpoch}. ` +
-					'Dispatch critic_sounding_board first — this tool records an obtained APPROVED verdict, it cannot substitute for the consultation.',
-			);
-		}
-		// The slot is emitted only AFTER the generation-fenced gate write
-		// below succeeds, so a failed fenced write leaves no orphan slot
-		// that would make a retry skip this proof.
-		reconstructedConsultationProof = consultationProof;
 	}
 
 	const sanitizedReason =
@@ -2432,7 +2421,7 @@ export async function forceRecordRetrySoundingBoardApproval(
 		},
 	);
 
-	if (reconstructedConsultationProof !== null) {
+	if (!prior.has('sounding_board_consultation')) {
 		try {
 			await emitCoderRetryEscalation(directory, {
 				taskId,
@@ -2455,7 +2444,7 @@ export async function forceRecordRetrySoundingBoardApproval(
 			throw error;
 		}
 		logger.warn(
-			`[delegation-gate] approve_retry_sounding_board reconstructed the missing sounding_board_consultation escalation for task ${taskId} (retry epoch ${workflow.retryEpoch}) from durable consultation proof (${reconstructedConsultationProof}); the gate evidence write above is the audit trail`,
+			`[delegation-gate] approve_retry_sounding_board reconstructed the missing sounding_board_consultation escalation for task ${taskId} (retry epoch ${workflow.retryEpoch}) from durable consultation proof (${consultationProof}); the gate evidence write above is the audit trail`,
 		);
 	}
 
@@ -2477,6 +2466,7 @@ export async function forceRecordRetrySoundingBoardApproval(
 				rejectionHistory: [...workflow.retryHistory],
 				phase: Number(taskId.split('.')[0]) || 0,
 				action: 'sounding_board_manual_approval',
+				consultationProof,
 				...(sanitizedReason ? { reason: sanitizedReason } : {}),
 			},
 			{ dedupeOnAuthorityKey: true },

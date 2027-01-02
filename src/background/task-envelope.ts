@@ -33,6 +33,11 @@ export interface TaskEnvelope {
 	 */
 	errorTextHostAuthored?: boolean;
 	resultChars?: number;
+	/**
+	 * True when the text was cut to the size limit, or when its end is not
+	 * certain: the envelope does not end at its first `</task_result>` or
+	 * `</task_error>` with `</task>` after it. Do not read it as a whole answer.
+	 */
 	resultTruncated?: boolean;
 }
 
@@ -57,27 +62,27 @@ export function parseTaskEnvelope(text: unknown): TaskEnvelope | null {
 		rawState === 'canceled' ? 'cancelled' : rawState
 	) as TaskEnvelopeState;
 	if (!sessionId) return null;
-	const summary = extractTagText(text, 'summary');
-	const resultRaw =
-		state === 'error' || state === 'cancelled'
-			? (extractTagText(text, 'task_error') ??
-				extractTagText(text, 'task_result'))
-			: extractTagText(text, 'task_result');
-	const hostError =
-		state === 'error' || state === 'cancelled'
-			? extractTagText(text, 'task_error')
-			: undefined;
-	const bounded = boundEnvelopeText(resultRaw);
+	const failed = state === 'error' || state === 'cancelled';
+	// The host writes the summary directly after the head, then one result.
+	let rest = text.slice((match.index ?? 0) + match[0].length);
+	const header = /^\s*<summary>([\s\S]*?)<\/summary>/.exec(rest);
+	const summary = header?.[1];
+	if (header) rest = rest.slice(header[0].length);
+	const result = extractResult(
+		rest,
+		failed ? /<(task_error|task_result)>/ : /<(task_result)>/,
+	);
+	const bounded = boundEnvelopeText(result?.text, result?.endUnclear);
 	return {
 		sessionId,
 		state,
 		...(summary !== undefined ? { summary } : {}),
-		...(state === 'error' || state === 'cancelled'
+		...(failed
 			? {
 					...(bounded
 						? {
 								errorText: bounded.text,
-								...(hostError !== undefined
+								...(result?.tag === 'task_error'
 									? { errorTextHostAuthored: true }
 									: {}),
 								resultChars: bounded.chars,
@@ -86,7 +91,7 @@ export function parseTaskEnvelope(text: unknown): TaskEnvelope | null {
 						: {}),
 				}
 			: {}),
-		...(state !== 'error' && state !== 'cancelled' && bounded
+		...(!failed && bounded
 			? {
 					resultText: bounded.text,
 					resultChars: bounded.chars,
@@ -96,19 +101,37 @@ export function parseTaskEnvelope(text: unknown): TaskEnvelope | null {
 	};
 }
 
-function extractTagText(text: string, tag: string): string | undefined {
-	const re = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`);
-	const match = text.match(re);
-	if (!match) return undefined;
-	return match[1];
+/**
+ * OpenCode 1 does not escape the answer, so the answer can quote these tags
+ * (#4391). The host writes the first opening tag and the last closing tag. The
+ * end is unclear when `</task>` is missing, or when text follows the first
+ * closing tag that has `</task>` after it.
+ */
+function extractResult(
+	text: string,
+	opening: RegExp,
+): { tag: string; text: string; endUnclear: boolean } | undefined {
+	const open = opening.exec(text);
+	if (!open) return undefined;
+	const body = text.slice(open.index + open[0].length);
+	const end = body.lastIndexOf(`</${open[1]}>`);
+	if (end < 0) return undefined;
+	const closed = /<\/task_(?:result|error)>\s*<\/task>/.exec(body);
+	return {
+		tag: open[1],
+		text: body.slice(0, end),
+		endUnclear:
+			!closed || body.slice(closed.index + closed[0].length).trim() !== '',
+	};
 }
 
 function boundEnvelopeText(
 	text: string | undefined,
+	endUnclear = false,
 ): { text: string; chars: number; truncated: boolean } | undefined {
 	if (text === undefined) return undefined;
 	if (text.length <= MAX_TASK_ENVELOPE_TEXT_CHARS) {
-		return { text, chars: text.length, truncated: false };
+		return { text, chars: text.length, truncated: endUnclear };
 	}
 	const omitted = text.length - MAX_TASK_ENVELOPE_TEXT_CHARS;
 	const suffix = `\n[... ${omitted} chars truncated by task-envelope ...]`;

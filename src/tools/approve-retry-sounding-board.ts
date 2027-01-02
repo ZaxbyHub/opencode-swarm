@@ -9,7 +9,7 @@ const ApproveRetrySoundingBoardArgsSchema = z
 			.trim()
 			.min(1)
 			.describe(
-				'Exact plan task id of the wedged task (e.g. "2.1"). Must exist in the current plan and have durable proof of an accepted critic_sounding_board consultation for the current retry epoch (an existing sounding_board_consultation escalation, or a ledger-recorded APPROVED consultation the tool can reconstruct it from).',
+				'Exact plan task id of the wedged task (e.g. "2.1"). Must exist in the current plan and have a stored background critic_sounding_board answer with the verdict APPROVED for the current retry epoch. The sounding_board_consultation escalation alone is not proof.',
 			),
 		reason: z
 			.string()
@@ -17,7 +17,7 @@ const ApproveRetrySoundingBoardArgsSchema = z
 			.min(1)
 			.max(500)
 			.describe(
-				'Why a manual approval is being recorded (e.g. "sounding board returned APPROVED but the verdict format did not match the mechanical recorder"). Audited to .swarm/events.jsonl.',
+				'Why a manual approval is being recorded (e.g. "the background sounding board returned APPROVED but was not attributed to the task"). Audited to .swarm/events.jsonl.',
 			),
 	})
 	.strict();
@@ -88,7 +88,7 @@ export async function executeApproveRetrySoundingBoard(
 export const approve_retry_sounding_board: ReturnType<typeof createSwarmTool> =
 	createSwarmTool({
 		description:
-			'Record a MANUAL critic_sounding_board gate entry to unblock the coder retry circuit-breaker gate (TASK_RETRY_CRITIC_REQUIRED) when the sounding board already returned APPROVED but the mechanical recorder failed to persist it — verdict-format miss (the sounding board echoed its enumerated RESPONSE FORMAT line), dispatch-task attribution miss, launch-generation binding miss, or a failed/error output state (issue #2703). Scoped to the exact plan task id, which needs a durable sounding_board_consultation escalation for the current retry epoch OR durable ledger proof of an accepted, APPROVED critic_sounding_board consultation bound to that epoch (the missing escalation slot is then reconstructed after the gate write; a stale-epoch, rejected/skipped/stale or non-APPROVED leg does not qualify, and an uncertain ledger is refused as APPROVE_RETRY_LEDGER_UNCERTAIN); the audit event (action sounding_board_manual_approval) distinguishes the override from a mechanical recording. Architect-only: the active session must be the architect. Prefer re-dispatching the sounding board first; use this only as an escape hatch when a legitimate APPROVED verdict was lost. A reason is required and audited to .swarm/events.jsonl.',
+			'Record a MANUAL critic_sounding_board gate entry to unblock the coder retry circuit-breaker gate (TASK_RETRY_CRITIC_REQUIRED) when a BACKGROUND sounding board already returned APPROVED but its gate was not recorded, for example because the run was not attributed to the task (issue #2703). Scoped to the exact plan task id, which needs the stored, complete APPROVED answer of a critic_sounding_board run of the current retry epoch; the sounding_board_consultation escalation alone is not proof, because the retry refusal writes it (issue #4391). A stale-epoch, rejected, skipped or stale run does not qualify, and an uncertain ledger is refused as APPROVE_RETRY_LEDGER_UNCERTAIN. A foreground answer is not stored: run the sounding board again with a prompt line that contains only "TASK: <id>", and the gate records itself. The audit event (action sounding_board_manual_approval) names the answer that was the proof. Architect-only: the active session must be the architect. Prefer re-dispatching the sounding board first; use this only as an escape hatch when the gate of a legitimate APPROVED verdict is missing. A reason is required and audited to .swarm/events.jsonl.',
 		args: {
 			task_id: ApproveRetrySoundingBoardArgsSchema.shape.task_id,
 			reason: ApproveRetrySoundingBoardArgsSchema.shape.reason,

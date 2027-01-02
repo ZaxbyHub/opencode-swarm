@@ -15,6 +15,7 @@ import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { fixtureGit } from '../../helpers/fixture-git';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
+import { storeUnattributedApproval } from './_approve-retry-4391-helpers';
 
 const config = {
 	max_iterations: 5,
@@ -122,6 +123,7 @@ describe('forceRecordRetrySoundingBoardApproval (issue #2703)', () => {
 
 	test('records the durable gate entry + audit event and unblocks the next coder dispatch', async () => {
 		await wedgeTask1_1();
+		await storeUnattributedApproval(directory);
 		ensureAgentSession('arch-approve', 'architect', directory);
 		const before = readRetryEvents(directory);
 		const consultationsBefore = before.filter(
@@ -190,6 +192,7 @@ describe('forceRecordRetrySoundingBoardApproval (issue #2703)', () => {
 
 	test('is idempotent per (session, epoch): second call rewrites nothing and emits no second audit event', async () => {
 		await wedgeTask1_1();
+		await storeUnattributedApproval(directory);
 		ensureAgentSession('arch-approve', 'architect', directory);
 		const first = await forceRecordRetrySoundingBoardApproval(
 			directory,
@@ -301,6 +304,7 @@ describe('forceRecordRetrySoundingBoardApproval (issue #2703)', () => {
 
 	test('the manual entry is cleared by accepted_mutation like a mechanical one', async () => {
 		await wedgeTask1_1();
+		await storeUnattributedApproval(directory);
 		ensureAgentSession('arch-approve', 'architect', directory);
 		await forceRecordRetrySoundingBoardApproval(directory, 'arch-approve', {
 			taskId: '1.1',

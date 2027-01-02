@@ -1,5 +1,5 @@
 /**
- * Shared fixture for the #4379 critic-verdict suites. Every completion goes
+ * Shared fixture for the #4379 and #4391 critic-verdict suites. Every completion goes
  * through the real observer, so the durable ingestion outcome is checked too.
  */
 import { createBackgroundCompletionObserver } from '../../../src/background/completion-observer';
@@ -19,7 +19,7 @@ import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 import { seedStageAPassed } from '../../helpers/task-workflow-evidence';
 
-const PARENT = 'ses_critic_verdict_parent';
+export const PARENT = 'ses_critic_verdict_parent';
 export const TASK = '1.1';
 export const CRITIC_ROLES = ['critic_sounding_board', 'critic'] as const;
 export type CriticRole = (typeof CRITIC_ROLES)[number];
@@ -64,10 +64,10 @@ export async function seedTaskWithReviewerProof(
 
 export async function seedCriticRecord(
 	directory: string,
-	role: CriticRole,
+	role: string,
 	child: string,
 	generation: number,
-	taskId = TASK,
+	taskId: string | null = TASK,
 ): Promise<void> {
 	await recordPendingDelegation(directory, {
 		correlationId: child,
