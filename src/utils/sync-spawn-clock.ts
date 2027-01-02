@@ -8,8 +8,13 @@
  *
  * The refresh must start a process. A spawn with a `cwd` that is not a
  * directory starts none and repairs only a pause shorter than the limit of the
- * next call. A spawn of a missing executable repairs nothing. The 1 ms limit ends the process at once, so
- * the refresh does not wait for it (about 4 ms instead of the full run).
+ * next call. A spawn of a missing executable repairs nothing. The 1 ms limit
+ * ends the process at once, so the refresh does not wait for it (about 4 ms
+ * instead of the full run).
+ *
+ * Remove this helper when the lowest supported Bun version no longer shortens
+ * the limit on Windows: `workspace-snapshot-false-timeout.test.ts` then passes
+ * without the refresh.
  */
 
 import { spawnSync } from 'node:child_process';

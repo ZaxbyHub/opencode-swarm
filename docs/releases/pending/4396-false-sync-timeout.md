@@ -7,7 +7,7 @@
   longer than the limit, the call ended within milliseconds.
 - Before such a call, the plugin now starts `cmd.exe /d /c exit 0` with a limit of
   1 ms. This resets the clock of Bun, so the call gets its full limit.
-- This covers reads and commands that change something. Nothing is run a second time.
+- This covers reads and commands that change something. The fix runs nothing a second time.
 
 ## Why
 

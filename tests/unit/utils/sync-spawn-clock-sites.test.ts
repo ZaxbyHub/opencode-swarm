@@ -115,7 +115,11 @@ function isRefreshed(call: ts.Node): boolean {
 	let node = call;
 	while (node.parent) {
 		const parent = node.parent;
-		if (ts.isBlock(parent) || ts.isSourceFile(parent)) {
+		if (
+			ts.isBlock(parent) ||
+			ts.isSourceFile(parent) ||
+			ts.isCaseOrDefaultClause(parent)
+		) {
 			const index = parent.statements.indexOf(node as ts.Statement);
 			const previous = parent.statements[index - 1];
 			return (
@@ -223,7 +227,10 @@ describe('synchronous spawns and the clock refresh (#4396)', () => {
 		const expected = Object.fromEntries(
 			Object.entries(EXEMPT).map(([key, [count]]) => [key, count]),
 		);
-		expect(counts).toEqual(expected);
+		expect(
+			counts,
+			'Call refreshSyncSpawnClock() directly before each sync spawn, as its own statement, or list the site with a reason in EXEMPT.',
+		).toEqual(expected);
 	});
 
 	test('the scan sees a call without a refresh directly before it', () => {
@@ -261,10 +268,23 @@ describe('synchronous spawns and the clock refresh (#4396)', () => {
 		['a concise arrow', 'const run = () => spawnSync("git");'],
 		['an unbraced loop', 'for (const f of files) spawnSync(f);'],
 		['an await before it', 'const r = [await wait(), spawnSync("git")];'],
+		['a switch case', 'switch (x) { case 1: spawnSync("git"); }'],
 	])('the scan does not count a refresh before %s', (_name, statement) => {
 		const text = `refreshSyncSpawnClock();\n${statement}`;
 
 		expect(unrefreshed('x.ts', text)).toHaveLength(1);
+	});
+
+	test.each([
+		['an await after it', 'const r = [spawnSync("git"), await wait()];'],
+		[
+			'an await in a nested function',
+			'const r = [async () => await wait(), spawnSync("git")];',
+		],
+	])('the scan accepts a refresh before %s', (_name, statement) => {
+		const text = `refreshSyncSpawnClock();\n${statement}`;
+
+		expect(unrefreshed('x.ts', text)).toEqual([]);
 	});
 
 	test('the scan accepts a function kept under a spawn name', () => {
