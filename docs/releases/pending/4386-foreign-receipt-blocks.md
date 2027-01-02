@@ -80,4 +80,4 @@ has written to a project.
   The block stops only the gates of that child session.
 - A later repair also keeps the releases that it can read in dropped lines. But if it
   keeps the record of a block and drops the record of its release, the block comes back
-  and needs a new release.
+  and needs a new release. The result of that repair does not list it.

@@ -819,7 +819,7 @@ each block of the phase and session, so it refuses a `task_id`. The rules are:
   characters of the reason, the releasing session, and what showed the end of the
   session. A later repair also keeps the releases that it can read in dropped lines. But
   if it keeps the record of a block and drops the record of its release, the block comes
-  back and needs a new release.
+  back and needs a new release. The result of that repair does not list it.
 
 The cost of this repair grows with the size of the journal. The process does no
 other work for part of that time, and the receipt lock is held until the end.

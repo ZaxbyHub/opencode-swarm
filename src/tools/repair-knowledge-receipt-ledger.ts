@@ -97,7 +97,7 @@ async function releaseEndedSession(
 	return {
 		success: true,
 		message:
-			'repair block released. No check of the directives that the repair dropped for this phase and session will follow, also not if the session is opened again. Only a violation that a repair kept in the journal still needs a later answer "applied" or an authorized override. The receipt journal keeps the audit entry',
+			'repair block released. No check of the directives that the repair dropped for this phase and session will follow, also not if the session is opened again, unless a later repair of a corrupt journal brings the block back. Only a violation that a repair kept in the journal still needs a later answer "applied" or an authorized override. The receipt journal keeps the audit entry',
 		releases: result.releases,
 	};
 }

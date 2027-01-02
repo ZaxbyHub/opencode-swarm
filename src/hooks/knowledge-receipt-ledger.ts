@@ -4303,7 +4303,7 @@ function sessionEndedEvidence(
 	const known = host.kind === 'found' ? '' : 'OpenCode does not know it, and ';
 	if (_internals.nowMs() - lastActive < _internals.sessionEndedIdleMs) {
 		throw refusal(
-			`${known}its last known activity was at ${since}. A session counts as ended after ${_internals.sessionEndedIdleMs / 86_400_000} days without activity`,
+			`${known}its wait started at ${since}. A session counts as ended after ${_internals.sessionEndedIdleMs / 86_400_000} days without activity`,
 		);
 	}
 	return `${known}it had no known activity after ${since}`;

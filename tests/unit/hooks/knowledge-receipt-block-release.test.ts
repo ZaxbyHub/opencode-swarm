@@ -260,7 +260,7 @@ describe('a release that is refused changes nothing (#4386)', () => {
 	test('a session with activity in the last 7 days', async () => {
 		host(activeDaysAgo(6.9));
 		await refused('does not count as ended');
-		await refused('its last known activity was at 20');
+		await refused('its wait started at 20');
 	});
 
 	test('a session whose receipts are newer than the time of the host', async () => {
@@ -309,7 +309,7 @@ describe('a release that is refused changes nothing (#4386)', () => {
 				const result = await release();
 				expect(result.success).toBe(false);
 				expect(JSON.stringify(result)).toContain(
-					`its last known activity was at ${active}`,
+					`its wait started at ${active}`,
 				);
 			}
 			expect(isArchived()).toBe(name !== 'live');
@@ -371,7 +371,7 @@ describe('a release that is refused changes nothing (#4386)', () => {
 				const result = await release();
 				expect(result.success).toBe(false);
 				expect(JSON.stringify(result)).toContain(
-					`its last known activity was at ${active}`,
+					`its wait started at ${active}`,
 				);
 			}
 			expect(archiveText(directory)).toContain('"next"');
