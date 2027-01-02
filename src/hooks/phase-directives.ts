@@ -36,6 +36,7 @@ export async function collectPhaseDirectiveIds(
 		...(phaseId !== undefined ? { phase_id: phaseId } : {}),
 		include_terminal: true,
 		include_phase_closed: false,
+		ignore_repair_blocks: true,
 	});
 	if (!result.ok) {
 		throw new Error(`receipt ledger unavailable: ${result.code}`);
@@ -138,6 +139,9 @@ export async function readPhaseDirectivesToVerify(
 			...(phaseId !== undefined ? { phase_id: phaseId } : {}),
 			include_terminal: true,
 			include_phase_closed: false,
+			// These are the directives of all sessions. The repair block of one
+			// session keeps its own gate shut and must not hide those of the others.
+			ignore_repair_blocks: true,
 		});
 		if (!result.ok || result.memberships.length === 0) return [];
 		const entries = await readEntriesById(directory);

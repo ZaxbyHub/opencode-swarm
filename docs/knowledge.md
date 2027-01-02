@@ -746,26 +746,46 @@ If the process stops between two steps, run the repair again. It uses the same
 copy, and the same `repair_id` when you give the same phase label.
 
 Receipts on or after the damaged line, also those of other sessions, are then only
-in the copy. **Open critical directives of other sessions on or after that line no
-longer block their phase close.** The result says so in `salvage_note`.
+in the copy. The repair blocks the phase close of its own phase and session, and of
+each other phase and session that needs it:
 
-The repair blocks the phase close only for its own phase and session. Until the
-recall ends it, the knowledge application gate in `enforce` mode also refuses the
-high-risk tools of that session in every phase. Reviewers of a phase with exactly the
-same label get no directive list in that time, also in other sessions.
+- An open critical directive of the phase was in the dropped lines. An answer that was
+  dropped counts too: a dropped violation blocks.
+- An older repair block was in the dropped lines. It keeps its `repair_id`.
 
-`dropped_scopes` lists up to 20
-sessions and phases with critical receipts in the dropped lines. It takes them only
-from lines with a valid hash and payload of their own, so the list can be
-incomplete. An intact line that only follows a lost one is listed too. Receipts that
-are still in the journal are not listed. Some of the receipts may already be answered
-or closed. The list blocks nobody: tell those sessions to check their directives
-again.
+The repair uses only dropped lines with a valid hash and payload of their own. Answered
+and closed directives set no block, and lane children with a known parent get none.
+**What the damaged line and other unreadable lines held is not known. An open critical
+directive that was only there no longer blocks a phase close.** `salvage_note` says so.
 
-If the process is killed after the journal was replaced, nobody gets this warning
-or the list, and the next repair does not repeat them. The dropped records are then
-only in the newest `knowledge-receipts-v2-quarantine.<sha256>.jsonl` file. Look
-there for critical receipts of other sessions.
+`dropped_scopes` lists up to 20 of the other blocked sessions and phases, and
+`dropped_scopes_total` counts all of them. In each of these sessions, the architect runs
+the repair tool for the phase and then the `knowledge_recall` that it names. Until then,
+the knowledge application gate in `enforce` mode also refuses the high-risk tools of
+that session in every phase. Answers that a delegate only gives in its text are not
+recorded in that time when its receipts belong to that session; `knowledge_receipt` still
+works. Reviewers still get the directives of all sessions.
+
+One repair can set up to 5,000 such blocks. If it needs more, it refuses, changes no
+receipt file, and names the first 20 phases. All receipt gates then stay shut until an
+operator restores a backup.
+
+The new journal and its blocks are one atomic write. If the process is killed after
+that write, the blocks stay, but nobody gets the warning or the list.
+
+**Release the block of an ended session.** A session that cannot continue can make no
+recall. From another session, the architect runs `repair_knowledge_receipt_ledger` with
+`operation: release_ended_session`, the phase, the `session_id` of the ended session,
+and a substantive `reason`. Nobody checks the dropped directives of that phase and
+session after that, also not if the session is opened again. The rules are:
+
+- The session counts as ended after 7 days without activity. The tool uses the time
+  that OpenCode gives for the session and the newest receipts of the session.
+- If OpenCode does not know the session, the 7 days start at the block or at a newer
+  receipt. The session can be open in another OpenCode installation.
+- If OpenCode gives no clear answer in 1 second, the release is refused.
+- The journal keeps the newest 200 releases in `repair_releases`, with the reason, the
+  releasing session, and what showed the end of the session.
 
 The cost of this repair grows with the size of the journal. The process does no
 other work for part of that time, and the receipt lock is held until the end.
@@ -784,10 +804,9 @@ when no archive file exists. With archive files it refuses, because an empty
 journal would not match them. Restore the journal from a backup in that case, and
 also when it is larger than 128 MiB.
 
-A repair keeps only the older blocks from before the damaged line. If the first
-record is damaged, it drops all of them. It sets a block only for the phase that you
-name, and a second repair of the now readable journal sets none. Check the critical
-directives of each other affected phase yourself before you complete that phase.
+A second repair of the now readable journal sets no new block. It returns the
+`repair_id` of the block of your phase, and `other_blocks` lists the other blocks of
+your session. Each of them needs its own recall.
 
 The repaired phase/session remains explicitly uncertain and blocked until the
 architect performs a comprehensive `knowledge_recall` for the affected scope

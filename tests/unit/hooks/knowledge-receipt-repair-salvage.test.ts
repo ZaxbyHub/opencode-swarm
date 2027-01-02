@@ -147,18 +147,30 @@ describe('critical receipts in the dropped lines (#4364)', () => {
 		expect(scopes[1]?.session_id.length).toBeLessThan(140);
 		const note = repaired.salvage_note as string;
 		expect(note).toContain(
-			'Open critical directives of other sessions on or after that line no longer block their phase close',
+			'An open critical directive that was only there no longer blocks a phase close, of any session',
 		);
 		expect(note).toContain('session "other-1", phase "Phase 3');
 		expect(note).toContain(
-			'This list can be incomplete, and some of them may already be answered or closed',
+			'Each of these phases is blocked for its session until that session runs repair_knowledge_receipt_ledger for the phase',
 		);
 		expect(note).not.toContain('\n');
 		for (const name of ['bad-line', 'bad-h', 'not-critical', 'kept']) {
 			expect(note).not.toContain(name);
 		}
-		// The list blocks nobody: only the repaired scope waits for a recall.
-		unwrap(await queryLiveMemberships(directory, { session_id: 'other-1' }));
+		// The repaired scope and each listed one wait for a recall (#4386).
+		for (const [session_id, blocked] of [
+			['architect', true],
+			['other-1', true],
+			['x'.repeat(5_000), true],
+			['bad-line', false],
+			['bad-hash', false],
+			['not-critical', false],
+			['kept', false],
+		] as const) {
+			expect((await queryLiveMemberships(directory, { session_id })).ok).toBe(
+				!blocked,
+			);
+		}
 	});
 
 	for (const after of [['after-gap', 'later'], ['after-gap']]) {
@@ -178,7 +190,7 @@ describe('critical receipts in the dropped lines (#4364)', () => {
 				after.map((session_id) => ({ session_id, phase: 'Phase 1' })),
 			);
 			expect(repaired.salvage_note).toContain(
-				'Dropped lines hold critical directives of: session "after-gap"',
+				'an older repair block, of: session "after-gap"',
 			);
 		});
 	}
@@ -209,7 +221,10 @@ describe('critical receipts in the dropped lines (#4364)', () => {
 			await critical(many, `session-${index}`, 'Phase 1');
 		}
 		corruptLine(many, 1);
-		expect(unwrap(await repair(many)).dropped_scopes).toHaveLength(20);
+		const long = unwrap(await repair(many));
+		expect(long.dropped_scopes).toHaveLength(20);
+		expect(long.dropped_scopes_total).toBe(25);
+		expect(long.salvage_note).toContain('; and 5 more. Each of these');
 
 		const none = receiptProject('receipt-4364-scopes-none-');
 		await critical(none, 'kept', 'Phase 1');
@@ -217,6 +232,6 @@ describe('critical receipts in the dropped lines (#4364)', () => {
 		const repaired = unwrap(await repair(none));
 		expect(repaired).not.toHaveProperty('dropped_scopes');
 		expect(repaired.salvage_note).toContain('no longer block');
-		expect(repaired.salvage_note).not.toContain('This list');
+		expect(repaired.salvage_note).not.toContain('Each of these');
 	});
 });
