@@ -152,7 +152,7 @@ These are the properties every change to this area must preserve:
   It reads the answer inside a completed task envelope, and fails closed on
   ambiguity, contradictions — also in a verdict line that it cannot read (issue
   #4390) — a task envelope that is not `completed`, an answer that the OpenCode
-  2 adapter cut, or a host-truncated result; the plan
+  2 adapter cut or whose envelope has no closing tag, or a host-truncated result; the plan
   baseline (structure hash, plan id, prompt digest) is captured in
   `tool.execute.before` — BEFORE the child starts — and the after-hook
   consumes exactly that baseline (it never re-reads plan.json); the approval

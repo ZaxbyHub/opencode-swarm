@@ -103,6 +103,12 @@ describe('an envelope that cannot prove a verdict', () => {
 		expect(extractPlanCriticVerdict(cut)).toBeNull();
 	});
 
+	test('an envelope without its closing tag was cut by the host', () => {
+		const whole = v1(`${APPROVED}\n${LONG_TEXT}${REJECTED}`);
+		const cut = `${whole.slice(0, 10_000)}\n\n...output truncated...`;
+		expect(extractPlanCriticVerdict(cut)).toBeNull();
+	});
+
 	test.each([
 		'error',
 		'cancelled',
@@ -119,6 +125,12 @@ describe('controls: these verdicts do not change', () => {
 	])('OpenCode 1 envelope with %s', (_name, eol) => {
 		const answer = `PLAN REVIEW:${eol}${APPROVED}`;
 		expect(extractPlanCriticVerdict(v1(answer, 'completed', eol))).toBe(
+			'APPROVED',
+		);
+	});
+
+	test('a whole OpenCode 1 envelope with text after it', () => {
+		expect(extractPlanCriticVerdict(`${v1(APPROVED)}\n\nA note.`)).toBe(
 			'APPROVED',
 		);
 	});

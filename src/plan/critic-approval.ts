@@ -233,14 +233,16 @@ const ENVELOPE_CUT =
 /**
  * The critic's answer without its task envelope, so that the first and the
  * last line are read like every other line (issue #4390). Null when the task
- * did not complete or the answer was cut: neither can prove a verdict. Text
- * without both envelope tags, or with more result tags between them, stays as
- * it is: an answer can quote envelopes, and the adapter escapes quoted tags.
+ * did not complete or the answer was cut (by the adapter, or by a host whose
+ * output limit removed the closing tag): neither can prove a verdict. Text
+ * around an envelope, or more result tags in it, leave the text as it is: an
+ * answer can quote envelopes, and the adapter escapes quoted tags.
  */
 function unwrapTaskEnvelope(text: string): string | null {
 	const open = ENVELOPE_OPEN.exec(text);
 	if (!open) return text;
 	if (open[1] !== 'completed') return null;
+	if (open[2] && !text.includes('</task_result>')) return null;
 	const close = ENVELOPE_CLOSE.exec(text);
 	if (!open[2] || !close) return text;
 	const answer = text.slice(open[0].length, close.index);
