@@ -260,7 +260,7 @@ describe('knowledge receipt identity (#4270)', () => {
 
 		const repaired = unwrap(
 			await repairKnowledgeReceiptLedger(directory, {
-				phase: 'repair-trace-phase',
+				phase: 'Phase 1',
 				session_id: 'repair-trace-session',
 				task_id: 'repair-trace-task',
 				reason: 'preserve the committed archive prefix',

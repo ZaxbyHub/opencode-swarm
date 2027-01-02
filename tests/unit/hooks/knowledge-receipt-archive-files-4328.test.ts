@@ -171,7 +171,7 @@ describe('receipt archive files (#4328)', () => {
 		fs.appendFileSync(receiptFile(directory, JOURNAL), '{"broken":');
 		const repaired = unwrap(
 			await repairKnowledgeReceiptLedger(directory, {
-				phase: 'phase-9',
+				phase: 'Phase 9',
 				session_id: 'architect',
 				reason: 'unterminated final journal record',
 			}),

@@ -682,7 +682,19 @@ export interface InjectForDelegateParams {
 	phase_id?: number;
 	/** Test seam: override the search function. Defaults to the live one. */
 	searchFn?: typeof searchKnowledge;
+	/**
+	 * Finds the direct parent of `sessionId` (#4364). Give it only when that
+	 * session is the delegate's own, never for the session of the architect.
+	 */
+	resolveSessionParent?: ResolveSessionParent;
+	/** `sessionId` starts the delegate itself and is proven to be an architect. */
+	architectDispatch?: boolean;
 }
+
+/** Direct parent of a session: undefined when unknown, null when contradictory. */
+export type ResolveSessionParent = (
+	sessionId: string,
+) => Promise<string | null | undefined>;
 
 export interface InjectForDelegateResult {
 	entries: RankedEntry[];
@@ -790,9 +802,24 @@ export async function injectForDelegate(
 				sessionId,
 			);
 			const sourceLinkId = _internals.readLinkPointer(directory)?.linkId;
+			const displayed = capped.map((entry, index) => ({
+				entry_id: entry.id,
+				critical:
+					entry.directive_priority === 'critical' &&
+					isActiveStatus(entry.status),
+				rank: index + 1,
+				score: entry.finalScore,
+			}));
+			// Last step before the receipt lock, and only when a row can block a
+			// gate, because it may ask the host. An unknown parent is no error.
+			const parent = displayed.some((entry) => entry.critical)
+				? await params.resolveSessionParent?.(sessionId).catch(() => undefined)
+				: undefined;
 			const membership = await _internals.commitDisplayedMembership(directory, {
 				trace_id: search.trace_id,
 				session_id: sessionId,
+				parent_session_id: parent,
+				architect_dispatch: params.architectDispatch,
 				exposure_kind: 'delegate_directive',
 				phase: params.phase,
 				phase_id: params.phase_id,
@@ -801,14 +828,7 @@ export async function injectForDelegate(
 				cohort_id: cohortId,
 				source_link_id: sourceLinkId,
 				grace_days: config.receipt_close_grace_days,
-				entries: capped.map((entry, index) => ({
-					entry_id: entry.id,
-					critical:
-						entry.directive_priority === 'critical' &&
-						isActiveStatus(entry.status),
-					rank: index + 1,
-					score: entry.finalScore,
-				})),
+				entries: displayed,
 			});
 			if (
 				!membership.ok ||
@@ -939,6 +959,7 @@ async function injectForDelegateIntoMessages(
 	agentName: string,
 	sessionId: string | undefined,
 	charBudget: number,
+	resolveSessionParent: ResolveSessionParent | undefined,
 ): Promise<void> {
 	if (!output.messages || output.messages.length === 0) return;
 	// Idempotency: if a delegate directive block is already present (delivered by
@@ -994,6 +1015,7 @@ async function injectForDelegateIntoMessages(
 		phase: phaseLabel,
 		...(phaseId !== undefined ? { phase_id: phaseId } : {}),
 		config,
+		resolveSessionParent,
 	});
 	// (#1849 RC-4) Thread the retrieval trace_id into the rendered block so the
 	// delegate can cite it and the ack-collector recovers the original trace.
@@ -1261,6 +1283,7 @@ function injectKnowledgeMessage(
  *
  * @param directory - The project directory containing .swarm/
  * @param config - Knowledge system configuration
+ * @param resolveSessionParent - Finds the direct parent of a delegate session
  * @returns A hook function that injects knowledge into messages
  */
 export function createKnowledgeInjectorHook(
@@ -1268,6 +1291,7 @@ export function createKnowledgeInjectorHook(
 	config: KnowledgeConfig,
 	modelLimitOverrides: Record<string, number> = {},
 	unifiedInjectionTokens: number | undefined = undefined,
+	resolveSessionParent: ResolveSessionParent | undefined = undefined,
 ): (
 	input: Record<string, never>,
 	output: { messages?: MessageWithParts[] },
@@ -1469,6 +1493,7 @@ export function createKnowledgeInjectorHook(
 					// budget (three-regime headroom split + unified allocator grant)
 					// as the architect path, clamped to the hard cap.
 					Math.min(effectiveBudget, DELEGATE_INJECT_HARD_CHAR_CAP),
+					resolveSessionParent,
 				);
 				return;
 			}

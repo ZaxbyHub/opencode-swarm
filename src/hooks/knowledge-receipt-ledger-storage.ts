@@ -290,9 +290,11 @@ async function syncParentDirectory(parent: string): Promise<void> {
 
 async function writeAll(
 	handle: Awaited<ReturnType<typeof open>>,
-	content: string,
+	content: string | Uint8Array,
 ): Promise<void> {
-	const bytes = Buffer.from(content, 'utf8');
+	// Bytes are not copied: a captured journal can have 128 MiB.
+	const bytes =
+		typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
 	let offset = 0;
 	while (offset < bytes.length) {
 		const { bytesWritten } = await handle.write(
@@ -791,7 +793,7 @@ async function renameWithRetry(
 
 export async function atomicWriteFsynced(
 	targetPath: string,
-	content: string,
+	content: string | Uint8Array,
 ): Promise<void> {
 	const parent = await validateMutationParent(targetPath);
 	await existingFileIdentity(targetPath);

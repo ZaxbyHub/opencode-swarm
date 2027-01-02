@@ -11,6 +11,7 @@ import {
 	validateAndCommitTerminalBatch,
 } from '../../src/hooks/knowledge-receipt-ledger.js';
 import { listReceiptArchiveFileNames } from '../../src/hooks/knowledge-receipt-ledger-storage.js';
+import { createIsolatedTestEnv } from './isolated-test-env.js';
 import { createSafeTestDir } from './safe-test-dir.js';
 
 const DAY_MS = 86_400_000;
@@ -25,7 +26,9 @@ export function resetReceiptFixture(): void {
 	while (cleanups.length > 0) cleanups.pop()?.();
 }
 
+/** A project whose home, data, cache and config folders are empty ones. */
 export function receiptProject(prefix: string): string {
+	cleanups.push(createIsolatedTestEnv().cleanup);
 	const fixture = createSafeTestDir(prefix);
 	cleanups.push(fixture.cleanup);
 	fs.mkdirSync(path.join(fixture.dir, '.git'));

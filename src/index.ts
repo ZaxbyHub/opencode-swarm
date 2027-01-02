@@ -3180,6 +3180,7 @@ async function initializeOpenCodeSwarm(
 				knowledgeConfig,
 				config.context_budget?.model_limits ?? {},
 				config.context_budget?.unified_injection_tokens,
+				prWorkflowSessionResolver.resolveParent,
 			)
 		: undefined;
 

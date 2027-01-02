@@ -141,7 +141,7 @@ export function planRetention(input: {
 		}
 		// Another session closed this phase after the row was written. Rows that
 		// carry a child session are released here, but not critical ones: those
-		// are gate rows until their own session closes the phase.
+		// are gate rows until their own session or its parent closes the phase.
 		const closedMs = Math.max(
 			phaseId === undefined ? 0 : (closes.byId.get(phaseId) ?? 0),
 			row.phase === undefined ? 0 : (closes.byLabel.get(row.phase) ?? 0),
