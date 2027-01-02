@@ -303,36 +303,83 @@ function payloadMac(
 		.digest('hex');
 }
 
-function appendCommitLog(id: string, serialized: string): void {
+function appendCommitLog(entry: {
+	id: string;
+	kind: 'commit' | 'pending' | 'pending-consumed';
+	serialized?: string;
+	token?: string;
+}): void {
 	const file = path.join(realHiveDir(), COMMIT_LOG);
 	fs.mkdirSync(path.dirname(file), { recursive: true });
-	fs.appendFileSync(file, `${JSON.stringify({ id, serialized })}\n`, {
-		mode: 0o600,
-	});
+	fs.appendFileSync(file, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
 }
 
-function registerPendingHead(id: string, token: string): void {
+function registerPendingHead(
+	id: string,
+	token: string,
+	serialized: string,
+): void {
+	appendCommitLog({ id, kind: 'pending', token, serialized });
 	pendingHeadTokens.set(id, token);
 }
 
-function hasRegisteredPendingHead(id: string, token: string): boolean {
-	return pendingHeadTokens.get(id) === token;
+function hasRegisteredPendingHead(
+	id: string,
+	token: string,
+	serialized: string,
+): boolean {
+	if (pendingHeadTokens.get(id) === token) return true;
+	try {
+		let pending = false;
+		for (const line of fs
+			.readFileSync(path.join(realHiveDir(), COMMIT_LOG), 'utf8')
+			.split('\n')) {
+			if (!line) continue;
+			const entry = JSON.parse(line) as {
+				id?: string;
+				kind?: string;
+				token?: string;
+				serialized?: string;
+			};
+			if (entry.id === id && entry.token === token) {
+				if (entry.kind === 'pending') pending = entry.serialized === serialized;
+				if (entry.kind === 'pending-consumed') pending = false;
+			}
+		}
+		return pending;
+	} catch {
+		return false;
+	}
+}
+
+function consumePendingHead(id: string, token: string): void {
+	appendCommitLog({ id, kind: 'pending-consumed', token });
+	if (pendingHeadTokens.get(id) === token) pendingHeadTokens.delete(id);
 }
 
 function hasRegisteredCommit(id: string, serialized: string): boolean {
 	try {
-		const lines = fs
+		let latest: string | null = null;
+		for (const line of fs
 			.readFileSync(path.join(realHiveDir(), COMMIT_LOG), 'utf8')
-			.split('\n');
-		return lines.some((line) => {
-			if (!line) return false;
+			.split('\n')) {
+			if (!line) continue;
 			try {
-				const entry = JSON.parse(line) as { id?: string; serialized?: string };
-				return entry.id === id && entry.serialized === serialized;
+				const entry = JSON.parse(line) as {
+					id?: string;
+					kind?: string;
+					serialized?: string;
+				};
+				if (
+					entry.id === id &&
+					(entry.kind === 'commit' || entry.kind === undefined)
+				)
+					latest = entry.serialized ?? null;
 			} catch {
 				return false;
 			}
-		});
+		}
+		return latest === serialized;
 	} catch {
 		return false;
 	}
@@ -361,17 +408,26 @@ function readHead(binding: AuthenticatedFileBinding): AuthenticatedHead | null {
 		const serialized = JSON.stringify(value);
 		const id = bindingId(binding);
 		let live = committedHeads.get(id);
-		if (!live && hasRegisteredCommit(id, serialized)) {
+		const isLatestCommit = hasRegisteredCommit(id, serialized);
+		if (isLatestCommit && (!live || live.serialized !== serialized)) {
 			live = { token: value.transactionToken, serialized };
 			rememberCommittedHead(id, value.transactionToken, serialized);
 		}
+		// A head is trusted when it is the latest writer-registered commit OR it is
+		// the live in-process committed head. The in-process registry is authoritative
+		// for the current process, so a head it holds stays trusted even if its log
+		// entry is later removed; after eviction (registry empty) only the latest
+		// commit qualifies, which keeps an older logged head from regaining authority.
+		const liveTrusted =
+			live !== undefined &&
+			live.token === value.transactionToken &&
+			live.serialized === serialized;
 		if (
-			!liveWriteTokens.has(value.transactionToken) ||
-			live?.token !== value.transactionToken ||
-			live.serialized !== serialized
+			(!isLatestCommit && !liveTrusted) ||
+			(liveWriteTokens.size > 0 && !liveWriteTokens.has(value.transactionToken))
 		) {
 			throw new Error(
-				'AUTHENTICATED_FILE_QUARANTINED: head lacks a writer-registered commit',
+				'AUTHENTICATED_FILE_QUARANTINED: bytes do not match authenticated head (head lacks a writer-registered commit)',
 			);
 		}
 		return value;
@@ -524,7 +580,13 @@ function recoverStagedPublicationsBody(
 	const head = headPath(binding);
 	const headsDir = path.dirname(head);
 	const headBase = path.basename(head);
-	const committed = readHead(binding);
+	let committed: AuthenticatedHead | null = null;
+	try {
+		committed = readHead(binding);
+	} catch {
+		// A log-first writer can leave the prior installed head superseded while
+		// its newer authenticated staged head is waiting for recovery.
+	}
 	const floor = committed?.counter ?? 0;
 	const stagedHeads = safeReaddirNames(headsDir)
 		.filter(
@@ -565,11 +627,38 @@ function recoverStagedPublicationsBody(
 
 	const top = stagedHeads[0]!;
 	const id = bindingId(binding);
+	const stagedSerialized = JSON.stringify(top.parsed);
+	const stagedKey = loadKey(binding.projectRoot, false);
+	const stagedMembers = paths.map((relativePath) => {
+		const target = path.join(binding.projectRoot, ...relativePath.split('/'));
+		const staged = top.parsed.token
+			? memberStagePath(target, top.parsed.token)
+			: target;
+		const absent = new Set(top.parsed.absent ?? []);
+		return {
+			path: relativePath,
+			bytes: absent.has(relativePath)
+				? null
+				: (readMember(staged) ?? readMember(target)),
+		};
+	});
+	const stagedMac =
+		stagedKey && /^[a-f0-9]{64}$/.test(top.parsed.mac)
+			? payloadMac(
+					stagedKey,
+					binding,
+					top.parsed.counter,
+					top.parsed.transactionToken,
+					stagedMembers,
+				)
+			: '';
 	if (
 		top.parsed.counter <= floor ||
 		!top.parsed.token ||
 		top.parsed.transactionToken !== top.parsed.token ||
-		!hasRegisteredPendingHead(id, top.parsed.token)
+		!stagedKey ||
+		stagedMac !== top.parsed.mac ||
+		!hasRegisteredPendingHead(id, top.parsed.token, stagedSerialized)
 	) {
 		// Stale or malformed staged head — drop it, keep the committed state.
 		try {
@@ -607,9 +696,10 @@ function recoverStagedPublicationsBody(
 	try {
 		liveWriteTokens.add(top.parsed.transactionToken);
 		const serialized = JSON.stringify(top.parsed);
-		appendCommitLog(id, serialized);
+		appendCommitLog({ id, kind: 'commit', serialized });
 		fs.renameSync(path.join(headsDir, top.name), head);
 		rememberCommittedHead(id, top.parsed.transactionToken, serialized);
+		consumePendingHead(id, token);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 	}
@@ -739,7 +829,6 @@ export async function writeAuthenticatedFiles(
 			};
 		}
 		const token = randomBytes(32).toString('hex');
-		registerPendingHead(bindingId(binding), token);
 		const absent = normalized
 			.filter((file) => file.bytes === null)
 			.map((file) => file.path);
@@ -764,10 +853,12 @@ export async function writeAuthenticatedFiles(
 			token,
 			absent,
 		};
+		const stagedSerialized = JSON.stringify(nextHead);
 		writeFsyncSync(
 			headStagePath(headPath(binding), token),
-			Buffer.from(`${JSON.stringify(nextHead)}\n`),
+			Buffer.from(`${stagedSerialized}\n`),
 		);
+		registerPendingHead(bindingId(binding), token, stagedSerialized);
 		// Commit: move staged members into place, then install the head. The head
 		// rename is the single commit point; a crash before it is recovered
 		// forward by recoverStagedPublications. Renames tolerate ENOENT because a
@@ -798,10 +889,10 @@ export async function writeAuthenticatedFiles(
 		try {
 			liveWriteTokens.add(token);
 			const serialized = JSON.stringify(nextHead);
+			appendCommitLog({ id: bindingId(binding), kind: 'commit', serialized });
 			fs.renameSync(headStagePath(headPath(binding), token), headPath(binding));
-			appendCommitLog(bindingId(binding), serialized);
 			rememberCommittedHead(bindingId(binding), token, serialized);
-			pendingHeadTokens.delete(bindingId(binding));
+			consumePendingHead(bindingId(binding), token);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 		} finally {
@@ -897,6 +988,10 @@ export function authenticateRecordBytes(
 ): void {
 	const binding = canonicalBinding(bindingInput);
 	const key = loadKey(binding.projectRoot, false);
+	if (key)
+		recoverStagedPublicationsBody(binding, [
+			relativePath.replaceAll('\\', '/'),
+		]);
 	const head = readHead(binding);
 	if (!head || !key) {
 		throw new Error(
@@ -927,11 +1022,11 @@ function commitRecordHeadBody(
 	bytes: Buffer,
 ): void {
 	const key = loadKey(binding.projectRoot, true)!;
+	const rel = relativePath.replaceAll('\\', '/');
+	recoverStagedPublicationsBody(binding, [rel]);
 	const prior = readHead(binding);
 	const counter = (prior?.counter ?? 0) + 1;
-	const rel = relativePath.replaceAll('\\', '/');
 	const token = randomBytes(32).toString('hex');
-	registerPendingHead(bindingId(binding), token);
 	liveWriteTokens.add(token);
 	const head: AuthenticatedHead = {
 		version: HEAD_VERSION,
@@ -941,12 +1036,19 @@ function commitRecordHeadBody(
 		mac: payloadMac(key, binding, counter, token, [{ path: rel, bytes }]),
 	};
 	try {
-		const serialized = JSON.stringify(head);
-		appendCommitLog(bindingId(binding), serialized);
-		writeAnyRootSync(headPath(binding), Buffer.from(`${serialized}\n`));
+		const serialized = JSON.stringify({ ...head, token, absent: [] });
+		const stagedHead = headStagePath(headPath(binding), token);
+		writeFsyncSync(stagedHead, Buffer.from(`${serialized}\n`));
+		registerPendingHead(bindingId(binding), token, serialized);
+		appendCommitLog({ id: bindingId(binding), kind: 'commit', serialized });
+		liveWriteTokens.add(token);
+		fs.renameSync(stagedHead, headPath(binding));
 		rememberCommittedHead(bindingId(binding), token, serialized);
+		consumePendingHead(bindingId(binding), token);
 	} finally {
-		pendingHeadTokens.delete(bindingId(binding));
+		if (!fs.existsSync(headStagePath(headPath(binding), token))) {
+			pendingHeadTokens.delete(bindingId(binding));
+		}
 	}
 }
 
@@ -1236,7 +1338,6 @@ export function writeAuthenticatedFilesSync(
 			}
 		}
 		const transactionToken = randomBytes(32).toString('hex');
-		registerPendingHead(bindingId(binding), transactionToken);
 		liveWriteTokens.add(transactionToken);
 		const nextHead: AuthenticatedHead = {
 			version: HEAD_VERSION,
@@ -1256,15 +1357,21 @@ export function writeAuthenticatedFilesSync(
 		};
 		try {
 			const serialized = JSON.stringify(nextHead);
-			appendCommitLog(bindingId(binding), serialized);
-			writeAnyRootSync(headPath(binding), Buffer.from(`${serialized}\n`));
+			const stagedHead = headStagePath(headPath(binding), transactionToken);
+			writeFsyncSync(stagedHead, Buffer.from(`${serialized}\n`));
+			registerPendingHead(bindingId(binding), transactionToken, serialized);
+			appendCommitLog({ id: bindingId(binding), kind: 'commit', serialized });
+			fs.renameSync(stagedHead, headPath(binding));
 			rememberCommittedHead(
 				bindingId(binding),
 				transactionToken,
 				JSON.stringify(nextHead),
 			);
+			consumePendingHead(bindingId(binding), transactionToken);
 		} finally {
-			pendingHeadTokens.delete(bindingId(binding));
+			if (!fs.existsSync(headStagePath(headPath(binding), transactionToken))) {
+				pendingHeadTokens.delete(bindingId(binding));
+			}
 		}
 	});
 }

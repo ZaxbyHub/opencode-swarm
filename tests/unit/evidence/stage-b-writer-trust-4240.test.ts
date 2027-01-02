@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { createHmac, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -88,6 +88,149 @@ describe('Stage-B authenticated writer trust', () => {
 		authenticatedFileInternals.committedHeads.clear();
 		authenticatedFileInternals.liveWriteTokens.clear();
 		expect(readAuthenticatedRecord(binding, rel)?.toString()).toBe('persisted');
+	});
+
+	test('promotes a registered staged publication after restart (R27)', async () => {
+		const { dir } = tests();
+		const binding = evidenceRecordBinding(dir, {
+			phase: '1',
+			recordFamily: 'restart-stage-test',
+			relativePath: rel,
+		});
+		await writeAuthenticatedRecord(binding, rel, Buffer.from('before'));
+		const member = path.join(dir, ...rel.split('/'));
+		const headDir = path.join(resolveHiveDataDir(), 'stage-b-evidence-heads');
+		const headFile = fs
+			.readdirSync(headDir)
+			.map((name) => path.join(headDir, name))
+			.find((file) => {
+				try {
+					return (
+						JSON.parse(fs.readFileSync(file, 'utf8')).binding?.recordFamily ===
+						'restart-stage-test'
+					);
+				} catch {
+					return false;
+				}
+			});
+		if (!headFile) throw new Error('head missing');
+		const oldHead = JSON.parse(fs.readFileSync(headFile, 'utf8')) as {
+			counter: number;
+			transactionToken: string;
+			mac: string;
+		};
+		const key = Buffer.from(
+			fs
+				.readFileSync(
+					path.join(resolveHiveDataDir(), 'stage-b-evidence-auth.key'),
+					'utf8',
+				)
+				.trim(),
+			'hex',
+		);
+		const token = randomBytes(32).toString('hex');
+		const nextBytes = Buffer.from('staged-after-restart');
+		const counter = oldHead.counter + 1;
+		const mac = createHmac('sha256', key)
+			.update(
+				JSON.stringify({
+					version: 1,
+					binding,
+					counter,
+					transactionToken: token,
+					entries: [{ path: rel, bytes: nextBytes.toString('base64') }],
+				}),
+			)
+			.digest('hex');
+		const stagedHead = {
+			version: 1,
+			counter,
+			binding,
+			transactionToken: token,
+			mac,
+			token,
+			absent: [],
+		};
+		fs.writeFileSync(`${member}.${token}.stage`, nextBytes);
+		fs.writeFileSync(`${headFile}.${token}.stage`, JSON.stringify(stagedHead));
+		const log = path.join(
+			resolveHiveDataDir(),
+			'stage-b-evidence-commit-log.jsonl',
+		);
+		fs.appendFileSync(
+			log,
+			`${JSON.stringify({ id: authenticatedFileInternals.bindingId(binding), kind: 'pending', token, serialized: JSON.stringify(stagedHead) })}\n`,
+		);
+		fs.unlinkSync(headFile);
+		authenticatedFileInternals.committedHeads.clear();
+		authenticatedFileInternals.liveWriteTokens.clear();
+		authenticatedFileInternals.pendingHeadTokens.clear();
+
+		expect(readAuthenticatedRecord(binding, rel)?.toString()).toBe(
+			'staged-after-restart',
+		);
+		expect(fs.existsSync(`${headFile}.${token}.stage`)).toBe(false);
+	});
+
+	test('recovers a durable commit logged before head installation (R28)', async () => {
+		const { dir } = tests();
+		const binding = evidenceRecordBinding(dir, {
+			phase: '1',
+			recordFamily: 'log-first-test',
+			relativePath: rel,
+		});
+		await writeAuthenticatedRecord(binding, rel, Buffer.from('before'));
+		const realRename = fs.renameSync;
+		const failInstall = spyOn(fs, 'renameSync').mockImplementation(((
+			from: fs.PathLike,
+			to: fs.PathLike,
+		) => {
+			if (
+				String(from).endsWith('.stage') &&
+				String(to).includes('stage-b-evidence-heads')
+			)
+				throw new Error('simulated head install crash');
+			return realRename(from, to);
+		}) as typeof fs.renameSync);
+		await expect(
+			writeAuthenticatedRecord(binding, rel, Buffer.from('after')),
+		).rejects.toThrow('simulated head install crash');
+		failInstall.mockRestore();
+		authenticatedFileInternals.committedHeads.clear();
+		authenticatedFileInternals.liveWriteTokens.clear();
+		authenticatedFileInternals.pendingHeadTokens.clear();
+		expect(readAuthenticatedRecord(binding, rel)?.toString()).toBe('after');
+	});
+
+	test('does not restore authority from an older logged head after eviction (R30)', async () => {
+		const { dir } = tests();
+		const binding = evidenceRecordBinding(dir, {
+			phase: '1',
+			recordFamily: 'rollback-test',
+			relativePath: rel,
+		});
+		await writeAuthenticatedRecord(binding, rel, Buffer.from('older'));
+		const headDir = path.join(resolveHiveDataDir(), 'stage-b-evidence-heads');
+		const headFile = fs
+			.readdirSync(headDir)
+			.map((name) => path.join(headDir, name))
+			.find((file) => {
+				try {
+					return (
+						JSON.parse(fs.readFileSync(file, 'utf8')).binding?.recordFamily ===
+						'rollback-test'
+					);
+				} catch {
+					return false;
+				}
+			});
+		if (!headFile) throw new Error('head missing');
+		const oldHead = fs.readFileSync(headFile, 'utf8');
+		await writeAuthenticatedRecord(binding, rel, Buffer.from('newer'));
+		fs.writeFileSync(headFile, oldHead);
+		authenticatedFileInternals.committedHeads.clear();
+		authenticatedFileInternals.liveWriteTokens.clear();
+		expect(() => readAuthenticatedRecord(binding, rel)).toThrow(/QUARANTINED/);
 	});
 
 	test('does not promote an unregistered staged transaction', async () => {

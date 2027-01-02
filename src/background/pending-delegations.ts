@@ -7739,6 +7739,43 @@ export async function recordDelegationIngestionResult(
 				if (records === null) return;
 				const current = findRecordForWrite(records, correlationId);
 				if (!current) return;
+				const registeredPendingOutcome =
+					success &&
+					current.ingestion?.state === 'claimed' &&
+					current.ingestion.claimToken === claimToken &&
+					options.outcome !== undefined &&
+					readRegisteredIngestionOutcome(directory, {
+						...current,
+						status: 'consumed',
+						ingestion: {
+							...current.ingestion,
+							state: 'consumed',
+							outcome: options.outcome,
+						},
+					}) === options.outcome;
+				if (
+					registeredPendingOutcome &&
+					current.ingestion?.state === 'claimed' &&
+					current.ingestion.claimToken === claimToken
+				) {
+					// Complete a retry after the outcome was logged but the consumed
+					// record append did not reach durable storage.
+					const now = options.now ?? Date.now();
+					const recovered: BackgroundDelegationRecord = {
+						...current,
+						status: 'consumed',
+						ingestion: {
+							...current.ingestion,
+							state: 'consumed',
+							updatedAt: now,
+							outcome: options.outcome!,
+						},
+						updatedAt: now,
+					};
+					appendRecord(directory, recovered);
+					result = recovered;
+					return;
+				}
 				if (
 					(success &&
 						current.status === 'consumed' &&
@@ -7886,8 +7923,9 @@ export async function recordDelegationIngestionResult(
 						priorHeadVerified = true;
 					}
 				}
-				appendRecord(directory, next);
 				if (success) {
+					// Register first. If the process stops before appendRecord, the retry
+					// sees the claimed record and can append the same outcome again.
 					appendRegisteredIngestionOutcome(
 						directory,
 						next,
@@ -7895,6 +7933,7 @@ export async function recordDelegationIngestionResult(
 						next.ingestion?.outcome ?? 'accepted',
 					);
 				}
+				appendRecord(directory, next);
 				if (resealsSettlement && priorHeadVerified) {
 					commitBackgroundSettlementHead(directory, next);
 				}
