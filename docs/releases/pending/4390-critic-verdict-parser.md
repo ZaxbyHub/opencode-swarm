@@ -12,4 +12,4 @@
 
 ### Known limits
 
-- As before this change, an answer can still read as `APPROVED` when a code fence is never closed before the rejection, when an unlabelled `REJECTED` is far above the end, or when it quotes a complete multi-line approved envelope. On OpenCode 2, the first two limits now also apply to an approval on the first or last line of a foreground answer.
+- As before this change, an answer can still read as `APPROVED` when a code fence is never closed before the rejection, when an unlabelled `REJECTED` is far above the end, when it quotes a complete multi-line approved envelope, or when OpenCode 1 cut a long answer that quotes the tag `</task_result>`. On OpenCode 2, the first two limits now also apply to an approval on the first or last line of a foreground answer.
