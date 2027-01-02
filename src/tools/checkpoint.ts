@@ -44,6 +44,7 @@ import {
 	isSpawnCwdUnreadable,
 } from '../utils/git-binary-missing-error.js';
 import { resolveGitExecutable } from '../utils/git-executable.js';
+import { refreshSyncSpawnClock } from '../utils/sync-spawn-clock.js';
 import {
 	isTransientSpawnError,
 	MAX_TRANSIENT_RETRIES,
@@ -572,19 +573,17 @@ function runGitBounded(
 	encoding: 'utf-8' | 'buffer',
 ): string | Buffer {
 	for (let attempt = 0; attempt < MAX_TRANSIENT_RETRIES; attempt++) {
-		const result = child_process.spawnSync(
-			_internals.resolveGitExecutable(),
-			args,
-			{
-				cwd,
-				encoding,
-				timeout: GIT_TIMEOUT_MS,
-				stdio: ['ignore', 'pipe', 'pipe'],
-				windowsHide: true,
-				maxBuffer: GIT_MAX_BUFFER_BYTES,
-				env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
-			},
-		);
+		const gitExecutable = _internals.resolveGitExecutable();
+		refreshSyncSpawnClock();
+		const result = child_process.spawnSync(gitExecutable, args, {
+			cwd,
+			encoding,
+			timeout: GIT_TIMEOUT_MS,
+			stdio: ['ignore', 'pipe', 'pipe'],
+			windowsHide: true,
+			maxBuffer: GIT_MAX_BUFFER_BYTES,
+			env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
+		});
 
 		if (result.error) {
 			const code = (result.error as NodeJS.ErrnoException).code;

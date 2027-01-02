@@ -13,6 +13,7 @@ import {
 import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
 import { mergeEnvForChild } from '../utils/bun-compat.js';
 import { resolveGitExecutableAsync } from '../utils/git-executable.js';
+import { refreshSyncSpawnClock } from '../utils/sync-spawn-clock.js';
 import { createSwarmTool } from './create-tool';
 
 const MAX_DIFF_LINES = 500;
@@ -187,6 +188,7 @@ export const diff: ReturnType<typeof createSwarmTool> = createSwarmTool({
 				fullDiffArgs.push('--', ...typedArgs.paths);
 			}
 
+			refreshSyncSpawnClock();
 			const numstatOutput = child_process.execFileSync(
 				gitExecutable,
 				numstatArgs,
@@ -307,6 +309,7 @@ export const diff: ReturnType<typeof createSwarmTool> = createSwarmTool({
 			// Helper: check if a ref:path exists using git cat-file -e
 			function fileExistsInRef(refPath: string): boolean {
 				try {
+					refreshSyncSpawnClock();
 					child_process.execFileSync(
 						gitExecutable,
 						['cat-file', '-e', refPath],

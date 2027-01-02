@@ -17,6 +17,7 @@ import {
 	resolveGitExecutable,
 } from '../utils/git-executable.js';
 import { warn } from '../utils/logger.js';
+import { refreshSyncSpawnClock } from '../utils/sync-spawn-clock.js';
 import {
 	isTransientSpawnError,
 	MAX_TRANSIENT_RETRIES,
@@ -100,6 +101,7 @@ const __spawnSyncSeam = {
 		},
 	): child_process.SpawnSyncReturns<string | Buffer> => {
 		const mergedEnv = mergeEnvForChild(options?.env, options?.envOverrides);
+		refreshSyncSpawnClock();
 		return getChildProcessSpawnSync()(cmd, args, {
 			...options,
 			env: mergedEnv as NodeJS.ProcessEnv | undefined,

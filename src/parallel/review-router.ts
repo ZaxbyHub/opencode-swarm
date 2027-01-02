@@ -4,6 +4,7 @@ import type {
 	ClassifiedChange,
 } from '../diff/semantic-classifier.js';
 import { resolveGitExecutableAsync } from '../utils/git-executable.js';
+import { refreshSyncSpawnClock } from '../utils/sync-spawn-clock.js';
 
 export type ReviewDepth = 'single' | 'double';
 
@@ -182,11 +183,16 @@ export async function computeSemanticClassifications(
 				try {
 					const remainingMs = analysisDeadline - Date.now();
 					if (remainingMs <= 0) break;
+					refreshSyncSpawnClock();
 					oldContent = execFileSync(gitExecutable, ['show', `HEAD:${file}`], {
 						cwd: directory,
 						encoding: 'utf-8',
 						stdio: ['ignore', 'pipe', 'pipe'],
-						timeout: Math.min(MAX_GIT_SHOW_TIMEOUT_MS, remainingMs),
+						// Read the clock again: the refresh takes time.
+						timeout: Math.max(
+							1,
+							Math.min(MAX_GIT_SHOW_TIMEOUT_MS, analysisDeadline - Date.now()),
+						),
 						maxBuffer: MAX_BYTES_FOR_AST,
 					});
 				} catch {

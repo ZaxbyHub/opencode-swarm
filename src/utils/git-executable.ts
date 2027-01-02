@@ -83,6 +83,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { advisoryWarn } from '../services/warning-buffer.js';
 import { type BunCompatSubprocess, bunSpawn } from './bun-compat.js';
+import { refreshSyncSpawnClock } from './sync-spawn-clock.js';
 
 /** Env var escape hatch — a blocked user can set this without editing files. */
 export const GIT_BINARY_ENV_VAR = 'OPENCODE_SWARM_GIT_BINARY';
@@ -402,6 +403,7 @@ function probeCandidate(
 
 	let result: SpawnSyncReturns<Buffer>;
 	try {
+		refreshSyncSpawnClock();
 		result = _internals.spawnSync(candidatePath, ['--version'], {
 			cwd: os.tmpdir(),
 			stdio: ['ignore', 'pipe', 'ignore'],

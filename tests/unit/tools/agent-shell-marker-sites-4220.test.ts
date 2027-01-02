@@ -139,6 +139,9 @@ const READ_ONLY: Record<string, Entry> = {
 	'src/workflow/coder-settlement.ts#probeBranchExists': { why: 'git show-ref' },
 	'src/workflow/coder-settlement.ts#deriveCommittedSettlementAuthorityIdentity':
 		{ why: 'git merge-base' },
+	'src/utils/sync-spawn-clock.ts#refreshSyncSpawnClock': {
+		why: 'cmd /d /c exit 0 runs no project code',
+	},
 };
 
 /**

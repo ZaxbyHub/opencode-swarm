@@ -35,6 +35,7 @@ import {
 } from '../utils/atomic-write';
 import { bunSpawnSync } from '../utils/bun-compat';
 import { assertProjectRoot } from '../utils/project-boundary';
+import { refreshSyncSpawnClock } from '../utils/sync-spawn-clock.js';
 
 /** Age gate: a temp older than this is "old". 30 min exceeds any legitimate
  * single bounded write (≤256 MiB + AV/rename-retry adds seconds), while still
@@ -158,6 +159,7 @@ export const _internals = {
 		// envOverrides=null deletes GIT_* redirectors (PRR-026): an inherited
 		// GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE would silently retarget the
 		// query at another repository.
+		refreshSyncSpawnClock();
 		const result = bunSpawnSync(
 			[
 				'git',

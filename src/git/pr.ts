@@ -8,6 +8,7 @@ import { resolveGhExecutable } from '../utils/gh-executable.js';
 import { resolveGitExecutable } from '../utils/git-executable.js';
 import { resolveGlabExecutable } from '../utils/glab-executable.js';
 import { warn } from '../utils/logger.js';
+import { refreshSyncSpawnClock } from '../utils/sync-spawn-clock.js';
 import {
 	isTransientSpawnError,
 	MAX_TRANSIENT_RETRIES,
@@ -88,6 +89,7 @@ export function ghExec(args: string[], cwd: string): string {
 	// src/utils/gh-executable.ts).
 	const ghBinary = _internals.resolveGhExecutable();
 	for (let attempt = 0; attempt < MAX_TRANSIENT_RETRIES; attempt++) {
+		refreshSyncSpawnClock();
 		const result = child_process.spawnSync(ghBinary, args, {
 			cwd,
 			encoding: 'utf-8',
@@ -158,6 +160,7 @@ const __spawnSyncSeam = {
 			...options?.envOverrides,
 			...agentChildEnvOverrides(),
 		});
+		refreshSyncSpawnClock();
 		return child_process.spawnSync(cmd, args, {
 			...options,
 			env: mergedEnv as NodeJS.ProcessEnv | undefined,

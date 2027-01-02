@@ -95,10 +95,6 @@ export async function deliver(
 ): Promise<void> {
 	const { state = 'completed', ...observerOptions } = options;
 	const tag = state === 'error' ? 'task_error' : 'task_result';
-	// Bun 1.3.14 on Windows ends a spawnSync at once with ETIMEDOUT when the last
-	// one is older than the time limit, and the record would be stale. This
-	// snapshot takes that error.
-	captureWorkspaceSnapshot(directory);
 	const observer = createBackgroundCompletionObserver({
 		config: { enabled: true },
 		directory,

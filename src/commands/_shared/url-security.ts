@@ -12,6 +12,7 @@ import {
 } from '../../providers/host-guards.js';
 import { mergeEnvForChild } from '../../utils/bun-compat';
 import { resolveGitExecutable } from '../../utils/git-executable.js';
+import { refreshSyncSpawnClock } from '../../utils/sync-spawn-clock.js';
 
 // Host/URL-component guards live in src/providers/host-guards.ts since issue
 // #2733 (shared with the forge provider layer without a circular import);
@@ -49,6 +50,7 @@ export const _internals = {
 		},
 	) => {
 		const mergedEnv = mergeEnvForChild(options?.env, options?.envOverrides);
+		refreshSyncSpawnClock();
 		return child_process.spawnSync(cmd, args, {
 			...options,
 			env: mergedEnv as NodeJS.ProcessEnv | undefined,

@@ -23,6 +23,7 @@ import {
 } from '../../utils/agent-shell-marker';
 import { mergeEnvForChild } from '../../utils/bun-compat';
 import { criticalWarn } from '../../utils/logger';
+import { refreshSyncSpawnClock } from '../../utils/sync-spawn-clock.js';
 
 // Runtime-portable equivalent of __dirname: works from both the TypeScript source
 // tree and the compiled ESM bundle in dist/, where Bun hardcodes the build-machine
@@ -233,6 +234,7 @@ function findRunnerBinary(): string | null {
 
 	// Check if available on PATH
 	try {
+		refreshSyncSpawnClock();
 		const result = spawnSync('where', ['swarm-sandbox-runner.exe'], {
 			windowsHide: true,
 			encoding: 'utf-8',
@@ -292,6 +294,7 @@ export function probe(): RunnerProbeResult {
 	}
 
 	try {
+		refreshSyncSpawnClock();
 		const result = _internals.spawnRunner(binary, ['--probe'], {
 			windowsHide: true,
 			encoding: 'utf-8',

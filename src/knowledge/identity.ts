@@ -9,6 +9,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import { getPlatformConfigDir } from '../hooks/knowledge-store.js';
 import { resolveGitExecutable } from '../utils/git-executable.js';
+import { refreshSyncSpawnClock } from '../utils/sync-spawn-clock.js';
 
 // ============================================================================
 // Types
@@ -66,6 +67,7 @@ export function deriveProjectHash(directory: string): string {
 		// Try to get git remote URL. Bounded with a timeout (Invariant 3 — no
 		// unbounded subprocess); a missing/hung remote falls back to the path.
 		const gitExecutable = resolveGitExecutable();
+		refreshSyncSpawnClock();
 		const remoteUrl = child_process
 			.execFileSync(gitExecutable, ['-C', '.', 'remote', 'get-url', 'origin'], {
 				cwd: directory,
@@ -148,6 +150,7 @@ const GIT_REMOTE_URL_MAX_BUFFER_BYTES = 64 * 1024;
 function getGitRemoteUrl(directory: string): string | undefined {
 	try {
 		const gitExecutable = resolveGitExecutable();
+		refreshSyncSpawnClock();
 		const remoteUrl = child_process
 			.execFileSync(gitExecutable, ['remote', 'get-url', 'origin'], {
 				cwd: directory,

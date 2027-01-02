@@ -42,6 +42,7 @@ import {
 } from '../../utils/arg-hash';
 import { resolveGitExecutable } from '../../utils/git-executable.js';
 import { stableCanonicalStringify } from '../../utils/stable-stringify';
+import { refreshSyncSpawnClock } from '../../utils/sync-spawn-clock.js';
 
 /**
  * Hashes tool arguments for repetition detection.
@@ -431,8 +432,10 @@ export function getLinkedGitWorktrees(dir: string): string[] {
 
 	const worktrees: string[] = [];
 	try {
+		const gitExecutable = resolveGitExecutable();
+		refreshSyncSpawnClock();
 		const output = execFileSync(
-			resolveGitExecutable(),
+			gitExecutable,
 			['worktree', 'list', '--porcelain'],
 			{
 				cwd: dir,

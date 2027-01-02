@@ -5,6 +5,7 @@ import { loadPluginConfigWithMeta } from '../config';
 import type { Plan } from '../config/plan-schema';
 import { appendCoreEventSync } from '../events/core-events.js';
 import { resolveGitExecutable } from '../utils/git-executable';
+import { refreshSyncSpawnClock } from '../utils/sync-spawn-clock.js';
 import { derivePlanIdentityHash } from './utils';
 
 /**
@@ -138,18 +139,16 @@ export function evaluateAutoCheckpoint(input: {
 function resolveHead(directory: string): string | null {
 	let result: child_process.SpawnSyncReturns<string>;
 	try {
-		result = _internals.spawnSync(
-			resolveGitExecutable(),
-			['rev-parse', 'HEAD'],
-			{
-				cwd: directory,
-				encoding: 'utf-8',
-				timeout: GIT_PROBE_TIMEOUT_MS,
-				maxBuffer: GIT_PROBE_MAX_BUFFER_BYTES,
-				stdio: ['ignore', 'pipe', 'pipe'],
-				windowsHide: true,
-			},
-		);
+		const gitExecutable = resolveGitExecutable();
+		refreshSyncSpawnClock();
+		result = _internals.spawnSync(gitExecutable, ['rev-parse', 'HEAD'], {
+			cwd: directory,
+			encoding: 'utf-8',
+			timeout: GIT_PROBE_TIMEOUT_MS,
+			maxBuffer: GIT_PROBE_MAX_BUFFER_BYTES,
+			stdio: ['ignore', 'pipe', 'pipe'],
+			windowsHide: true,
+		});
 	} catch {
 		return null;
 	}

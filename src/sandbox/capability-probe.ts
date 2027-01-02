@@ -16,6 +16,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { warn } from '../utils/logger';
+import { refreshSyncSpawnClock } from '../utils/sync-spawn-clock.js';
 import {
 	BWRAP_NAMESPACE_SMOKE_ARGS,
 	_internals as bwrapInternals,
@@ -861,6 +862,7 @@ function probeWindows(): SandboxCapability {
 	// environment-restriction executor (weak sandbox).
 	try {
 		const cmdBinary = resolveWindowsCommandProcessorBinary();
+		refreshSyncSpawnClock();
 		const result = _internals.spawnSync(cmdBinary, ['/c', 'echo', 'ok'], {
 			windowsHide: true,
 			encoding: 'utf-8',

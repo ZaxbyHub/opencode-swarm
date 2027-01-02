@@ -10,6 +10,7 @@ import {
 	containsControlChars,
 	containsPathTraversal,
 } from '../utils/path-security';
+import { refreshSyncSpawnClock } from '../utils/sync-spawn-clock.js';
 import { createSwarmTool } from './create-tool';
 
 // ============ Constants ============
@@ -444,6 +445,7 @@ export const git_blame: ReturnType<typeof tool> = createSwarmTool({
 		}
 
 		// Execute git blame with array-form spawnSync (Invariant 3)
+		refreshSyncSpawnClock();
 		const result = child_process.spawnSync(gitExecutable, gitArgs, {
 			cwd: directory,
 			encoding: 'utf-8',
