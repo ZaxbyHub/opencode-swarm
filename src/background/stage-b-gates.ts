@@ -177,7 +177,7 @@ function refuseCriticAnswer(
 		role === 'critic' || role === 'critic_sounding_board'
 			? `a new ${role} run`
 			: 'a new run';
-	const answer = supervisor ? '"verdict": "APPROVE"' : 'VERDICT: APPROVED';
+	const answer = supervisor ? '{"verdict": "APPROVE"}' : 'VERDICT: APPROVED';
 	return {
 		ok: false,
 		consumed: true,

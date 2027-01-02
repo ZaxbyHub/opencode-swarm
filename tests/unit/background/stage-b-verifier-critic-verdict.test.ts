@@ -116,7 +116,7 @@ describe('#4391 AC2: a verifier answer that is not positive is no gate proof', (
 			const notice = await expectRefused(role, answer, named);
 			expect(notice).toContain(
 				role === SUPERVISOR
-					? 'a new run that returns "verdict": "APPROVE"'
+					? 'a new run that returns {"verdict": "APPROVE"}'
 					: 'a new run that returns VERDICT: APPROVED',
 			);
 			// The texts of the other critics are not for these roles.
