@@ -3191,7 +3191,7 @@ function repairUncertaintyUnavailable(
 		)
 		.join(', ');
 	const others = uncertainties.length - MAX_NAMED_BLOCKS;
-	const detail = `receipt authority pending re-evaluation for repaired phase/session scope: ${scoped}${others > 0 ? ` and ${others} more` : ''}`;
+	const detail = `receipt authority pending re-evaluation for repaired phase/session scope: ${scoped}${others > 0 ? ` and ${others} more` : ''}. In each of these sessions, as architect, run repair_knowledge_receipt_ledger for the phase and then the knowledge_recall that it names`;
 	// #3767: pending re-evaluation is a deterministic policy state, not store
 	// unavailability — the block clears only via the repair re-evaluation flow.
 	return {
@@ -3955,6 +3955,7 @@ async function replaceCorruptJournal(
 		...(otherScopes.length > 0
 			? [
 					`The other dropped lines held open critical directives, or an older repair block, of: ${blockedScopes.text}. Each of these phases is blocked for its session until that session runs repair_knowledge_receipt_ledger for the phase and then the knowledge_recall that it names`,
+					'An ended session needs no action, because its block stops no other session. If such a block must go, use operation release_ended_session of the same tool',
 				]
 			: []),
 		...(open.unnumbered.length > 0
@@ -5510,9 +5511,11 @@ export async function queryLiveMemberships(
 		 */
 		archived?: { trace_ids?: readonly string[] };
 		/**
-		 * For a reader that only lists directives: return the rows that exist,
-		 * although a repair block says that others can be missing. A gate must
-		 * never set this.
+		 * For a caller that needs only the rows that exist: return them, although
+		 * a repair block says that others can be missing. These are the reviewer
+		 * list, the check of the injector that its cached rows still exist, and
+		 * the recording of an answer to a named receipt. A gate must never set
+		 * this.
 		 */
 		ignore_repair_blocks?: boolean;
 	} = {},

@@ -770,9 +770,14 @@ not listed, because no gate reads them.
 `dropped_scopes_total` counts all of them. In each of these sessions, the architect runs
 the repair tool for the phase and then the `knowledge_recall` that it names. Until then,
 the knowledge application gate in `enforce` mode also refuses the high-risk tools of
-that session in every phase. Answers that a delegate only gives in its text are not
-recorded in that time when its receipts belong to that session; `knowledge_receipt` still
-works. Reviewers still get the directives of all sessions.
+that session in every phase, and names the session, the phase and these two steps. It
+never refuses the repair tool or `knowledge_recall` because of a block. The command
+`/swarm reset-session` releases nothing for a blocked session and names the same steps.
+An ended session needs no action, because its block stops no other session.
+
+A blocked session still gets its directives, and answers to receipts that exist are still
+recorded: with `knowledge_receipt`, as a marker of the architect, or in the text of a
+delegate. Reviewers still get the directives of all sessions.
 
 One repair can set up to 5,000 such blocks. If it needs more, it refuses, changes no
 receipt file, and names the first 20 phases. All receipt gates then stay shut until an

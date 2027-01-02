@@ -90,6 +90,12 @@ export const HIGH_RISK_TOOLS = new Set([
 	'skill_retire',
 ]);
 
+/** The tools that end a repair block, so a block must never deny them. */
+const REPAIR_BLOCK_REMEDY_TOOLS = new Set([
+	'repair_knowledge_receipt_ledger',
+	'knowledge_recall',
+]);
+
 const DEFAULT_MAX_GATE_DENIALS = 5;
 const DEFAULT_GATE_STALENESS_MS = 600_000; // 10 minutes
 
@@ -308,8 +314,12 @@ export async function knowledgeApplicationGateBefore(
 	});
 	if (!receiptState.ok) {
 		if (config.mode === 'enforce') {
+			// A rule of the ledger refuses, for example because of a repair block.
+			// Its detail names the step that ends this state.
+			const byRule = receiptState.code === 'receipt_policy_rejected';
+			if (byRule && REPAIR_BLOCK_REMEDY_TOOLS.has(toolName)) return;
 			throw new Error(
-				`KNOWLEDGE_ENFORCE_GATE_DENY: receipt authority unavailable (${receiptState.code}); refusing to infer acknowledgment from diagnostics`,
+				`KNOWLEDGE_ENFORCE_GATE_DENY: receipt authority unavailable (${receiptState.code}); refusing to infer acknowledgment from diagnostics${byRule ? `. ${receiptState.detail}` : ''}`,
 			);
 		}
 		void writeWarnEvent(directory, {
@@ -608,6 +618,8 @@ export async function knowledgeApplicationTransformScan(
 		archived: {
 			trace_ids: acks.flatMap((ack) => (ack.trace_id ? [ack.trace_id] : [])),
 		},
+		// A marker names one existing row. The gate stays shut without this.
+		ignore_repair_blocks: true,
 	});
 	if (!live.ok) {
 		warn(

@@ -140,6 +140,9 @@ describe('a phase of a session whose directives another repair dropped (#4386)',
 		expect(repaired.dropped_scopes_total).toBe(2);
 		expect(repaired.salvage_note).toContain('session "session-2", phase');
 		expect(repaired.salvage_note).toContain(
+			'An ended session needs no action, because its block stops no other session. If such a block must go, use operation release_ended_session',
+		);
+		expect(repaired.salvage_note).toContain(
 			'What the damaged line held is not known',
 		);
 		// The text is cut, the block is not.
@@ -269,7 +272,7 @@ describe('the recall that ends such a block (#4386)', () => {
 		const refused = refusal(
 			await queryLiveMemberships(directory, { session_id: OTHER }),
 		);
-		expect(refused.length).toBeLessThan(300);
+		expect(refused.length).toBeLessThan(400);
 		const proof = await proofFor(directory, OTHER, '1');
 		expect(await recall(directory, proof, OTHER)).toMatchObject({ total: 1 });
 		expect(foreignBlocks(directory)).toEqual([]);

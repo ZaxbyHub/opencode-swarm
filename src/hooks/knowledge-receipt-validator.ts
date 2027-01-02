@@ -287,6 +287,8 @@ export async function validateReceipt(
 		session_id: ctx.session_id,
 		include_terminal: true,
 		grace_days: ctx.grace_days,
+		// Describes the trace that was just answered, so a block does not matter.
+		ignore_repair_blocks: true,
 	});
 	const memberships = queried.ok
 		? queried.memberships.filter(

@@ -20,6 +20,13 @@
   reads them.
 - **Reviewer lists**: the block of one session no longer hides the open directives of
   other sessions from the reviewer of a phase with the same label.
+- **Work in a blocked session**: the session gets its directives without a new receipt in
+  each turn. Markers of the architect and answers in the text of a delegate are recorded
+  too. Before, each turn added the same receipts again and these answers were lost, also
+  after the session's own repair.
+- **Refusals that name the way out**: the knowledge application gate in `enforce` mode
+  and `/swarm reset-session` now name the blocked session, the phase, and the repair and
+  recall that end the block. The gate never refuses these two tools because of a block.
 - **Release of an ended session**: `operation: release_ended_session` of the repair tool
   ends the block of a session that can make no recall any more. It needs a substantive
   reason, which the journal keeps with the releasing session and the time.
