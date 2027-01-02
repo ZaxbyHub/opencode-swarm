@@ -149,6 +149,8 @@ tests/unit/memory/sqlite-provider-write-embedding.test.ts: 1
 tests/unit/plan/ledger-sqlite-store.test.ts: 1
 tests/unit/retention/close-sidecars-2483.test.ts: 1
 tests/unit/retention/sweep-2483.test.ts: 1
+# APPROVED-NEW: tests/unit/scope/scope-lost-db-retired-shadow-4293.test.ts: 1
+tests/unit/scope/scope-lost-db-retired-shadow-4293.test.ts: 1
 tests/unit/scripts/check-retention-registry-db-seam.test.ts: 1
 tests/unit/services/diagnose-swarm-db.test.ts: 1
 tests/unit/session/restart-policy-reconciliation.test.ts: 5

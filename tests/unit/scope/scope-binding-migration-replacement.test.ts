@@ -14,6 +14,7 @@ import {
 	replaceExistingScopeDeclaration,
 	resolveAuthorizedScopeBindingDetailed,
 } from '../../../src/scope/scope-persistence';
+import { seedEmptyDenyLedger } from '../../helpers/scope-deny-ledger';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const roots: string[] = [];
@@ -118,6 +119,7 @@ describe('scope binding migration and declaration replacement', () => {
 			path.join(directory, '.swarm', 'scopes', `binding-1.1-${ownerHash}.json`),
 			JSON.stringify(weak),
 		);
+		seedEmptyDenyLedger(directory);
 
 		const resolution = resolveAuthorizedScopeBindingDetailed({
 			directory,

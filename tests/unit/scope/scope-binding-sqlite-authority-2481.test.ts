@@ -23,6 +23,7 @@ import {
 	writeScopeBindingToDisk,
 } from '../../../src/scope/scope-persistence';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
+import { seedEmptyDenyLedger } from '../../helpers/scope-deny-ledger';
 
 const cleanups: Array<() => void> = [];
 
@@ -30,6 +31,7 @@ function fixture(): { directory: string; plan: Plan } {
 	const created = createSafeTestDir('scope-sqlite-auth-2481-');
 	cleanups.push(created.cleanup);
 	fs.mkdirSync(path.join(created.dir, '.swarm', 'scopes'), { recursive: true });
+	seedEmptyDenyLedger(created.dir);
 	return {
 		directory: created.dir,
 		plan: {
@@ -158,7 +160,6 @@ describe('scope binding SQLite authority cutover (#2481)', () => {
 			true,
 		);
 	});
-
 	test('a durable revocation overrides a stale same-process cache entry', async () => {
 		const { directory, plan } = fixture();
 		const binding = declarationBinding(directory, plan);
@@ -206,7 +207,6 @@ describe('scope binding SQLite authority cutover (#2481)', () => {
 			}),
 		).toBeNull();
 	});
-
 	test('valid legacy declaration imports once and archives the source after commit', () => {
 		const { directory, plan } = fixture();
 		const binding = declarationBinding(directory, plan);
