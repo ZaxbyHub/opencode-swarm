@@ -754,11 +754,13 @@ each other phase and session that needs it:
   have different phase numbers, each close that could see an open one counts.
 - An older repair block was in the dropped lines. It keeps its `repair_id`.
 
-A dropped receipt with the answer `violated` or `contradicted` and no later `applied`
-also stays in the new journal, with the time of its answer. So an older `applied` of
-the same directive does not close the phase after the recall. As before the damage, it
-needs a later `applied` or an authorized override, also in the session that ran the
-repair. `salvage_note` gives the number of these receipts.
+A dropped critical receipt with the answer `violated` or `contradicted` and no later
+`applied` also stays in the new journal, with the time of its answer. So an older
+`applied` of the same directive does not close the phase after the recall. As before the
+damage, it needs a later `applied` or an authorized override, also in the session that
+ran the repair. `salvage_note` gives the number of these receipts. Receipts of lane
+children with a known parent and receipts without a phase number do not stay. Lines
+from an old copy of the journal replace no newer answer and no archived receipt.
 
 The repair uses only dropped lines with a valid hash and payload of their own. Answered
 and closed directives set no block, and lane children with a known parent get none.

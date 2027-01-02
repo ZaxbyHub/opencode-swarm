@@ -3512,6 +3512,24 @@ function replayDropped(state: LedgerState, record: JournalRecord): void {
 	}
 }
 
+/**
+ * A replayed row with the answer that counts. Dropped lines can be from an old
+ * copy of the journal, and they never replace a newer answer that is kept. Only an
+ * authorized transition replaces an answer, so a kept one always wins. Else the
+ * later answer counts.
+ */
+function withKeptAnswer(
+	row: ReceiptMembership,
+	kept: ReceiptMembership | undefined,
+): ReceiptMembership {
+	const { terminal } = row;
+	if (!terminal || !kept?.terminal) return row;
+	const keptWins =
+		kept.terminal.authorized_transition !== undefined ||
+		kept.terminal.committed_at > terminal.committed_at;
+	return keptWins ? { ...row, terminal: kept.terminal } : row;
+}
+
 /** A session with open critical directives that name no phase number. */
 type UnnumberedScope = Omit<DroppedScope, 'phase'> & { phase?: string };
 
@@ -3545,8 +3563,19 @@ function openDroppedScopes(
 			directives: Map<string, ReceiptMembership[]>;
 		}
 	>();
-	for (const row of before.memberships.values()) {
-		if (!isGateRow(row)) continue;
+	for (const replayed of before.memberships.values()) {
+		if (!isGateRow(replayed)) continue;
+		// Only settled receipts go to an archive file, so this is an old copy of one.
+		const archived = before.archives?.views.some(
+			(view) =>
+				(view.revisions.get(archiveKey(replayed)) ?? -1) >=
+				(replayed.archive_revision ?? 0),
+		);
+		if (archived) continue;
+		const row = withKeptAnswer(
+			replayed,
+			kept.memberships.get(keyOf(replayed.trace_id, replayed.entry_id)),
+		);
 		// A close finds a row by its phase number or by its label, and the two can
 		// name different phases.
 		const labelId = extractPhaseIdFromLabel(row.phase);
@@ -3615,20 +3644,9 @@ function openDroppedScopes(
 function carryOver(
 	kept: LedgerState,
 	before: LedgerState,
-	archives: ReceiptArchives,
 	row: ReceiptMembership,
 ): void {
-	// A live row must be newer than an archived row with the same key.
-	const archived = Math.max(
-		-1,
-		...archives.views.map((view) => view.revisions.get(archiveKey(row)) ?? -1),
-	);
-	kept.memberships.set(keyOf(row.trace_id, row.entry_id), {
-		...row,
-		...(archived >= (row.archive_revision ?? 0)
-			? { archive_revision: archived + 1 }
-			: {}),
-	});
+	kept.memberships.set(keyOf(row.trace_id, row.entry_id), row);
 	if (row.origin === 'legacy') kept.legacyTraceRegistry.add(row.trace_id);
 	// No parent was proven for its session before the damage. The records that
 	// showed this can be dropped, and then a parent's close would settle the row.
@@ -3944,7 +3962,7 @@ async function replaceCorruptJournal(
 		);
 	}
 	if (open.violations.size > 0) {
-		for (const row of open.violations) carryOver(fresh, before, archives, row);
+		for (const row of open.violations) carryOver(fresh, before, row);
 		({ fresh, checkpointLine } = startFrom(fresh));
 	}
 	const checkpointBytes = Buffer.byteLength(checkpointLine, 'utf8');

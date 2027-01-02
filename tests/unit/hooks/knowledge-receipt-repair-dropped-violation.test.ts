@@ -8,7 +8,6 @@ import * as fs from 'node:fs';
 import { closeAllProjectDbs } from '../../../src/db/project-db.js';
 import {
 	_internals,
-	commitPhaseClosed,
 	queryLiveMemberships,
 	type ReceiptMembership,
 } from '../../../src/hooks/knowledge-receipt-ledger.js';
@@ -19,8 +18,10 @@ import {
 	damage,
 	foreignBlocks,
 	journalLines,
+	receipt,
 	showDamaged,
 	showOpen,
+	tick,
 	writeLines,
 } from '../../helpers/receipt-foreign-block-4386.js';
 import {
@@ -64,12 +65,6 @@ afterEach(() => {
 	resetReceiptFixture();
 });
 
-/** Every later write gets a later time. */
-function tick(): void {
-	const base = _internals.nowMs();
-	_internals.nowMs = () => base + 1_000;
-}
-
 const ask = (directory: string, session: string, trace_id: string) =>
 	showOpen(directory, session, {
 		trace_id,
@@ -86,18 +81,6 @@ const answer = async (
 	await answerAs(directory, session, trace, outcome, LESSON);
 	tick();
 };
-
-/** The receipt of one trace, with all that the store has about it. */
-const receipt = (
-	directory: string,
-	trace_id: string,
-): ReceiptMembership | undefined =>
-	JSON.parse(
-		fs.readFileSync(
-			receiptFile(directory, 'knowledge-receipts-v2.snapshot.json'),
-			'utf8',
-		),
-	).memberships.find((row: ReceiptMembership) => row.trace_id === trace_id);
 
 /** `first` is answered `applied` and kept. `second` is dropped. */
 async function twoReceipts(directory: string, session: string): Promise<void> {
@@ -403,25 +386,6 @@ describe('the store that holds the violation (#4386)', () => {
 		writeLines(directory, [...journalLines(directory), '#']);
 		unwrap(await repair(directory));
 		expect(receipt(directory, 'old')).toEqual(violated);
-	});
-
-	test('a receipt that is also in an archive file is newer than that one', async () => {
-		const directory = receiptProject('receipt-4386-archived-');
-		await ask(directory, OTHER, 'second');
-		const open = journalLines(directory).at(-1) as string;
-		await answer(directory, OTHER, 'second');
-		const violated = journalLines(directory).at(-1) as string;
-		unwrap(await commitPhaseClosed(directory, PHASE, OTHER, undefined, 1));
-		await settle(directory, 400);
-		expect(receipt(directory, 'second')).toBeUndefined();
-		// A second writer added the same receipt to an old copy of the journal.
-		writeLines(directory, [...journalLines(directory), open, violated]);
-		unwrap(await repair(directory));
-		await settle(directory, 1);
-		expect(receipt(directory, 'second')).toMatchObject({
-			archive_revision: 1,
-			terminal: { outcome: 'violated' },
-		});
 	});
 
 	test('a violation that does not fit the size limit refuses the repair', async () => {

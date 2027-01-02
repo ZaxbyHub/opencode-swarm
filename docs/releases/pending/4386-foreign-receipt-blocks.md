@@ -9,10 +9,12 @@
   phase and made the `knowledge_recall` that the tool names, and its critical directives
   are answered. This replaces the statement in the notes of #4364 that these directives
   no longer block.
-- **Dropped violations**: a dropped receipt with the answer `violated` or `contradicted`
-  and no later `applied` stays in the new journal, with the time of its answer. So an
-  older `applied` of the same directive does not close the phase. It needs a later
-  `applied` or an authorized override, also in the session that ran the repair.
+- **Dropped violations**: a dropped critical receipt with the answer `violated` or
+  `contradicted` and no later `applied` stays in the new journal, with the time of its
+  answer. So an older `applied` of the same directive does not close the phase. It needs
+  a later `applied` or an authorized override, also in the session that ran the repair.
+  This does not include receipts of lane children with a known parent, receipts without
+  a phase number, and old copies of receipts that have a newer answer or are archived.
 - **Older repair blocks**: a block whose record was in the dropped lines now stays, with
   the same `repair_id`.
 - **The result of the repair**: `dropped_scopes` now lists only phases that the repair

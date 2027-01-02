@@ -1,6 +1,7 @@
 /** Blocks that a repair sets for other sessions (#4386). */
 import * as fs from 'node:fs';
 import {
+	_internals,
 	type CommitDisplayedMembershipInput,
 	type ReceiptMembership,
 	type ReceiptOutcome,
@@ -46,6 +47,24 @@ export async function answerAs(
 	);
 	if (result.committed.length !== 1) throw new Error(JSON.stringify(result));
 }
+
+/** Every later write gets a later time. */
+export function tick(ms = 1_000): void {
+	const base = _internals.nowMs();
+	_internals.nowMs = () => base + ms;
+}
+
+/** The live receipt of one trace, with all that the store has about it. */
+export const receipt = (
+	directory: string,
+	trace_id: string,
+): ReceiptMembership | undefined =>
+	JSON.parse(
+		fs.readFileSync(
+			receiptFile(directory, 'knowledge-receipts-v2.snapshot.json'),
+			'utf8',
+		),
+	).memberships.find((row: ReceiptMembership) => row.trace_id === trace_id);
 
 export const journalLines = (directory: string): string[] =>
 	readJournal(directory).toString('utf8').trimEnd().split('\n');
