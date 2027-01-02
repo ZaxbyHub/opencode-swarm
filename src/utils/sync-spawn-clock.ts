@@ -6,9 +6,9 @@
  * synchronous child process with a limit. A call that directly follows another
  * synchronous spawn has its full limit without it.
  *
- * The refresh must start a process. A spawn that fails before that (for
- * example with a `cwd` that is not a directory) repairs only a pause shorter
- * than the limit of the next call. The 1 ms limit ends the process at once, so
+ * The refresh must start a process. A spawn with a `cwd` that is not a
+ * directory starts none and repairs only a pause shorter than the limit of the
+ * next call. A spawn of a missing executable repairs nothing. The 1 ms limit ends the process at once, so
  * the refresh does not wait for it (about 4 ms instead of the full run).
  */
 
