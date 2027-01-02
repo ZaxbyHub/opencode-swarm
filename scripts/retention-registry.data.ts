@@ -2757,12 +2757,12 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 	{
 		id: 'knowledge-receipts-v2',
 		category: 6,
-		pathGrammar: '.swarm/knowledge-receipts-v2.jsonl (+ .snapshot.json + -archive.jsonl + -archive.N.jsonl for N ≥ 2 + -quarantine.json + -quarantine.<sha256>.jsonl + .lock)',
+		pathGrammar: '.swarm/knowledge-receipts-v2.jsonl (+ .snapshot.json + -archive.jsonl + -archive.N.jsonl for N ≥ 2 + -quarantine.json + -quarantine.<sha256>.jsonl + .lock + .lock-recovery.db + .lock.<uuid>.recovering)',
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/hooks/knowledge-receipt-ledger-storage.ts', 'src/hooks/knowledge-receipt-archive.ts', 'src/hooks/knowledge-receipt-quarantine.ts'],
 		writerCitations: [
-			'src/hooks/knowledge-receipt-ledger-storage.ts:737 appendFsynced (dev/ino identity checks)',
-			'src/hooks/knowledge-receipt-ledger-storage.ts:794 atomicWriteFsynced (snapshot, checkpoint, newest archive file, quarantine index and capture file)',
+			'src/hooks/knowledge-receipt-ledger-storage.ts:980 appendFsynced (dev/ino identity checks)',
+			'src/hooks/knowledge-receipt-ledger-storage.ts:1037 atomicWriteFsynced (snapshot, checkpoint, newest archive file, quarantine index and capture file)',
 			'src/hooks/knowledge-receipt-archive.ts:667 writeArchivePlan (archive files, through an injected atomic writer)',
 			'src/hooks/knowledge-receipt-quarantine.ts:219 captureCorruptJournal (capture file, then the index)',
 			'src/hooks/knowledge-receipt-ledger.ts:3918 commitDisplayedMembership',
@@ -2791,8 +2791,8 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			citation: 'src/hooks/knowledge-receipt-ledger.ts:419-446; src/hooks/knowledge-receipt-quarantine.ts:27-28; src/hooks/knowledge-receipt-retention.ts:120 planRetention',
 		},
 		readBound: { pattern: 'indexed', bound: 'journal ≤32 MiB; each archive file ≤10000 records / 16 MiB, full files parsed once per process; repair reads a journal ≤128 MiB', sync: true, citation: 'src/hooks/knowledge-receipt-ledger.ts:419-446' },
-		lockModel: 'custom receipt lock with stale-owner recovery (LOCK_TIMEOUT 500 ms, uninitialized-lock reclamation 30 s)',
-		crashBehavior: 'fsynced append + identity checks; partial tail quarantined + truncated; snapshot failure never fails the commit; a killed write can leave one <target>.<pid>.<uuid>.tmp file, up to 128 MiB for a capture, which the capture limit does not count and /swarm close moves to .swarm/quarantine/ only when it is stale, its target file exists and git confirms that it is not tracked; otherwise it stays and is reported',
+		lockModel: 'custom receipt lock with stale-owner recovery (LOCK_TIMEOUT 500 ms, uninitialized-lock reclamation 30 s). Only the holder of an open SQLite write transaction on .lock-recovery.db may recover (#4388); nobody deletes that empty file, and without SQLite the recovery has no such protection',
+		crashBehavior: 'a process killed during a lock recovery can leave one .lock.<uuid>.recovering file; a later receipt call deletes it after 30 s, at most 16 for each call, when its owner is dead (#4388); fsynced append + identity checks; partial tail quarantined + truncated; snapshot failure never fails the commit; a killed write can leave one <target>.<pid>.<uuid>.tmp file, up to 128 MiB for a capture, which the capture limit does not count and /swarm close moves to .swarm/quarantine/ only when it is stale, its target file exists and git confirms that it is not tracked; otherwise it stays and is reported',
 		closePolicy: 'close may copy for forensics but NEVER deletes live or archived receipts, numbered archive files included (#2031, #4328)',
 		closeArrayMembership: {
 			'knowledge-receipts-v2.jsonl': 'archive-only',

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import {
+	link,
 	lstat,
 	mkdir,
 	open,
@@ -11,6 +12,8 @@ import {
 	stat,
 } from 'node:fs/promises';
 import * as path from 'node:path';
+import { classifyDbWriteError } from '../db/db-errors.js';
+import { loadDatabaseCtor } from '../db/sqlite-loader.js';
 import { assertProjectRoot } from '../utils/project-boundary.js';
 import { validateSwarmPath } from './utils.js';
 
@@ -22,6 +25,12 @@ const LOCK_TIMEOUT_MS = 500;
 // probes, and retry waits of an acquisition. Individual probes cannot multiply
 // the lock budget. A release has its own budget of the same length.
 const UNINITIALIZED_LOCK_STALE_MS = 30_000;
+// #4388: a recovery may have judged a lock file that took longer than this to
+// write, so its creator gives it up. It must stay well below the limit above.
+const LOCK_CREATION_LIMIT_MS = UNINITIALIZED_LOCK_STALE_MS / 2;
+const MAX_LEFTOVERS_PER_CALL = 16;
+const RECOVERY_LEFTOVER_PATTERN =
+	/^knowledge-receipts-v2\.lock\.[0-9a-f-]{36}\.recovering$/;
 const PROC_STATE_READ_TIMEOUT_MS = 25;
 const MAX_ABANDONED_LOCKS = 32;
 
@@ -40,6 +49,8 @@ export interface ReceiptLedgerPaths {
 	archive: string;
 	quarantine: string;
 	lockTarget: string;
+	/** #4388: see `takeRecoveryRight`. Nothing deletes this file. */
+	recoveryRight: string;
 	legacyEvents: string;
 	legacyBaseline: string;
 	linkPointer: string;
@@ -107,6 +118,10 @@ export function resolveReceiptLedgerPaths(
 			'knowledge-receipts-v2-quarantine.json',
 		),
 		lockTarget: validateSwarmPath(root, 'knowledge-receipts-v2.lock'),
+		recoveryRight: validateSwarmPath(
+			root,
+			'knowledge-receipts-v2.lock-recovery.db',
+		),
 		legacyEvents: validateSwarmPath(root, 'knowledge-events.jsonl'),
 		legacyBaseline: validateSwarmPath(root, 'knowledge-counter-baseline.json'),
 		linkPointer: validateSwarmPath(root, 'link.json'),
@@ -428,6 +443,104 @@ async function releaseOwnLock(
 	if (removed) await syncParentDirectory(parent);
 }
 
+interface RecoveryRight {
+	/** False: this runtime or file cannot give the right. */
+	held: boolean;
+	release: () => void;
+}
+
+/**
+ * #4388: the right to move or delete a receipt lock that is not in use. It is
+ * an open SQLite write transaction on a file that nobody deletes, so one call
+ * of one process has it, and the system frees it when that process dies. Never
+ * open this file in another way: on POSIX, closing it drops the right.
+ *
+ * Returns null when another call has the right. Without a SQLite driver, or
+ * with a right file that cannot be used, nothing excludes another recovery:
+ * the recovery then works as it did before #4388, so that a dead lock never
+ * blocks the store for good. A file error can be short, so it counts as "not
+ * now" in the first half of the budget. Released versions ignore the right.
+ */
+function takeRecoveryRight(
+	paths: ReceiptLedgerPaths,
+	deadline: number,
+): RecoveryRight | null {
+	const unavailable: RecoveryRight = { held: false, release: () => undefined };
+	let Database: ReturnType<typeof loadDatabaseCtor>;
+	try {
+		Database = _internals.loadDatabaseCtor();
+	} catch {
+		return unavailable;
+	}
+	let db: InstanceType<typeof Database> | undefined;
+	const release = () => {
+		try {
+			db?.run('ROLLBACK');
+		} catch {
+			// No transaction was open. The close below ends any other state.
+		}
+		try {
+			db?.close();
+		} catch {
+			// The result of the recovery must not change here.
+		}
+	};
+	try {
+		// `preparePaths` does not check this file, because that would block every
+		// receipt call.
+		const info = fs.lstatSync(paths.recoveryRight, { throwIfNoEntry: false });
+		if (info && !info.isFile()) throw new Error('not a regular file');
+		db = new Database(paths.recoveryRight);
+		db.run('PRAGMA busy_timeout = 0');
+		// No journal file beside the right, also not after a crash.
+		db.run('PRAGMA journal_mode = MEMORY');
+		db.run('BEGIN IMMEDIATE');
+		// A read-only file starts a read transaction, which excludes nobody. Only a
+		// change shows that. It is always rolled back.
+		db.run('PRAGMA user_version = 1');
+		return { held: true, release };
+	} catch (error) {
+		release();
+		const mayPass = performance.now() < deadline - _internals.lockTimeoutMs / 2;
+		return mayPass || classifyDbWriteError(error) === 'busy'
+			? null
+			: unavailable;
+	}
+}
+
+/**
+ * Remove a lock file whose creation failed or took too long. Another process
+ * may be recovering it, so this needs the recovery right.
+ */
+async function removeFailedLock(
+	paths: ReceiptLedgerPaths,
+	ownerToken: string,
+	parent: string,
+	created: FileIdentity | undefined,
+	inTime: () => boolean,
+): Promise<void> {
+	const deadline = performance.now() + _internals.lockTimeoutMs;
+	for (;;) {
+		const right = takeRecoveryRight(paths, deadline);
+		if (right) {
+			try {
+				// After the limit another lock can have the same file identity.
+				return await releaseOwnLock(
+					paths,
+					ownerToken,
+					parent,
+					inTime() ? created : undefined,
+				);
+			} finally {
+				right.release();
+			}
+		}
+		const remainingMs = deadline - performance.now();
+		if (remainingMs <= 0) return recordAbandonedLock(ownerToken);
+		await waitForLockRetry(remainingMs);
+	}
+}
+
 async function readLockOwner(
 	lockPath: string,
 	expectedRoot?: string,
@@ -458,49 +571,85 @@ async function readLockOwner(
 	}
 }
 
+interface RecoverableLock {
+	owner: LockOwner | null;
+	abandoned: boolean;
+	/** Equal in two inspections only when no one wrote or replaced the lock. */
+	observed: string;
+}
+
+/** Returns null when there is no lock, or when it can still be in use. */
+async function inspectRecoverableLock(
+	paths: ReceiptLedgerPaths,
+	claimedToken?: string,
+): Promise<RecoverableLock | null> {
+	// Read the owner before the age: an old age must never be paired with the
+	// still empty lock file of a new holder.
+	const owner = await readLockOwner(paths.lockTarget, paths.root);
+	if (owner) {
+		const token = owner.owner_token;
+		const abandoned = token === claimedToken || abandonedLockTokens.has(token);
+		if (!abandoned && (await _internals.isProcessAlive(owner.pid))) return null;
+		return { owner, abandoned, observed: token };
+	}
+	try {
+		const info = await _internals.stat(paths.lockTarget);
+		if (Date.now() - info.mtimeMs < _internals.uninitializedLockStaleMs) {
+			return null;
+		}
+		return {
+			owner: null,
+			abandoned: false,
+			observed: `${info.dev}:${info.ino}:${info.mtimeMs}`,
+		};
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+		throw error;
+	}
+}
+
 /**
  * One recovery attempt. An error before the claim leaves this function, so that
  * the caller repeats the checks and the claim together: a claim that waits on
  * its own could move the lock of a new live holder.
+ *
+ * #4388: the first inspection only avoids the right for a lock in use. Another
+ * process can recover the same lock after it, so the second one, under the
+ * right, decides. An abandoned lock needs the right too: its creator can have
+ * given it up while another process was about to move it.
  */
 async function recoverLockIfSafe(
 	paths: ReceiptLedgerPaths,
 	deadline = performance.now() + _internals.lockTimeoutMs,
 ): Promise<void> {
-	const lockPath = paths.lockTarget;
-	const expectedRoot = paths.root;
-	const parent = await validateMutationParent(lockPath);
-	// Read the owner before the age: an old age must never be paired with the
-	// still empty lock file of a new holder.
-	const owner = await readLockOwner(lockPath, expectedRoot);
-	if (owner) {
-		// Taking the token out is the right to recover an abandoned lock. Only one
-		// call of this process gets it: a second one could move the lock of the
-		// next holder. Other processes see a live pid and wait. The first read can
-		// be older than an earlier recovery, so read again under this right.
-		if (abandonedLockTokens.delete(owner.owner_token)) {
-			let recovered = false;
-			try {
-				const current = await readLockOwner(lockPath, expectedRoot);
-				recovered =
-					current?.owner_token === owner.owner_token &&
-					(await claimAndRemoveLock(paths, parent, owner, true, deadline));
-			} finally {
-				if (!recovered) recordAbandonedLock(owner.owner_token);
-			}
-			return;
-		}
-		if (await _internals.isProcessAlive(owner.pid)) return;
-	} else {
+	const parent = await validateMutationParent(paths.lockTarget);
+	const seen = await inspectRecoverableLock(paths);
+	if (!seen) return;
+	const right = takeRecoveryRight(paths, deadline);
+	if (!right) return;
+	// Taking the token out keeps the other calls of this process away from an
+	// abandoned lock, also when the right is not available.
+	const token = seen.abandoned ? seen.owner?.owner_token : undefined;
+	let recovered = false;
+	try {
+		if (token && !abandonedLockTokens.delete(token)) return;
 		try {
-			const info = await _internals.stat(lockPath);
-			if (Date.now() - info.mtimeMs < UNINITIALIZED_LOCK_STALE_MS) return;
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-			throw error;
+			const lock = await inspectRecoverableLock(paths, token);
+			recovered =
+				lock?.observed === seen.observed &&
+				(await claimAndRemoveLock(
+					paths,
+					parent,
+					lock.owner,
+					lock.abandoned,
+					deadline,
+				));
+		} finally {
+			if (token && !recovered) recordAbandonedLock(token);
 		}
+	} finally {
+		right.release();
 	}
-	await claimAndRemoveLock(paths, parent, owner, false, deadline);
 }
 
 /** Returns true when the inspected lock was claimed and deleted. */
@@ -512,9 +661,9 @@ async function claimAndRemoveLock(
 	deadline: number,
 ): Promise<boolean> {
 	const lockPath = paths.lockTarget;
-	// Rename is the recovery CAS: it atomically claims the exact inode we
-	// inspected. We only ever delete the claimed path, never lockPath, so a
-	// successor created after the rename cannot be removed by this recovery.
+	// We only ever delete the claimed path, never lockPath, so a successor created
+	// after the rename cannot be removed by this recovery. The check after the
+	// rename stays, because released versions do not know the recovery right.
 	const claimTarget = `${lockPath}.${randomUUID()}.recovering`;
 	try {
 		await _internals.rename(lockPath, claimTarget);
@@ -539,7 +688,7 @@ async function claimAndRemoveLock(
 		? sameObservedOwner &&
 			(abandoned || !(await _internals.isProcessAlive(owner.pid)))
 		: sameObservedOwner &&
-			Date.now() - claimedInfo.mtimeMs >= UNINITIALIZED_LOCK_STALE_MS;
+			Date.now() - claimedInfo.mtimeMs >= _internals.uninitializedLockStaleMs;
 	if (stillRecoverable) {
 		await retryTransientLockError(
 			() => _internals.rm(claimTarget, { force: true }),
@@ -549,13 +698,7 @@ async function claimAndRemoveLock(
 		return true;
 	}
 
-	// Check again before each attempt: a successor lock can appear while waiting,
-	// and a rename on Windows would replace it.
-	const restored = await retryTransientLockError(async () => {
-		if (fs.existsSync(lockPath)) return false;
-		await _internals.rename(claimTarget, lockPath);
-		return true;
-	}, deadline);
+	const restored = await putBackLock(paths, claimTarget, deadline);
 	if (restored) {
 		await syncParentDirectory(parent);
 		return false;
@@ -564,6 +707,83 @@ async function claimAndRemoveLock(
 		'store_unavailable',
 		'receipt recovery claim changed while a successor lock exists',
 	);
+}
+
+/** Returns false when a successor lock exists. It is never replaced. */
+async function putBackLock(
+	paths: ReceiptLedgerPaths,
+	claimTarget: string,
+	deadline: number,
+): Promise<boolean> {
+	try {
+		await retryTransientLockError(
+			() => _internals.link(claimTarget, paths.lockTarget),
+			deadline,
+		);
+	} catch (linkError) {
+		if ((linkError as NodeJS.ErrnoException).code === 'EEXIST') return false;
+		// No hard links here. A new file with the same content does not replace a
+		// successor either. Its holder finds it by its token.
+		const content = await _internals.readLockFile(claimTarget);
+		let handle: Awaited<ReturnType<typeof open>>;
+		try {
+			handle = await retryTransientLockError(
+				() => _internals.openLock(paths.lockTarget),
+				deadline,
+			);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+			throw error;
+		}
+		try {
+			await writeAll(handle, content);
+			await handle.sync();
+		} finally {
+			await handle.close();
+		}
+	}
+	// The lock is back. `removeRecoveryLeftovers` finds a claim that stays.
+	await retryTransientLockError(
+		() => _internals.rm(claimTarget, { force: true }),
+		deadline,
+	).catch(() => undefined);
+	return true;
+}
+
+/**
+ * #4388: a process that dies during a recovery can leave its claimed file. The
+ * caller holds the receipt lock. Only the holder of the recovery right uses
+ * these files, except in released versions: for those the age counts from the
+ * rename (ctime). The file of a live owner stays, because it can be put back.
+ * A failure here must not fail a receipt call: the next call tries again.
+ */
+async function removeRecoveryLeftovers(
+	paths: ReceiptLedgerPaths,
+): Promise<void> {
+	const names = fs
+		.readdirSync(paths.swarmDir)
+		.filter((name) => RECOVERY_LEFTOVER_PATTERN.test(name))
+		.slice(0, MAX_LEFTOVERS_PER_CALL);
+	if (names.length === 0) return;
+	const right = takeRecoveryRight(paths, performance.now());
+	if (!right) return;
+	try {
+		for (const name of right.held ? names : []) {
+			const leftover = path.join(paths.swarmDir, name);
+			try {
+				const info = await _internals.stat(leftover);
+				const age = Date.now() - Math.max(info.mtimeMs, info.ctimeMs);
+				if (age < _internals.uninitializedLockStaleMs) continue;
+				const owner = await readLockOwner(leftover, paths.root);
+				if (owner && (await _internals.isProcessAlive(owner.pid))) continue;
+				await _internals.rm(leftover, { force: true });
+			} catch {
+				// See above. The other files still get their turn.
+			}
+		}
+	} finally {
+		right.release();
+	}
 }
 
 async function acquireReceiptLock(
@@ -585,6 +805,13 @@ async function acquireReceiptLock(
 		let handle: Awaited<ReturnType<typeof open>> | undefined;
 		let createdIn: string | undefined;
 		let created: FileIdentity | undefined;
+		let attemptFailure: unknown;
+		const startedAt = Date.now();
+		const started = performance.now();
+		// Both clocks: a sleeping computer can stop one, a clock change the other.
+		const inTime = () =>
+			Math.max(Date.now() - startedAt, performance.now() - started) <=
+			_internals.lockCreationLimitMs;
 		try {
 			const parent = await validateMutationParent(lockPath);
 			handle = await _internals.openLock(lockPath);
@@ -599,21 +826,36 @@ async function acquireReceiptLock(
 			if (!info.isFile()) throw new Error('receipt lock is not a regular file');
 			await handle.close();
 			handle = undefined;
-			validateExistingRegularFile(lockPath);
-			await syncParentDirectory(parent);
-			return () => releaseOwnLock(paths, owner.owner_token, parent);
+			// #4388: a recovery takes an unreadable lock only when it is 30 seconds
+			// old. In time, no recovery can have chosen this file, and from now on it
+			// names a live owner. Otherwise it may be moved at any moment.
+			if (
+				inTime() &&
+				sameIdentity(await existingFileIdentity(lockPath), info)
+			) {
+				await syncParentDirectory(parent);
+				return () => releaseOwnLock(paths, owner.owner_token, parent);
+			}
+			contended = true;
+			await removeFailedLock(
+				paths,
+				owner.owner_token,
+				parent,
+				created,
+				inTime,
+			).catch(() => undefined);
 		} catch (error) {
 			await handle?.close().catch(() => undefined);
 			if (createdIn !== undefined) {
-				await releaseOwnLock(
+				await removeFailedLock(
 					paths,
 					owner.owner_token,
 					createdIn,
 					created,
+					inTime,
 				).catch(() => undefined);
 				throw error;
 			}
-			let attemptFailure: unknown;
 			try {
 				if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
 				await _internals.recoverLockIfSafe(paths, deadline);
@@ -624,15 +866,15 @@ async function acquireReceiptLock(
 				if (!isTransientLockError(attemptError)) throw attemptError;
 				attemptFailure = attemptError;
 			}
-			const remainingMs = deadline - performance.now();
-			// A lasting error keeps its own text. A short one at the end of a wait
-			// for a live holder is still contention.
-			if (remainingMs <= 0 && attemptFailure && !contended) {
-				throw attemptFailure;
-			}
-			if (remainingMs <= 0) break;
-			await waitForLockRetry(remainingMs);
 		}
+		const remainingMs = deadline - performance.now();
+		// A lasting error keeps its own text. A short one at the end of a wait
+		// for a live holder is still contention.
+		if (remainingMs <= 0 && attemptFailure && !contended) {
+			throw attemptFailure;
+		}
+		if (remainingMs <= 0) break;
+		await waitForLockRetry(remainingMs);
 	}
 	throw new ReceiptStoreError(
 		'lock_timeout',
@@ -652,6 +894,7 @@ export async function withReceiptLedgerLock<T>(
 			// Revalidate after lock acquisition to close the validation/mutation gap.
 			resolveReceiptLedgerPaths(paths.root);
 			await preparePaths(paths);
+			await removeRecoveryLeftovers(paths).catch(() => undefined);
 			return await action(paths);
 		} finally {
 			await release().catch(() => undefined);
@@ -870,10 +1113,14 @@ export const _internals = {
 	readLinuxProcStat,
 	procStateReadTimeoutMs: PROC_STATE_READ_TIMEOUT_MS,
 	lockTimeoutMs: LOCK_TIMEOUT_MS,
+	uninitializedLockStaleMs: UNINITIALIZED_LOCK_STALE_MS,
+	lockCreationLimitMs: LOCK_CREATION_LIMIT_MS,
+	loadDatabaseCtor,
 	isProcessAlive,
 	openLock: (lockPath: string) => open(lockPath, 'wx'),
 	readLockFile: (lockPath: string) => readFile(lockPath, 'utf8'),
 	stat: (filePath: string) => stat(filePath),
+	link,
 	rename,
 	rm,
 	afterRecoveryRename: async (
