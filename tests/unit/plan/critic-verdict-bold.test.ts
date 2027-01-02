@@ -25,6 +25,31 @@ describe.each([...TOKENS])('bold verdict formats: %s (#4390 AC2)', (token) => {
 	});
 });
 
+describe('bold marks that are not in closed pairs (#4390)', () => {
+	const HALF_BOLD = [
+		['token, not closed', (t: string) => `VERDICT: **${t}`],
+		['token, not opened', (t: string) => `VERDICT: ${t}**`],
+		['label, not closed', (t: string) => `**VERDICT: ${t}`],
+		['label with its colon, not opened', (t: string) => `VERDICT:** ${t}`],
+		['label without its colon, not opened', (t: string) => `VERDICT**: ${t}`],
+		['label closed, token not opened', (t: string) => `**VERDICT**: ${t}**`],
+		['label closed, token not closed', (t: string) => `**VERDICT:** **${t}`],
+		['label not closed, token bold', (t: string) => `**VERDICT: **${t}**`],
+	] as const;
+
+	test.each(HALF_BOLD)('%s: no approval', (_name, line) => {
+		expect(extractPlanCriticVerdict(line('APPROVED'))).toBeNull();
+	});
+
+	test.each(HALF_BOLD)('%s: still blocks an approval', (_name, line) => {
+		for (const token of ['REJECTED', 'NEEDS_REVISION']) {
+			expect(
+				extractPlanCriticVerdict(`${line(token)}\n\nVERDICT: APPROVED`),
+			).toBeNull();
+		}
+	});
+});
+
 describe('bold marks do not widen other formats (#4390)', () => {
 	test.each([
 		['trailing prose', 'VERDICT: APPROVED - sound'],
@@ -36,6 +61,7 @@ describe('bold marks do not widen other formats (#4390)', () => {
 		['bold template', '**VERDICT:** APPROVED | NEEDS_REVISION | REJECTED'],
 		['partial token', 'VERDICT: APPROV'],
 		['bold partial token', 'VERDICT: **APPROV**'],
+		['bold marks inside the token', 'VERDICT: **APPROV**ED'],
 		['italic verdict', 'VERDICT: *APPROVED*'],
 		['struck out verdict', 'VERDICT: ~~APPROVED~~'],
 		['bold token without a label', 'The plan is sound.\n\n**APPROVED**'],
