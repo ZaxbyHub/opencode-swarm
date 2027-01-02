@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.209.2",
+  "tagCommit": "0cbcad5a0d7cbd7261aca01a842505098327ea24",
+  "targetCommitish": "0cbcad5a0d7cbd7261aca01a842505098327ea24",
+  "releaseBodySha256": "e0c8d6ad342eb820a5b174df676a7ca7370e9544fcad56545e470764e8beac1f",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 4,
+      "path": "docs/releases/pending/1676-background-coder-completions.md",
+      "sha256": "bbda0d768965f9f036dc20da5710c6922985e9c01c2238ca1c280c0bd2d46498"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/4279-windows-signal-containment.md",
+      "sha256": "c821d7295cb90677f54635980e8cf65de59586c8768dcf35153e04e17d556bbc"
+    },
+    {
+      "prNumber": null,
+      "order": 5,
+      "path": "docs/releases/pending/4331-advisory-delivery.md",
+      "sha256": "fa5e4612fc93c2cde8665ebecc56dcaa4c8ef76d057577fac7f9c1511addf8d7"
+    },
+    {
+      "prNumber": null,
+      "order": 6,
+      "path": "docs/releases/pending/4331-documents-cache.md",
+      "sha256": "88ae2099ae7c443af92d38f9d69b64f17168164f576aff3719ba70e9d885b809"
+    },
+    {
+      "prNumber": null,
+      "order": 7,
+      "path": "docs/releases/pending/4349-deadline-own-group.md",
+      "sha256": "ef52866c92ed141f0b972143e6a8eecffcab619e85010c3c0dbefe6e257fdf42"
+    },
+    {
+      "prNumber": null,
+      "order": 2,
+      "path": "docs/releases/pending/4366-receipt-lock-transient-errors.md",
+      "sha256": "279f13791de5bcfd53cc93ddadfb66e01fb88b8f7e3c9542efb4b651b6e4112b"
+    },
+    {
+      "prNumber": null,
+      "order": 3,
+      "path": "docs/releases/pending/4374-v2-startup-timing-retry.md",
+      "sha256": "208ab2fdab7e8952b49bea16e816cd1d58d3023425151b2af01ae33f2b123dbc"
+    },
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/settlement-git-timeout.md",
+      "sha256": "e8f5f5a33e6b36083465ad3409bebf69b5005508588a582a6dab8dd57996e6e6"
+    }
+  ]
+}
