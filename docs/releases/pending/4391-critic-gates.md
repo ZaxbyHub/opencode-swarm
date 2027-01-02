@@ -2,8 +2,8 @@
 
 ## What
 
-- `approve_retry_sounding_board` always needs proof: the newest answered background
-  sounding board of the task must have a complete `APPROVED` answer of the current
+- `approve_retry_sounding_board` always needs proof: the newest stored background
+  sounding board answer of the task must be a complete `APPROVED` of the current
   retry epoch. Before, the refusal at the retry threshold was enough, so the tool
   also recorded the gate without a sounding board, or after a `REJECTED` answer.
 - An `APPROVED` answer whose gate write failed, because the generation changed while
@@ -46,8 +46,9 @@ Each of these paths could write a gate proof for an answer that was not an appro
   (`drift_check`, `hallucination_guard`, `architectural_supervision`) read the
   evidence files of the `write_*_evidence` tools and do not change.
 - If you record retry approvals by hand after a foreground sounding board, run the
-  sounding board again with a prompt line that contains only `TASK: <task id>`. An
-  answer with the line `VERDICT: APPROVED` then records the gate itself.
+  sounding board again in a new session, with a prompt line that contains only
+  `TASK: <task id>`. An answer with the line `VERDICT: APPROVED` then records the
+  gate itself.
 
 ## Limits
 
@@ -56,10 +57,16 @@ Each of these paths could write a gate proof for an answer that was not an appro
 - A foreground run of the three verifiers writes no task gate, as before.
 - A retry approval counts for the whole retry epoch, also after a code change, unless
   a newer stored board answered differently.
+- A second background run of the same board session is not stored, so its answer is
+  not seen, also when it is `REJECTED`. Start each new board in a new session.
+- An approval whose gate write failed is proof only until the stale sweep closes its
+  record (`background_pending_timeout_minutes`, default 30). An answer is `stale` and
+  no proof when the reviewed files changed while the board ran. Then run the board
+  again.
 - `approve_retry_sounding_board` does not see a foreground answer, because it is not
   stored. This is also true for a newer `REJECTED`. A foreground approval that did
   not record its gate needs a new run with the `TASK:` line.
-- A board lane of `dispatch_lanes` has no task binding, so its approval is no proof.
+- A board lane of `dispatch_lanes` has no task binding, so its answer is ignored.
   An answer that was compacted or truncated is also no proof.
 - The envelope text is still limited to 20,000 characters. A critic answer above the
   limit is refused.

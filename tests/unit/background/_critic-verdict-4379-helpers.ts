@@ -68,8 +68,10 @@ export async function seedCriticRecord(
 	child: string,
 	generation: number,
 	taskId: string | null = TASK,
+	laneId?: string,
 ): Promise<void> {
 	await recordPendingDelegation(directory, {
+		laneId,
 		correlationId: child,
 		jobId: `job-${child}`,
 		subagentSessionId: child,

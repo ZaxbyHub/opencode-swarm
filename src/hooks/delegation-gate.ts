@@ -2175,14 +2175,17 @@ function hasBoardAnswer(record: BackgroundDelegationRecord): boolean {
  * current retry epoch. Null when it is not (#4379, #4391).
  *
  * - A run belongs to the task by its own task id. A run without a task id belongs
- *   to the newest coder round that the same parent started before it.
+ *   to the newest coder round that the same parent started before it. A
+ *   `dispatch_lanes` run has no task binding and is ignored.
  * - The newest answered run decides, so a later REJECTED, stale, truncated or
  *   compacted answer is not skipped in favour of an older approval. Two newest
  *   runs with the same start time decide nothing. A run without an answer
  *   (running, failed, cancelled, empty) is ignored.
  * - `ingestion_error` counts: the answer is stored, but the gate write failed,
  *   for example because a settlement rotated the generation while the board ran
- *   (#4172). The error says nothing about the answer, which is read here again.
+ *   (#4172). The answer is read here again. The stale sweep ends this proof.
+ * - One record exists for each board session: a second run of the same session is
+ *   not stored, so its answer is not seen here.
  * - `workflowGeneration` at or after the start of the epoch (`retryEpoch - 1`).
  *   A later code change of the same epoch does not end an approval.
  *
@@ -2206,6 +2209,7 @@ function proveSoundingBoardConsultation(
 	const latestBySession = new Map<string, BackgroundDelegationRecord>();
 	for (const record of records) {
 		if (!isSoundingBoardRecord(record) || !record.subagentSessionId) continue;
+		if (record.laneId) continue;
 		const prev = latestBySession.get(record.subagentSessionId);
 		if (
 			!prev ||
@@ -2366,8 +2370,8 @@ export async function forceRecordRetrySoundingBoardApproval(
 	if (consultationProof === null) {
 		throw new Error(
 			`APPROVE_RETRY_CONSULTATION_REQUIRED: the newest stored critic_sounding_board answer for task ${taskId} is not a complete APPROVED answer of the current retry epoch, or no answer is stored. ` +
-				`Run critic_sounding_board again, with a prompt line that contains only "TASK: ${taskId}". An answer with the line "VERDICT: APPROVED" then records the gate itself. ` +
-				'An earlier foreground answer is not stored, so this tool cannot record it.',
+				`Run critic_sounding_board again in a new session, with a prompt line that contains only "TASK: ${taskId}". An answer with the line "VERDICT: APPROVED" then records the gate itself. ` +
+				'An earlier foreground answer, or a second answer of the same background session, is not stored, so this tool cannot record it.',
 		);
 	}
 

@@ -137,7 +137,7 @@ describe('#4391: a newer answer that is no approval blocks the older one', () =>
 	});
 });
 
-describe('#4391: a newer board without an answer does not block', () => {
+describe('#4391: a newer board that does not count does not block', () => {
 	const newer = {
 		running: () => startBoard(directory, 'ses_new'),
 		failed: async () => {
@@ -147,6 +147,17 @@ describe('#4391: a newer board without an answer does not block', () => {
 			});
 		},
 		skipped: () => fixture.backgroundBoard('', 'ses_new'),
+		dispatch_lanes: async () => {
+			// A lane has no task id. Without the lane rule it would belong to the
+			// newest background coder round of the same parent.
+			await seedCriticRecord(directory, 'coder', 'ses_coder', 0);
+			await seedCriticRecord(directory, BOARD, 'ses_lane', 0, null, 'lane-1');
+			await deliver(directory, 'ses_lane', 'VERDICT: REJECTED');
+			expect(
+				findByCorrelationId(directory, 'ses_lane')?.terminalResult?.result
+					?.text,
+			).toContain('REJECTED');
+		},
 	};
 	for (const [name, start] of Object.entries(newer)) {
 		test(`a newer ${name} board`, async () => {
