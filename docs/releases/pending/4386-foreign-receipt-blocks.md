@@ -16,7 +16,8 @@
   lists other blocks of your own session. `unblocked_scopes` lists sessions whose
   dropped open critical directives name no phase number, at most 20, and
   `unblocked_scopes_total` counts all of them. They get no block, because no phase close
-  waits for them.
+  waits for them. Delegate receipts with no phase at all are not listed, because no gate
+  reads them.
 - **Reviewer lists**: the block of one session no longer hides the open directives of
   other sessions from the reviewer of a phase with the same label.
 - **Release of an ended session**: `operation: release_ended_session` of the repair tool

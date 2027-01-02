@@ -763,7 +763,8 @@ Open critical directives without a phase number, for example with the label `cle
 get no block either, because no phase close waits for them. But no gate asks for these
 dropped receipts any more, also not the knowledge application gate. `salvage_note` and
 `unblocked_scopes` name up to 20 of their sessions and labels, and
-`unblocked_scopes_total` counts all of them.
+`unblocked_scopes_total` counts all of them. Delegate receipts with no phase at all are
+not listed, because no gate reads them.
 
 `dropped_scopes` lists up to 20 of the other blocked sessions and phases, and
 `dropped_scopes_total` counts all of them. In each of these sessions, the architect runs
