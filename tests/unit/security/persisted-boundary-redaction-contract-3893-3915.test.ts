@@ -176,6 +176,8 @@ const TRIAGED_OUT: readonly string[] = [
 	'src/hooks/knowledge-receipt-archive.ts',
 	'src/hooks/knowledge-receipt-ledger-storage.ts',
 	'src/hooks/knowledge-receipt-ledger.ts',
+	// #4364: moved out of the ledger; an exact copy of a corrupt ledger journal.
+	'src/hooks/knowledge-receipt-quarantine.ts',
 	'src/hooks/knowledge-validator.ts',
 	'src/hooks/pr-workflow-gate.ts',
 	'src/hooks/promotion-evidence-store.ts',

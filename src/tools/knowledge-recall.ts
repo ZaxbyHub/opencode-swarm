@@ -29,6 +29,8 @@ interface KnowledgeRecallResult {
 	results: ScoredEntry[];
 	total: number;
 	trace_id?: string;
+	/** How to answer the receipts of a recall that ended a repair of a task. */
+	receipt_note?: string;
 	debug?: unknown;
 }
 
@@ -69,7 +71,7 @@ export const knowledge_recall: ReturnType<typeof createSwarmTool> =
 				})
 				.optional()
 				.describe(
-					'Architect-only explicit completion of a repaired receipt scope. The query must comprehensively re-evaluate the exact affected phase/session scope.',
+					'Architect-only explicit completion of a repaired receipt scope. The query must comprehensively re-evaluate the repaired phase (same label or same phase number) for the exact session.',
 				),
 		},
 		execute: async (args: unknown, directory, ctx): Promise<string> => {
@@ -130,7 +132,7 @@ export const knowledge_recall: ReturnType<typeof createSwarmTool> =
 						unverifiable: true,
 						code: 'RECEIPT_REEVALUATION_PROOF_INVALID',
 						error:
-							'Explicit re-evaluation requires repair_id, exact phase, and scope_complete=true.',
+							'Explicit re-evaluation requires repair_id, the repaired phase (same label or same phase number), and scope_complete=true.',
 					});
 				}
 				repairReevaluation = {
@@ -195,6 +197,7 @@ export const knowledge_recall: ReturnType<typeof createSwarmTool> =
 			});
 
 			const sessionId = ctx?.sessionID ?? 'unknown';
+			let taskDropped = false;
 			if (results.length > 0) {
 				const membership = await commitDisplayedMembership(directory, {
 					trace_id,
@@ -228,6 +231,10 @@ export const knowledge_recall: ReturnType<typeof createSwarmTool> =
 							: membership.detail,
 					});
 				}
+				// Only the recall that ends a repair is stored without its task.
+				taskDropped =
+					repairReevaluation?.task_id !== undefined &&
+					membership.memberships.every((row) => row.task_id === undefined);
 			} else {
 				const empty = await commitEmptyRetrieval(directory, {
 					trace_id,
@@ -299,6 +306,10 @@ export const knowledge_recall: ReturnType<typeof createSwarmTool> =
 				total: scored.length,
 				trace_id,
 			};
+			if (taskDropped) {
+				result.receipt_note =
+					'These receipts are for the whole phase, not for one task. Do not give task_id when you answer them with knowledge_receipt.';
+			}
 			if (wantDebug) result.debug = await computeKnowledgeDebug(directory);
 
 			return JSON.stringify(result);

@@ -46,7 +46,3 @@ of a parent notice raises that time, so it does not show which run came last.
   foreground answer that did not record its gate needs a new run (see #4391).
 - The binding of a sounding-board run without a task id counts only background
   coder runs. It does not see a later foreground coder run.
-- An answer that has a negative verdict in an unknown format, for example
-  `**VERDICT:** REJECTED`, and also an APPROVED signal is still read as
-  APPROVED. This is an older error of the verdict parser, which the foreground
-  path also uses.

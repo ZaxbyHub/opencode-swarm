@@ -164,6 +164,28 @@ test('records canonical intents before durable plan close and reconciles afterwa
 	]);
 });
 
+test('warns about child closes that did not fit in the receipt journal', async () => {
+	closeReceiptLifecycleInternals.recordPhaseCloseIntent = mock(
+		async () => ({ ok: true, event_id: 'intent' }) as never,
+	);
+	closeInternals.closePlanTerminalState = mock(async () => {}) as never;
+	closeReceiptLifecycleInternals.reconcilePhaseClose = mock(
+		async (_directory, phase: string) => ({
+			ok: true as const,
+			reconciled: true,
+			...(phase.startsWith('Phase 2') ? { skipped_child_closes: 3 } : {}),
+		}),
+	);
+	const ctx = makeContext();
+
+	await runFinalizeStage(ctx);
+
+	expect(ctx.warnings).toEqual([
+		'The receipt journal is full: 3 phase close(s) for delegated child sessions of phase 2 were not recorded, so their critical receipts stay in the journal. repair_knowledge_receipt_ledger can make room only if the journal holds history that it can move, and it does not move those receipts. They stay until the same session closes phase 2 again, in a later plan.',
+	]);
+	expect(ctx.terminalizationError).toBeUndefined();
+});
+
 test('does not reconcile phase_closed when durable plan persistence fails', async () => {
 	const closed = mock(async () => ({ ok: true, reconciled: true }));
 	closeReceiptLifecycleInternals.recordPhaseCloseIntent = mock(
