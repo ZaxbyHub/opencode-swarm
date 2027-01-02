@@ -1,7 +1,6 @@
 /**
  * Issue #4390 (AC1): a critic answer that states a verdict other than APPROVED
- * is never read as APPROVED, whatever the format of that statement is and
- * whatever another line says. The old parser dropped every verdict line that
+ * in the formats below is never read as APPROVED, whatever another line says. The old parser dropped every verdict line that
  * it could not read, so the other line decided.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
@@ -64,8 +63,17 @@ describe('a verdict that is not APPROVED blocks the approval (#4390 AC1)', () =>
 			'## Verdict:\nVERDICT: REJECTED - gaps\n\nAPPROVED',
 		],
 		[
-			'fenced value below the label',
+			'empty label with a fence below it',
 			`VERDICT:\n${FENCE}\nREJECTED\n${FENCE}\n\nAPPROVED`,
+		],
+		['final verdict label', `Final verdict: REJECTED\n\n${APPROVED}`],
+		[
+			'bold overall verdict label',
+			`**Overall Verdict:** REJECTED\n\n${APPROVED}`,
+		],
+		[
+			'token under a final verdict heading, far from the end',
+			`## Final Verdict\n**REJECTED**\n\n${'More text.\n'.repeat(7)}APPROVED`,
 		],
 		['two bare tokens at the end', 'REJECTED\n\nAPPROVED'],
 		['bold and bare token at the end', '**REJECTED**\n\nAPPROVED'],
@@ -119,6 +127,10 @@ describe('controls: these answers were APPROVED before and stay APPROVED', () =>
 			`The earlier verdict: REJECTED, is resolved.\n\n${APPROVED}`,
 		],
 		['a second approval in a heading', `## VERDICT: APPROVED\n\n${APPROVED}`],
+		[
+			'a second approval with a final verdict label',
+			`Final verdict: APPROVED\n\n${APPROVED}`,
+		],
 		['a table after a bare token', `APPROVED\n${'| a | b |\n'.repeat(8)}`],
 		[
 			'a second approval in a task envelope',
@@ -200,6 +212,18 @@ describe('the approval recorder refuses a mixed answer (#4390)', () => {
 			transport: 'async_completion',
 		});
 	}
+
+	test('the multi-line envelope of a failed task records nothing', async () => {
+		await initLedger(dir, derivePlanId(plan));
+		const failed = await record(
+			'call-failed',
+			`<task id="ses_1" state="error">\n<task_result>\n${APPROVED}\n</task_result>\n</task>`,
+		);
+		expect(failed.outcome).toBe('not_approved');
+		expect(
+			await loadLastPlanCriticApprovedSnapshot(dir, derivePlanId(plan)),
+		).toBeNull();
+	});
 
 	test('a rejection with an APPROVED line records nothing, a clean approval does', async () => {
 		await initLedger(dir, derivePlanId(plan));

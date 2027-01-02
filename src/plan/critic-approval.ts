@@ -201,10 +201,13 @@ const BARE_VERDICT_LINE = /^[ \t]*(APPROVED|NEEDS_REVISION|REJECTED)[ \t]*$/i;
 // Issue #4390: the patterns below only find verdicts that CONTRADICT an
 // approval. They run on `plainVerdictText` and can never prove a verdict.
 
-/** A verdict label at the start of a line, in any markup. */
-const VERDICT_LABEL = /^VERDICT\s*:/i;
+/** A verdict label at the start of a line, also "Final verdict:". */
+const VERDICT_LABEL = /^(?:(?:FINAL|OVERALL)\s+)?VERDICT\s*:/i;
 
-/** Every verdict except APPROVED that a plan critic or sounding board has. */
+/** A line that is only a verdict heading, also "Final Verdict". */
+const VERDICT_TITLE = /^(?:(?:FINAL|OVERALL)\s+)?VERDICT$/i;
+
+/** The verdicts that contradict APPROVED, from the critic prompts. */
 const OTHER_VERDICT =
 	'NEEDS[_ ]REVISION|REJECTED|UNNECESSARY|REPHRASE|RESOLVE|BLOCKED';
 const KNOWN_VERDICT = new RegExp(`^(?:APPROVED|${OTHER_VERDICT})$`, 'i');
@@ -217,6 +220,33 @@ const OTHER_VERDICT_LINE = new RegExp(`^(${OTHER_VERDICT})[.!]?$`, 'i');
 const OTHER_VERDICT_START = new RegExp(
 	`^(${OTHER_VERDICT}|[Rr]ejected|[Nn]eeds[_ ][Rr]evision)\\b`,
 );
+
+// The task envelope around a foreground answer. The OpenCode 2 adapter
+// (src/host/v2/hooks.ts) writes it without line breaks and marks an answer
+// that it cut; a test runs its real renderer against these patterns.
+const ENVELOPE_OPEN =
+	/^\s*<task\s+id="[^"<>]*"\s+state="([a-z]+)"\s*>(\s*<task_result>)?/;
+const ENVELOPE_CLOSE = /<\/task_result>\s*<\/task>\s*$/;
+const ENVELOPE_CUT =
+	/\n\[\.\.\. \d+ chars truncated by v2 task translation \.\.\.\]$/;
+
+/**
+ * The critic's answer without its task envelope, so that the first and the
+ * last line are read like every other line (issue #4390). Null when the task
+ * did not complete or the answer was cut: neither can prove a verdict. Text
+ * without both envelope tags, or with more result tags between them, stays as
+ * it is: an answer can quote envelopes, and the adapter escapes quoted tags.
+ */
+function unwrapTaskEnvelope(text: string): string | null {
+	const open = ENVELOPE_OPEN.exec(text);
+	if (!open) return text;
+	if (open[1] !== 'completed') return null;
+	const close = ENVELOPE_CLOSE.exec(text);
+	if (!open[2] || !close) return text;
+	const answer = text.slice(open[0].length, close.index);
+	if (/<\/?task_result>/.test(answer)) return text;
+	return ENVELOPE_CUT.test(answer) ? null : answer;
+}
 
 /**
  * Opening fence marker: at least three backticks or tildes at line start
@@ -293,9 +323,9 @@ function markVerdictExclusionZones(text: string): (string | null)[] {
 }
 
 /**
- * The line without its markup: task-envelope tags (the OpenCode 2 adapter
- * puts them on the same line as the critic's text), emphasis, code and escape
- * marks, and leading heading or list marks. Underscores inside a word stay.
+ * The line without its markup: task-envelope tags that were not unwrapped,
+ * emphasis, code and escape marks, and leading heading or list marks.
+ * Underscores inside a word stay.
  */
 function plainVerdictText(line: string): string {
 	return line
@@ -320,11 +350,11 @@ function isVerdictTemplate(plain: string): boolean {
 }
 
 /**
- * Every statement in the answer that is not an approval, in any markup
- * (issue #4390): the value of a verdict label that is not exactly APPROVED, a
- * line under a verdict heading that starts with another verdict, and a line
- * in `tail` that is only another verdict. An unreadable label value is
- * returned as it is, so it agrees with no verdict.
+ * The statements that contradict an approval (issue #4390): the value of a
+ * verdict label that is not exactly APPROVED, a line under a verdict heading
+ * that starts with another verdict, and a line in `tail` that is only another
+ * verdict. An unreadable label value is returned as it is, so it agrees with
+ * no verdict.
  */
 function collectOtherVerdicts(
 	answer: readonly (string | null)[],
@@ -361,7 +391,7 @@ function collectOtherVerdicts(
 				OTHER_VERDICT_START.exec(plain) ?? OTHER_VERDICT_LINE.exec(plain);
 			if (match) found.push(match[1].toUpperCase());
 		}
-		if (/^VERDICT$/i.test(plain)) underHeading = true;
+		if (VERDICT_TITLE.test(plain)) underHeading = true;
 		else if (/^[ \t]*#{1,6}[ \t]/.test(line)) underHeading = false;
 	}
 
@@ -376,7 +406,7 @@ function collectOtherVerdicts(
 /**
  * The critic's verdict, or null when the answer has none, or has one that
  * cannot be read, or has two that do not agree. Three formats can prove a
- * verdict (below); a contradiction counts in any format
+ * verdict (below); a contradiction counts in more formats
  * ({@link collectOtherVerdicts}), because a missed approval only costs a new
  * run and a false one opens a gate.
  */
@@ -385,8 +415,10 @@ export function extractPlanCriticVerdict(
 ): 'APPROVED' | 'NEEDS_REVISION' | 'REJECTED' | null {
 	const rawText = outputText(output);
 	if (!rawText) return null;
+	const text = unwrapTaskEnvelope(rawText);
+	if (text === null) return null;
 
-	const answer = markVerdictExclusionZones(rawText);
+	const answer = markVerdictExclusionZones(text);
 	// A line with `|` (table row, output template) never proves a verdict.
 	const lines = answer.filter(
 		(line): line is string => line !== null && !line.includes('|'),
@@ -440,7 +472,7 @@ export function extractPlanCriticVerdict(
 	}
 
 	// Agreement: every recovered candidate, and every contradicting statement
-	// in any other format, must be the same verdict.
+	// ({@link collectOtherVerdicts}), must be the same verdict.
 	if (candidates.length === 0) return null;
 	const verdict = candidates[0];
 	if (!candidates.every((token) => token === verdict)) return null;

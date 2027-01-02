@@ -146,10 +146,13 @@ These are the properties every change to this area must preserve:
   `takeSnapshotEvent` API stays the single write choke point. **The r13 audit
   repair (P0-1/P0-2/P1-1/P2-1) tightened this:** the verdict parser requires a
   clear verdict (a fully valid `VERDICT:` line, or the verdict token alone on a
-  line under a `## Verdict` heading or at the end) outside code
-  fences/quotes/tables and fails closed on ambiguity, contradictions — also in
-  a verdict line that it cannot read (issue #4390) — or a host-truncated
-  result; the plan
+  line within three kept lines below a `## Verdict` heading or in the last six
+  kept lines) outside code fences, quotes and deeply indented lines; a table
+  line never proves a verdict, but a labelled line with `|` can contradict one.
+  It reads the answer inside a completed task envelope, and fails closed on
+  ambiguity, contradictions — also in a verdict line that it cannot read (issue
+  #4390) — a task envelope that is not `completed`, an answer that the OpenCode
+  2 adapter cut, or a host-truncated result; the plan
   baseline (structure hash, plan id, prompt digest) is captured in
   `tool.execute.before` — BEFORE the child starts — and the after-hook
   consumes exactly that baseline (it never re-reads plan.json); the approval
