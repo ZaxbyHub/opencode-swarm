@@ -407,9 +407,17 @@ export type ReceiptUnavailable = {
 	uncertainty: string;
 	/** The journal is at a size limit; `detail` names the step that frees space. */
 	journal_full?: true;
+	/** A repair block refuses; `detail` names its session, its phase and the way out. */
+	repair_block?: true;
 };
 
 class ReceiptJournalFullError extends ReceiptStoreError {
+	constructor(message: string) {
+		super('receipt_policy_rejected', message);
+	}
+}
+
+class ReceiptRepairBlockError extends ReceiptStoreError {
 	constructor(message: string) {
 		super('receipt_policy_rejected', message);
 	}
@@ -2900,6 +2908,9 @@ function unavailable(error: unknown): ReceiptUnavailable {
 			...(error instanceof ReceiptJournalFullError
 				? { journal_full: true as const }
 				: {}),
+			...(error instanceof ReceiptRepairBlockError
+				? { repair_block: true as const }
+				: {}),
 		};
 	const detail = error instanceof Error ? error.message : String(error);
 	return { ok: false, code: 'store_unavailable', detail, uncertainty: detail };
@@ -3187,9 +3198,9 @@ function overlappingRepairUncertainties(
 	});
 }
 
-function repairUncertaintyUnavailable(
+function repairBlockError(
 	uncertainties: ReceiptRepairUncertainty[],
-): ReceiptUnavailable {
+): ReceiptRepairBlockError {
 	const scoped = uncertainties
 		.slice(0, MAX_NAMED_BLOCKS)
 		.map(
@@ -3197,15 +3208,11 @@ function repairUncertaintyUnavailable(
 		)
 		.join(', ');
 	const others = uncertainties.length - MAX_NAMED_BLOCKS;
-	const detail = `receipt authority pending re-evaluation for repaired phase/session scope: ${scoped}${others > 0 ? ` and ${others} more` : ''}. In each of these sessions, as architect, run repair_knowledge_receipt_ledger for the phase and then the knowledge_recall that it names`;
 	// #3767: pending re-evaluation is a deterministic policy state, not store
 	// unavailability — the block clears only via the repair re-evaluation flow.
-	return {
-		ok: false,
-		code: 'receipt_policy_rejected',
-		detail,
-		uncertainty: detail,
-	};
+	return new ReceiptRepairBlockError(
+		`receipt authority pending re-evaluation for repaired phase/session scope: ${scoped}${others > 0 ? ` and ${others} more` : ''}. In each of these sessions, as architect, run repair_knowledge_receipt_ledger for the phase and then the knowledge_recall that it names`,
+	);
 }
 
 function hasAuthoritativeEventId(state: LedgerState, eventId: string): boolean {
@@ -3892,6 +3899,12 @@ async function replaceCorruptJournal(
 		},
 	);
 
+	// The newest receipts of a blocked session can be in the dropped lines. So the
+	// wait for the release of an older block starts again now.
+	const repairedAt = nowIso();
+	for (const block of salvaged.state.repairUncertainties.values()) {
+		block.installed_at = repairedAt;
+	}
 	const journalHash = rawSha256(raw);
 	const startFrom = (kept: LedgerState) => {
 		const state = emptyState(observations);
@@ -3934,7 +3947,9 @@ async function replaceCorruptJournal(
 		addedBlocks.push(block);
 	};
 	// An older block keeps its repair id, so the recall that it names still works.
-	for (const block of before.repairUncertainties.values()) addBlock(block);
+	for (const block of before.repairUncertainties.values()) {
+		addBlock({ ...block, installed_at: repairedAt });
+	}
 	const ownScope = blockScopeKey(input);
 	const existing = [...fresh.repairUncertainties.values(), ...addedBlocks].find(
 		(block) => blockScopeKey(block) === ownScope,
@@ -3961,7 +3976,17 @@ async function replaceCorruptJournal(
 			`${corruption_detail}; the dropped lines hold open critical directives of ${otherScopes.length} other phases, counted for each session, and one repair can block only ${_internals.maxRepairBlocks}. Without a block such a phase could close without an answer. So the repair changed no receipt file, every receipt gate stays shut, and repeating the repair does not help. ${restoreAllStep(paths)}. This needs such a backup, and it loses every receipt that was recorded after the backup. Without a backup, no supported step exists. The phases are: ${blockedScopes.text}`,
 		);
 	}
-	if (open.violations.size > 0) {
+	const releases = new Map(
+		[...fresh.repairReleases, ...before.repairReleases].map((release) => [
+			release.release_id,
+			release,
+		]),
+	);
+	if (open.violations.size > 0 || releases.size > fresh.repairReleases.length) {
+		// An old copy of a line can add an older audit, so the time decides.
+		fresh.repairReleases = [...releases.values()]
+			.sort((a, b) => Date.parse(a.released_at) - Date.parse(b.released_at))
+			.slice(-_internals.maxRepairReleases);
 		for (const row of open.violations) carryOver(fresh, before, row);
 		({ fresh, checkpointLine } = startFrom(fresh));
 	}
@@ -4021,10 +4046,10 @@ async function replaceCorruptJournal(
 		...(salvage_through_seq === 0
 			? ['No record of the journal could be kept']
 			: []),
-		'What the damaged line held is not known, nor what other dropped lines without a valid hash held. An open critical directive that was only there no longer blocks a phase close, of any session',
+		'What a line held that is unreadable or has no valid hash of its own is not known. An open critical directive that was only there no longer blocks a phase close, of any session',
 		...(otherScopes.length > 0
 			? [
-					`The other dropped lines held open critical directives, or an older repair block, of: ${blockedScopes.text}. Each of these phases is blocked for its session until that session runs repair_knowledge_receipt_ledger for the phase and then the knowledge_recall that it names`,
+					`The dropped lines that could be read held open critical directives, or an older repair block, of: ${blockedScopes.text}. Each of these phases is blocked for its session until that session runs repair_knowledge_receipt_ledger for the phase and then the knowledge_recall that it names`,
 					'An ended session needs no action, because its block stops no other session. If such a block must go, use operation release_ended_session of the same tool',
 				]
 			: []),
@@ -4035,7 +4060,7 @@ async function replaceCorruptJournal(
 			: []),
 		...(open.unnumbered.length > 0
 			? [
-					`The other dropped lines also held open critical directives without a phase number, of: ${unblockedScopes.text}. No phase close waits for these, so they got no block, and no gate asks for the dropped receipts any more`,
+					`The dropped lines that could be read also held open critical directives without a phase number, of: ${unblockedScopes.text}. No phase close waits for these, so they got no block, and no gate asks for the dropped receipts any more`,
 				]
 			: []),
 	].join('. ');
@@ -4340,9 +4365,7 @@ export async function releaseRepairBlock(
 				release_id: `${BLOCK_RELEASE_PREFIX}${randomUUID()}`,
 				released_at: nowIso(),
 				released_by: input.released_by,
-				reason: sanitizeDiagnosticText(
-					truncateCodePoints(reason, MAX_RELEASE_REASON_CHARS),
-				),
+				reason: sanitizeDiagnosticText(reason, MAX_RELEASE_REASON_CHARS),
 				evidence: sessionEndedEvidence(state, archives, block, input.host),
 				session_id: block.session_id,
 				phase: block.phase,
@@ -5607,12 +5630,7 @@ export async function queryLiveMemberships(
 						phase_id: filters.phase_id,
 						session_id: filters.session_id,
 					});
-			if (overlaps.length > 0) {
-				throw new ReceiptStoreError(
-					'receipt_policy_rejected',
-					repairUncertaintyUnavailable(overlaps).detail,
-				);
-			}
+			if (overlaps.length > 0) throw repairBlockError(overlaps);
 			const archived = filters.archived
 				? await archivedMembershipsToAnswer(
 						paths,

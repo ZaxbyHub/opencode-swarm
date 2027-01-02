@@ -125,6 +125,9 @@ describe('the block of an ended session (#4386)', () => {
 		};
 		expect(result).toMatchObject({ success: true, releases: [audit] });
 		expect(result.message).toContain('also not if the session is opened again');
+		expect(result.message).toContain(
+			'Only a violation that a repair kept in the journal still needs a later answer "applied" or an authorized override',
+		);
 		expect(lookups).toEqual([{ path: { id: OTHER }, query: { directory } }]);
 		expect(foreignBlocks(directory)).toEqual([]);
 		expect(await completePhase(directory, OTHER)).toMatchObject({
@@ -157,6 +160,17 @@ describe('the block of an ended session (#4386)', () => {
 		unwrap(await repair(directory, { session_id: 'third' }));
 		expect(journalRecords(directory)[0].repair_releases).toEqual([audit]);
 		expect(foreignBlocks(directory)).toEqual([`third/${PHASE}`]);
+	});
+
+	test('the audit keeps 500 characters of a longer reason, as the schema says', async () => {
+		host(activeDaysAgo(8));
+		const { reason } = repair_knowledge_receipt_ledger.args;
+		expect(reason?.description).toContain('at most 500 characters');
+		const text = 'the laptop was lost, '.repeat(90);
+		const result = await release({ reason: text });
+		expect(result).toMatchObject({
+			releases: [{ reason: `${text.slice(0, 499)}…` }],
+		});
 	});
 
 	test('a release ends only the named phase and session', async () => {
@@ -424,6 +438,7 @@ describe('a release that is refused changes nothing (#4386)', () => {
 		});
 		await refused('ARCHITECT_ONLY', {}, { agent: 'coder' });
 		await refused('RELEASE_SESSION_REQUIRED', {}, { sessionID: undefined });
+		await refused('RELEASE_TASK_ID_NOT_SUPPORTED', { task_id: '1.1' });
 		// Without the operation the old rule stays.
 		await refused('SESSION_MISMATCH', { operation: undefined });
 		expect(journalLines(directory).join()).not.toContain('repair_releases');

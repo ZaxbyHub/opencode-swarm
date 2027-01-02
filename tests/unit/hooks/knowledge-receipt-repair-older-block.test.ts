@@ -4,7 +4,10 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { closeAllProjectDbs } from '../../../src/db/project-db.js';
-import { _internals } from '../../../src/hooks/knowledge-receipt-ledger.js';
+import {
+	_internals,
+	type ReceiptRepairUncertainty,
+} from '../../../src/hooks/knowledge-receipt-ledger.js';
 import {
 	answerAs,
 	blocks,
@@ -42,6 +45,12 @@ afterEach(() => {
 	resetReceiptFixture();
 });
 
+/** The same block after a later repair, which starts its time again. */
+const sameBlock = (block: ReceiptRepairUncertainty) => ({
+	...block,
+	installed_at: expect.any(String),
+});
+
 /** `OTHER` repaired the journal itself and made no recall after it. */
 async function withOlderBlock(
 	directory: string,
@@ -75,7 +84,7 @@ describe('the record of an older block is dropped (#4386)', () => {
 		const repaired = unwrap(await repair(directory));
 
 		expect(await completePhase(directory, OTHER)).toMatchObject(SHUT);
-		expect(blocks(directory)).toContainEqual(older);
+		expect(blocks(directory)).toContainEqual(sameBlock(older));
 		expect(repaired.dropped_scopes).toEqual([
 			{ session_id: OTHER, phase: PHASE },
 		]);
@@ -97,7 +106,7 @@ describe('the record of an older block is dropped (#4386)', () => {
 		expect(older.task_id).toBe('1.2');
 		damageFirstLine(directory);
 		unwrap(await repair(directory));
-		expect(blocks(directory)).toContainEqual(older);
+		expect(blocks(directory)).toContainEqual(sameBlock(older));
 	});
 
 	test('a dropped checkpoint gives its blocks', async () => {
@@ -110,7 +119,7 @@ describe('the record of an older block is dropped (#4386)', () => {
 		expect(lines).toHaveLength(1);
 		writeLines(directory, ['{"lost":"line"}', ...lines]);
 		unwrap(await repair(directory));
-		expect(blocks(directory)).toContainEqual(older);
+		expect(blocks(directory)).toContainEqual(sameBlock(older));
 	});
 
 	test('the same session gets its older block back, not a second one', async () => {
@@ -124,7 +133,7 @@ describe('the record of an older block is dropped (#4386)', () => {
 		);
 		expect(again.repair_id).toBe(older.repair_id);
 		expect(again.dropped_scopes).toBeUndefined();
-		expect(blocks(directory)).toEqual([older]);
+		expect(blocks(directory)).toEqual([sameBlock(older)]);
 	});
 
 	test('a block that a recall ended does not come back', async () => {
@@ -157,7 +166,7 @@ describe('the record of an older block is dropped (#4386)', () => {
 		await endBlock(directory);
 		corruptLineWith(directory, '"between-trace"');
 		unwrap(await repair(directory));
-		expect(blocks(directory)).toContainEqual(older);
+		expect(blocks(directory)).toContainEqual(sameBlock(older));
 	});
 });
 
@@ -203,7 +212,9 @@ describe('the block of another session stays (#4386)', () => {
 			await harm(directory);
 			const second = unwrap(await repair(directory, { session_id: 'third' }));
 			expect(second.status).toBe('repaired_authority');
-			expect(blocks(directory)).toEqual(expect.arrayContaining(before));
+			expect(blocks(directory)).toEqual(
+				expect.arrayContaining(before.map(sameBlock)),
+			);
 			expect(blocks(directory)).toHaveLength(3);
 		});
 	}

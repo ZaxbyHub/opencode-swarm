@@ -19,6 +19,7 @@ import {
 	drainKnowledgeInjectionWrites,
 } from '../../../src/hooks/knowledge-injector.js';
 import {
+	_internals,
 	queryLiveMemberships,
 	type ReceiptMembership,
 } from '../../../src/hooks/knowledge-receipt-ledger.js';
@@ -227,6 +228,23 @@ describe('the knowledge application gate in a blocked session (#4386)', () => {
 		}
 	});
 
+	test('a full journal without a block gives these two tools no exception', async () => {
+		// Not even the first record of the journal fits.
+		_internals.maxJournalBytes = 10;
+		expect(await queryLiveMemberships(directory)).toMatchObject({
+			code: 'receipt_policy_rejected',
+			journal_full: true,
+		});
+		for (const tool of [
+			'repair_knowledge_receipt_ledger',
+			'knowledge_recall',
+		]) {
+			expect(await text(gate(tool, { high_risk_tools: [tool] }))).toMatch(
+				/^KNOWLEDGE_ENFORCE_GATE_DENY: .*\(receipt_policy_rejected\).*diagnostics\. .*receipt journal/,
+			);
+		}
+	});
+
 	test('an acknowledgment is recorded, but does not open the gate', async () => {
 		await blockOther();
 		await showOpen(directory, OTHER, { trace_id: 'new', entries: critical });
@@ -255,6 +273,78 @@ describe('the knowledge application gate in a blocked session (#4386)', () => {
 			},
 			OTHER,
 		);
+});
+
+describe('phase_complete in a blocked session (#4386)', () => {
+	const UNREADABLE =
+		'Critical-directive gate could not read authoritative receipt state; failing closed.';
+
+	test('names the session, the phase and the steps', async () => {
+		await blockOther();
+		const { message, reason } = await completePhase(directory, OTHER);
+		expect(reason).toBe('DIRECTIVE_GATE_FAILED_CLOSED');
+		expect(message).toStartWith(`${UNREADABLE} `);
+		expect(message).toContain(`${OTHER}/${PHASE}`);
+		expect(message).toContain(
+			'run repair_knowledge_receipt_ledger for the phase and then the knowledge_recall that it names',
+		);
+	});
+
+	test('another refusal reason keeps its text', async () => {
+		await showOpen(directory, OTHER);
+		corruptLine(directory, 1);
+		const { message, reason } = await completePhase(directory, OTHER);
+		expect(reason).toBe('DIRECTIVE_GATE_FAILED_CLOSED');
+		expect(message).toBe(UNREADABLE);
+	});
+});
+
+describe('a repair of a phase without a block (#4386)', () => {
+	const repairSecond = async (session: string) =>
+		(await runRepair(directory, undefined, 'Phase 2', session)) as {
+			status: string;
+			message: string;
+		};
+
+	test('names the blocks of other phases as such', async () => {
+		await blockOther();
+		const { status, message } = await repairSecond(OTHER);
+		expect(status).toBe('validated_projection');
+		expect(message).toContain(
+			'This session has 1 repair block(s) of other phases. For each',
+		);
+		expect(message).toMatch(RECALL);
+
+		// This repair blocks the named phase too.
+		await showDamaged(directory);
+		damage(directory);
+		const own = await repairSecond(OTHER);
+		expect(own.status).toBe('repaired_authority');
+		expect(own.message).toContain(
+			'This session has 1 more repair block(s). For each',
+		);
+	});
+
+	test('advises a retry only when the session has no block', async () => {
+		await blockOther();
+		for (const session of [OTHER, 'free']) {
+			await showOpen(directory, 'history', {
+				trace_id: `history-${session}`,
+				entries: [{ entry_id: 'entry', critical: false }],
+			});
+			const { journalHighBytes, journalLowBytes } = _internals;
+			Object.assign(_internals, { journalHighBytes: 1, journalLowBytes: 1 });
+			const { status, message } = await repairSecond(session);
+			Object.assign(_internals, { journalHighBytes, journalLowBytes });
+			expect(status).toBe('recovered_oversized');
+			expect(message.includes('repair block(s) of other phases')).toBe(
+				session === OTHER,
+			);
+			expect(message.includes('If an action was blocked, retry it.')).toBe(
+				session === 'free',
+			);
+		}
+	});
 });
 
 describe('answers and reset in a blocked session (#4386)', () => {

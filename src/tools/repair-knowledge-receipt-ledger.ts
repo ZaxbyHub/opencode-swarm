@@ -97,7 +97,7 @@ async function releaseEndedSession(
 	return {
 		success: true,
 		message:
-			'repair block released. No check of the directives that the repair dropped for this phase and session will follow, also not if the session is opened again. The receipt journal keeps the audit entry',
+			'repair block released. No check of the directives that the repair dropped for this phase and session will follow, also not if the session is opened again. Only a violation that a repair kept in the journal still needs a later answer "applied" or an authorized override. The receipt journal keeps the audit entry',
 		releases: result.releases,
 	};
 }
@@ -128,6 +128,14 @@ export async function executeRepairKnowledgeReceiptLedger(
 				message:
 					'release_ended_session needs the session that runs it, for the audit entry.',
 				errors: ['RECEIPT_RELEASE_SESSION_REQUIRED'],
+			};
+		}
+		if (releases && args.task_id !== undefined) {
+			return {
+				success: false,
+				message:
+					'release_ended_session takes no task_id, because it ends each repair block of the phase and session. Nothing was released. Run it again without task_id.',
+				errors: ['RECEIPT_RELEASE_TASK_ID_NOT_SUPPORTED'],
 			};
 		}
 		if (!releases && _ctx?.sessionID && args.session_id !== _ctx.sessionID) {
@@ -194,13 +202,13 @@ export async function executeRepairKnowledgeReceiptLedger(
 		const { other_blocks = [], other_blocks_total = 0 } = result;
 		const others =
 			other_blocks.length > 0
-				? `This session has ${other_blocks_total} more repair block(s). For each of them, as architect, run its recall too: ${other_blocks.map(recallStep).join('; ')}${other_blocks_total > other_blocks.length ? '. Run this tool again after that for the blocks that this text does not list' : ''}`
+				? `This session has ${other_blocks_total} ${repair_id ? 'more repair block(s)' : 'repair block(s) of other phases'}. For each of them, as architect, run its recall too: ${other_blocks.map(recallStep).join('; ')}${other_blocks_total > other_blocks.length ? '. Run this tool again after that for the blocks that this text does not list' : ''}`
 				: '';
 		const message =
 			result.status === 'validated_projection'
 				? 'knowledge receipt projection validated'
 				: result.status === 'recovered_oversized'
-					? `knowledge receipt journal was large and is now smaller: ${result.archived_receipts ?? 0} receipt(s) moved to the archive files, none lost${result.next_step ? '' : '. If an action was blocked, retry it.'}`
+					? `knowledge receipt journal was large and is now smaller: ${result.archived_receipts ?? 0} receipt(s) moved to the archive files, none lost${result.next_step || others ? '' : '. If an action was blocked, retry it.'}`
 					: result.status === 'pending_re_evaluation'
 						? `knowledge receipt ledger still pending re-evaluation; ${recall}`
 						: `knowledge receipt ledger repaired and blocked pending re-evaluation; ${recall}`;
@@ -223,7 +231,7 @@ export async function executeRepairKnowledgeReceiptLedger(
 
 export const repair_knowledge_receipt_ledger: ToolDefinition = createSwarmTool({
 	description:
-		'Architect-only repair and validation for the authoritative knowledge receipt ledger. Default operation repairs: rebuilds the derived projection when authority is readable, moves history out of an oversized journal into the archive files without losing a receipt, or keeps an exact copy of a corrupt journal in a quarantine file, salvages only the validated prefix, and blocks the phase (same label or same phase number) for the exact session until a fresh re-evaluation is committed. It also blocks each other phase and session whose open critical directives, or older repair block, were in the dropped lines that it can still read: each of those sessions runs this tool for its phase and then the recall that it names. operation release_ended_session ends such a block for a session that can make no recall any more: session_id is then the ended session and reason is kept in an audit entry. It is refused for the own session, for a session with activity in the last 7 days (for a session that OpenCode does not know, also within 7 days after the block), and when OpenCode gives no clear answer about the session. operation backfill_phase_id durably stamps the stable numeric phase_id on live memberships that lack one across the WHOLE ledger (phase/session_id are not used to scope the backfill; labels never rewritten). A failed repair precondition (generic reason, phase without a number, quarantine at capacity) reports code receipt_policy_rejected: it is a deterministic rejection, not a transient store failure, so an identical retry fails. Fix the input; a full quarantine needs an operator to move the quarantine index and its capture files together. When next_step is present, the journal is still full: it names the step, or says that none exists. A missing or damaged archive file cannot be repaired; the error names the file to restore.',
+		'Architect-only repair and validation for the authoritative knowledge receipt ledger. Default operation repairs: rebuilds the derived projection when authority is readable, moves history out of an oversized journal into the archive files without losing a receipt, or keeps an exact copy of a corrupt journal in a quarantine file, salvages only the validated prefix, and blocks the phase (same label or same phase number) for the exact session until a fresh re-evaluation is committed. It also blocks each other phase and session whose open critical directives, or older repair block, were in the dropped lines that it can still read: each of those sessions runs this tool for its phase and then the recall that it names. operation release_ended_session ends such a block for a session that can make no recall any more: session_id is then the ended session and reason is kept in an audit entry. It is refused for the own session, for a session with activity in the last 7 days (for a session that OpenCode does not know, also within 7 days after the block or after a later repair of a corrupt journal), and when OpenCode gives no clear answer about the session. operation backfill_phase_id durably stamps the stable numeric phase_id on live memberships that lack one across the WHOLE ledger (phase/session_id are not used to scope the backfill; labels never rewritten). A failed repair precondition (generic reason, phase without a number, quarantine at capacity) reports code receipt_policy_rejected: it is a deterministic rejection, not a transient store failure, so an identical retry fails. Fix the input; a full quarantine needs an operator to move the quarantine index and its capture files together. When next_step is present, the journal is still full: it names the step, or says that none exists. A missing or damaged archive file cannot be repaired; the error names the file to restore.',
 	args: {
 		phase: z
 			.string()
@@ -238,8 +246,21 @@ export const repair_knowledge_receipt_ledger: ToolDefinition = createSwarmTool({
 			.describe(
 				'The invoking session. For release_ended_session: the ended session that has the repair block',
 			),
-		task_id: z.string().min(1).max(256).optional(),
-		reason: z.string().min(1).max(2000),
+		task_id: z
+			.string()
+			.min(1)
+			.max(256)
+			.optional()
+			.describe(
+				'The task of the repair block, if it is for one task. release_ended_session refuses it',
+			),
+		reason: z
+			.string()
+			.min(1)
+			.max(2000)
+			.describe(
+				'A substantive reason. The audit entry of release_ended_session keeps at most 500 characters',
+			),
 		operation: z.enum(OPERATIONS).optional(),
 		grace_days: z.number().int().min(0).optional(),
 		working_directory: z.string().optional(),

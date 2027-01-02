@@ -317,7 +317,8 @@ export async function knowledgeApplicationGateBefore(
 			// A rule of the ledger refuses, for example because of a repair block.
 			// Its detail names the step that ends this state.
 			const byRule = receiptState.code === 'receipt_policy_rejected';
-			if (byRule && REPAIR_BLOCK_REMEDY_TOOLS.has(toolName)) return;
+			if (receiptState.repair_block && REPAIR_BLOCK_REMEDY_TOOLS.has(toolName))
+				return;
 			throw new Error(
 				`KNOWLEDGE_ENFORCE_GATE_DENY: receipt authority unavailable (${receiptState.code}); refusing to infer acknowledgment from diagnostics${byRule ? `. ${receiptState.detail}` : ''}`,
 			);

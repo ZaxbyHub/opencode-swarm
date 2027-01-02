@@ -30,12 +30,15 @@
   each turn. Markers of the architect and answers in the text of a delegate are recorded
   too. Before, each turn added the same receipts again and these answers were lost, also
   after the session's own repair.
-- **Refusals that name the way out**: the knowledge application gate in `enforce` mode
-  and `/swarm reset-session` now name the blocked session, the phase, and the repair and
-  recall that end the block. The gate never refuses these two tools because of a block.
+- **Refusals that name the way out**: `phase_complete`, the knowledge application gate in
+  `enforce` mode and `/swarm reset-session` now name the blocked session, the phase, and
+  the repair and recall that end the block. The application gate never refuses these two
+  tools because of a block.
 - **Release of an ended session**: `operation: release_ended_session` of the repair tool
   ends the block of a session that can make no recall any more. It needs a substantive
-  reason, which the journal keeps with the releasing session and the time.
+  reason. The journal keeps the newest 200 releases, each with at most 500 characters of
+  the reason, the releasing session and the time. A `task_id` is refused, because the
+  operation ends each block of the phase and session.
 
 ## Why
 
@@ -52,7 +55,7 @@ has written to a project.
 
 ## Known limits
 
-- What the damaged line held, and other lines without a valid hash, stays unknown. An
+- What a line held that is unreadable or has no valid hash of its own stays unknown. An
   open critical directive that was only there no longer blocks a phase close.
 - A repair made by an older version set no such blocks, and this version does not add
   them later.
@@ -64,8 +67,9 @@ has written to a project.
   knowledge application gate. The repair only reports it.
 - A session counts as ended only after 7 days without activity. Receipts in the archive
   files count as activity, and a damaged archive file refuses the release. For a session that
-  OpenCode does not know, the 7 days start at the block or at a newer receipt. If
-  OpenCode gives no clear answer, the release is refused.
+  OpenCode does not know, the 7 days start at the block, at a newer receipt, or at a
+  later repair of a corrupt journal. If OpenCode gives no clear answer, the release is
+  refused.
 - After a release nobody checks the dropped directives of that phase and session, also
   not if the session is opened again. Only a violation that the repair kept in the
   journal still stops the phase close of that session.
@@ -74,5 +78,6 @@ has written to a project.
   a new `applied`.
 - A delegated child session whose parent is unknown or contradictory also gets a block.
   The block stops only the gates of that child session.
-- A later repair keeps the audit of a release only from before the damaged line. The
-  rest is in the quarantine copy.
+- A later repair also keeps the releases that it can read in dropped lines. But if it
+  keeps the record of a block and drops the record of its release, the block comes back
+  and needs a new release.

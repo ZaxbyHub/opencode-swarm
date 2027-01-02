@@ -998,7 +998,7 @@ export async function executePhaseComplete(
 						: 'DIRECTIVE_GATE_FAILED_CLOSED'
 					: 'UNRESOLVED_CRITICAL_DIRECTIVES',
 				message: directiveGate.failedClosed
-					? 'Critical-directive gate could not read authoritative receipt state; failing closed.'
+					? `Critical-directive gate could not read authoritative receipt state; failing closed.${directiveGate.repairBlockDetail ? ` ${directiveGate.repairBlockDetail}` : ''}`
 					: `${formatDirectiveBlockMessage(directiveGate.unresolved)}${skewNote}`,
 				unresolved_directives: directiveGate.unresolved,
 				...('recovery' in directiveGate &&

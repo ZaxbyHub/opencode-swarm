@@ -143,7 +143,7 @@ describe('a phase of a session whose directives another repair dropped (#4386)',
 			'An ended session needs no action, because its block stops no other session. If such a block must go, use operation release_ended_session',
 		);
 		expect(repaired.salvage_note).toContain(
-			'What the damaged line held is not known',
+			'What a line held that is unreadable or has no valid hash of its own is not known',
 		);
 		// The text is cut, the block is not.
 		expect(repaired.dropped_scopes?.[1]?.session_id.length).toBeLessThan(140);

@@ -762,10 +762,11 @@ ran the repair. `salvage_note` gives the number of these receipts. Receipts of l
 children with a known parent and receipts without a phase number do not stay. Lines
 from an old copy of the journal replace no newer answer and no archived receipt.
 
-The repair uses only dropped lines with a valid hash and payload of their own. Answered
-and closed directives set no block, and lane children with a known parent get none.
-**What the damaged line and other unreadable lines held is not known. An open critical
-directive that was only there no longer blocks a phase close.** `salvage_note` says so.
+The repair uses only dropped lines with a valid hash and payload of their own, also the
+first bad line when only its place in the chain is wrong. Answered and closed directives
+set no block, and lane children with a known parent get none. **What a line held that is
+unreadable or has no valid hash of its own is not known. An open critical directive that
+was only there no longer blocks a phase close.** `salvage_note` says so.
 
 Open critical directives without a phase number, for example with the label `cleanup`,
 get no block either, because no phase close waits for them. But no gate asks for these
@@ -782,8 +783,8 @@ can close after that when its critical directives are answered.
 In the default `warn` mode of the knowledge application gate no tool is refused, so a
 session normally first learns of the block when it calls `phase_complete`. In `enforce`
 mode the gate refuses the high-risk tools of that session in every phase until the
-recall, and names the session, the phase and these two steps. It never refuses the
-repair tool or `knowledge_recall` because of a block. The command
+recall. Both refusals name the session, the phase and these two steps. The gate never
+refuses the repair tool or `knowledge_recall` because of a block. The command
 `/swarm reset-session` releases nothing for a blocked session and names the same steps.
 An ended session needs no action, because its block stops no other session.
 
@@ -804,16 +805,21 @@ recall. From another session, the architect runs `repair_knowledge_receipt_ledge
 `operation: release_ended_session`, the phase, the `session_id` of the ended session,
 and a substantive `reason`. Nobody checks the dropped directives of that phase and
 session after that, also not if the session is opened again. Only a violation that the
-repair kept in the journal still stops the phase close of that session. The rules are:
+repair kept in the journal still stops the phase close of that session. The release ends
+each block of the phase and session, so it refuses a `task_id`. The rules are:
 
 - The session counts as ended after 7 days without activity. The tool uses the time
   that OpenCode gives for the session and the newest receipts of the session, also those
   in the archive files. An archive file that cannot be read refuses the release.
-- If OpenCode does not know the session, the 7 days start at the block or at a newer
-  receipt. The session can be open in another OpenCode installation.
+- If OpenCode does not know the session, the 7 days start at the block, at a newer
+  receipt, or at a later repair of a corrupt journal, because that repair can drop the
+  newest receipts. The session can be open in another OpenCode installation.
 - If OpenCode gives no clear answer in 1 second, the release is refused.
-- The journal keeps the newest 200 releases in `repair_releases`, with the reason, the
-  releasing session, and what showed the end of the session.
+- The journal keeps the newest 200 releases in `repair_releases`, with at most 500
+  characters of the reason, the releasing session, and what showed the end of the
+  session. A later repair also keeps the releases that it can read in dropped lines. But
+  if it keeps the record of a block and drops the record of its release, the block comes
+  back and needs a new release.
 
 The cost of this repair grows with the size of the journal. The process does no
 other work for part of that time, and the receipt lock is held until the end.
