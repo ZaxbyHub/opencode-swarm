@@ -8,6 +8,7 @@ import {
 	claimTerminalResult,
 	findLatestSettledBackgroundCoderSettlement,
 	type RecordPendingInput,
+	readRegisteredIngestionOutcome,
 	recordDelegationIngestionResult,
 	recordPendingDelegation,
 	updateCoderSettlement,
@@ -110,6 +111,30 @@ describe('ingestion re-seal recovery', () => {
 			{ outcome: 'accepted' },
 		);
 		expect(retry?.status).toBe('consumed');
+		expect(readRegisteredIngestionOutcome(directory, retry!)).toBe('accepted');
+		const modifiedConsumed = {
+			...retry!,
+			ingestion: { ...retry!.ingestion!, outcome: 'rejected' as const },
+		};
+		expect(
+			readRegisteredIngestionOutcome(directory, modifiedConsumed),
+		).toBeNull();
+		const retryWithModifiedOutcome = await recordDelegationIngestionResult(
+			directory,
+			correlationId,
+			token,
+			true,
+			{ outcome: 'rejected' },
+		);
+		expect(retryWithModifiedOutcome).toBeNull();
+		const confirmed = await recordDelegationIngestionResult(
+			directory,
+			correlationId,
+			token,
+			true,
+			{ outcome: 'accepted' },
+		);
+		expect(confirmed?.ingestion?.outcome).toBe('accepted');
 		expect(
 			findLatestSettledBackgroundCoderSettlement(directory, taskId),
 		).toMatchObject({

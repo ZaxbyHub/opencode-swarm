@@ -98,6 +98,7 @@ import {
 	type ReplacePendingBackgroundAdvisoryResult,
 	readCoderSettlementRecovery,
 	readDurableIngestionOutcome,
+	readRegisteredIngestionOutcome,
 	recordDelegationIngestionResult,
 	registerLegacyCoderSettlementReconciler,
 	registerTerminalCloseoutReconciler,
@@ -1741,12 +1742,17 @@ export function createBackgroundCompletionObserver(opts: {
 					{ claimantId: terminal.eventId },
 				);
 				if (ingestion?.disposition === 'consumed') {
+					const registeredOutcome = readRegisteredIngestionOutcome(
+						directory,
+						ingestion.record,
+					);
+					if (!registeredOutcome) return;
 					const recoveredSeal = await recordDelegationIngestionResult(
 						directory,
 						record.correlationId,
 						ingestion.record.ingestion?.claimToken ?? '',
 						true,
-						{ outcome: ingestion.record.ingestion?.outcome ?? 'accepted' },
+						{ outcome: registeredOutcome },
 					);
 					if (!recoveredSeal) return;
 					// Layer 23: an earlier pass already committed this

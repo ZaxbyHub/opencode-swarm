@@ -3,6 +3,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+	_internals as authenticatedFileInternals,
 	evidenceRecordBinding,
 	readAuthenticatedRecord,
 	writeAuthenticatedRecord,
@@ -67,6 +68,73 @@ describe('Stage-B authenticated writer trust', () => {
 		expect(readAuthenticatedRecord(binding, rel)?.toString()).toBe(
 			'fresh record',
 		);
+	});
+
+	test('re-registers a legitimate persisted head after restart and eviction', async () => {
+		const { dir } = tests();
+		const binding = evidenceRecordBinding(dir, {
+			phase: '1',
+			recordFamily: 'restart-test',
+			relativePath: rel,
+		});
+		await writeAuthenticatedRecord(binding, rel, Buffer.from('persisted'));
+		// Clear the bounded in-memory registries to model restart and cache eviction.
+		authenticatedFileInternals.committedHeads.clear();
+		authenticatedFileInternals.liveWriteTokens.clear();
+		authenticatedFileInternals.pendingHeadTokens.clear();
+
+		expect(readAuthenticatedRecord(binding, rel)?.toString()).toBe('persisted');
+		expect(authenticatedFileInternals.committedHeads.size).toBe(1);
+		authenticatedFileInternals.committedHeads.clear();
+		authenticatedFileInternals.liveWriteTokens.clear();
+		expect(readAuthenticatedRecord(binding, rel)?.toString()).toBe('persisted');
+	});
+
+	test('does not promote an unregistered staged transaction', async () => {
+		const { dir } = tests();
+		const binding = evidenceRecordBinding(dir, {
+			phase: '1',
+			recordFamily: 'staged-forge-test',
+			relativePath: rel,
+		});
+		await writeAuthenticatedRecord(binding, rel, Buffer.from('committed'));
+		const headDir = path.join(resolveHiveDataDir(), 'stage-b-evidence-heads');
+		const headFile = fs
+			.readdirSync(headDir)
+			.map((name) => path.join(headDir, name))
+			.find((file) => {
+				try {
+					return (
+						JSON.parse(fs.readFileSync(file, 'utf8')).binding?.recordFamily ===
+						'staged-forge-test'
+					);
+				} catch {
+					return false;
+				}
+			});
+		if (!headFile) throw new Error('head missing');
+		const head = JSON.parse(fs.readFileSync(headFile, 'utf8')) as Record<
+			string,
+			unknown
+		>;
+		const token = randomBytes(32).toString('hex');
+		const forged = {
+			...head,
+			counter: Number(head.counter) + 1,
+			transactionToken: token,
+			token,
+		};
+		fs.writeFileSync(`${headFile}.${token}.stage`, JSON.stringify(forged));
+		fs.unlinkSync(headFile);
+		authenticatedFileInternals.pendingHeadTokens.delete(
+			authenticatedFileInternals.bindingId(binding),
+		);
+
+		expect(() => readAuthenticatedRecord(binding, rel)).toThrow(
+			/missing authenticated head/,
+		);
+		expect(fs.existsSync(headFile)).toBe(false);
+		expect(fs.existsSync(`${headFile}.${token}.stage`)).toBe(false);
 	});
 
 	test('rejects a directly written forged head without a live writer transaction', async () => {

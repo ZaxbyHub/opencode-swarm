@@ -6616,6 +6616,74 @@ function settlementSealLogState(
 	return matched ? 'present' : 'absent';
 }
 
+const INGESTION_RESULT_LOG = 'stage-b-ingestion-results';
+
+function ingestionResultLogPath(directory: string): string {
+	const rootTag = createHash('sha256')
+		.update(fs.realpathSync(directory))
+		.digest('hex')
+		.slice(0, 16);
+	return path.join(
+		resolveHiveDataDir(),
+		INGESTION_RESULT_LOG,
+		`${rootTag}.jsonl`,
+	);
+}
+
+function appendRegisteredIngestionOutcome(
+	directory: string,
+	record: BackgroundDelegationRecord,
+	claimToken: string,
+	outcome: DurableIngestionOutcome,
+): void {
+	const file = ingestionResultLogPath(directory);
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.appendFileSync(
+		file,
+		`${JSON.stringify({
+			correlationId: record.correlationId,
+			claimToken,
+			outcome,
+		})}\n`,
+		{ mode: 0o600 },
+	);
+}
+
+export function readRegisteredIngestionOutcome(
+	directory: string,
+	record: BackgroundDelegationRecord,
+): DurableIngestionOutcome | null {
+	try {
+		let found: DurableIngestionOutcome | null = null;
+		for (const line of fs
+			.readFileSync(ingestionResultLogPath(directory), 'utf8')
+			.split('\n')) {
+			if (!line) continue;
+			try {
+				const entry = JSON.parse(line) as {
+					correlationId?: string;
+					claimToken?: string;
+					outcome?: DurableIngestionOutcome;
+				};
+				if (
+					entry.correlationId === record.correlationId &&
+					entry.claimToken === record.ingestion?.claimToken &&
+					['accepted', 'rejected', 'skipped', 'stale'].includes(
+						String(entry.outcome),
+					)
+				) {
+					found = entry.outcome ?? null;
+				}
+			} catch {
+				return null;
+			}
+		}
+		return found === record.ingestion?.outcome ? found : null;
+	} catch {
+		return null;
+	}
+}
+
 function commitBackgroundSettlementHead(
 	directory: string,
 	record: BackgroundDelegationRecord,
@@ -7706,11 +7774,20 @@ export async function recordDelegationIngestionResult(
 							// ingestion outcome matches this trusted retry request. The head
 							// authenticates settlement fields; the ledger records the prior
 							// accepted transition atomically with the consumed state.
-							const retryOutcome = options.outcome ?? 'accepted';
+							const retryOutcome = options.outcome;
+							const registeredOutcome = readRegisteredIngestionOutcome(
+								directory,
+								current,
+							);
+							const outcomeMatches =
+								retryOutcome !== undefined &&
+								retryOutcome === registeredOutcome;
 							const repairablePreIngestion =
-								headState === 'pre-ingestion' &&
-								current.ingestion?.outcome === retryOutcome;
-							if (headState !== 'current' && !repairablePreIngestion) {
+								headState === 'pre-ingestion' && outcomeMatches;
+							if (
+								!outcomeMatches ||
+								(headState !== 'current' && !repairablePreIngestion)
+							) {
 								throw new Error(
 									'BACKGROUND_SETTLEMENT_QUARANTINED: settlement head does not match the delegation ledger on ingestion retry',
 								);
@@ -7810,6 +7887,14 @@ export async function recordDelegationIngestionResult(
 					}
 				}
 				appendRecord(directory, next);
+				if (success) {
+					appendRegisteredIngestionOutcome(
+						directory,
+						next,
+						claimToken,
+						next.ingestion?.outcome ?? 'accepted',
+					);
+				}
 				if (resealsSettlement && priorHeadVerified) {
 					commitBackgroundSettlementHead(directory, next);
 				}

@@ -283,7 +283,12 @@ export async function readLaneEvidence(
 	try {
 		bytes = readAuthenticatedRecord(binding, rel);
 	} catch (error) {
-		if (!String(error).includes('missing authenticated head')) throw error;
+		const message = String(error);
+		if (
+			!message.includes('missing authenticated head') &&
+			!message.includes('missing authentication key')
+		)
+			throw error;
 		quarantineHeadlessMember(directory, rel);
 		return null;
 	}
