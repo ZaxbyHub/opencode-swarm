@@ -1,5 +1,33 @@
 # Changelog
 
+## [7.209.3](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.209.2...v7.209.3) (2027-01-02)
+
+
+### Bug Fixes
+
+* **background:** close the review findings on critic gate proof ([65fb679](https://github.com/ZaxbyHub/opencode-swarm/commit/65fb6796c7968a329689ca0078b9fe449f89a036)), refs [#4379](https://github.com/ZaxbyHub/opencode-swarm/issues/4379)
+* **background:** give synchronous child processes their full time limit on Bun for Windows ([59bcb86](https://github.com/ZaxbyHub/opencode-swarm/commit/59bcb8609f6d798180b064009fb276cc56f318c8))
+* **background:** ignore lane boards and name the limits of the retry proof ([#4391](https://github.com/ZaxbyHub/opencode-swarm/issues/4391)) ([dcd150d](https://github.com/ZaxbyHub/opencode-swarm/commit/dcd150d0354c0fea746b3fe2b015eabef543eb28))
+* **background:** mark an answer without a certain end as truncated ([#4391](https://github.com/ZaxbyHub/opencode-swarm/issues/4391)) ([380594c](https://github.com/ZaxbyHub/opencode-swarm/commit/380594c4d417c75f7ef0281f61d12368e79aea18))
+* **background:** prove the retry approval from the newest answer ([#4391](https://github.com/ZaxbyHub/opencode-swarm/issues/4391)) ([4807136](https://github.com/ZaxbyHub/opencode-swarm/commit/48071369ee073a19d9e4d5ef31e2e12a919bc67d))
+* **background:** refresh Bun's spawn clock before a synchronous child process ([#4396](https://github.com/ZaxbyHub/opencode-swarm/issues/4396)) ([5717c9d](https://github.com/ZaxbyHub/opencode-swarm/commit/5717c9d725f0bdc85f074ee18701858cef5571af))
+* **background:** require a positive verdict for every critic gate ([#4391](https://github.com/ZaxbyHub/opencode-swarm/issues/4391)) ([8242a10](https://github.com/ZaxbyHub/opencode-swarm/commit/8242a1071a04a4be0a71fa417c5cd8af78064f5d))
+* **background:** require a real approval for every critic gate ([f583995](https://github.com/ZaxbyHub/opencode-swarm/commit/f583995a5c9dd70a77cc67619f4370ea5314d9ce))
+* **background:** require an approved critic verdict for gate proof ([ea667de](https://github.com/ZaxbyHub/opencode-swarm/commit/ea667dedf4e13698d29a46751d28b2c9ef48e93f))
+* **background:** require an approved critic verdict for gate proof ([924f8e5](https://github.com/ZaxbyHub/opencode-swarm/commit/924f8e55ead2429a0e183428b9207b69e4526147)), refs [#4379](https://github.com/ZaxbyHub/opencode-swarm/issues/4379)
+* **background:** retry a synchronous process that times out at once ([#4396](https://github.com/ZaxbyHub/opencode-swarm/issues/4396)) ([190c0a5](https://github.com/ZaxbyHub/opencode-swarm/commit/190c0a594231aace7287abd7b803d3d60414d8e9))
+* **knowledge:** bind a repair block to a session and a phase number ([11ffff0](https://github.com/ZaxbyHub/opencode-swarm/commit/11ffff0b4a33bd72fd2932b26b1f5ab01847f26a))
+* **knowledge:** close the review findings on the receipt repair ([c3afa58](https://github.com/ZaxbyHub/opencode-swarm/commit/c3afa582ae08078e402407e73007bee2fbf844c9))
+* **knowledge:** repair large, full and damaged receipt stores ([14ed071](https://github.com/ZaxbyHub/opencode-swarm/commit/14ed07141f63659f9d3511b04fcd161321553b47))
+* **knowledge:** use one separator in the repair message ([0b08d44](https://github.com/ZaxbyHub/opencode-swarm/commit/0b08d44408c31c178f100c6e5ab76224d94997f2))
+* **plan:** accept only complete bold and complete envelopes ([#4390](https://github.com/ZaxbyHub/opencode-swarm/issues/4390)) ([56a361b](https://github.com/ZaxbyHub/opencode-swarm/commit/56a361b96e58c3b58ce9b48ea6e8a7ae38308e0e))
+* **plan:** read a critic answer inside its task envelope ([#4390](https://github.com/ZaxbyHub/opencode-swarm/issues/4390)) ([7783c24](https://github.com/ZaxbyHub/opencode-swarm/commit/7783c24b2d5ec695a27b178efd6a75704052c590))
+* **plan:** read no negative critic verdict as approved ([43758a6](https://github.com/ZaxbyHub/opencode-swarm/commit/43758a6c1d37174207f6b4c5b176df925de8634b))
+* **plan:** read no negative critic verdict as APPROVED ([#4390](https://github.com/ZaxbyHub/opencode-swarm/issues/4390)) ([2872f2f](https://github.com/ZaxbyHub/opencode-swarm/commit/2872f2f24cb746ba65c8ecde0dae2b2047e77085))
+* **plan:** refuse a critic answer that the host cut ([#4390](https://github.com/ZaxbyHub/opencode-swarm/issues/4390)) ([d72ea9f](https://github.com/ZaxbyHub/opencode-swarm/commit/d72ea9f1f2db63f37f205f0659f57e6b751ee19a))
+* **plan:** refuse every completed envelope without its end ([#4390](https://github.com/ZaxbyHub/opencode-swarm/issues/4390)) ([293c571](https://github.com/ZaxbyHub/opencode-swarm/commit/293c57139a508f0fabb45d63d62064a7e85d4180))
+* **utils:** resolve Git before the clock refresh and correct the records ([#4396](https://github.com/ZaxbyHub/opencode-swarm/issues/4396)) ([eb7712d](https://github.com/ZaxbyHub/opencode-swarm/commit/eb7712deef95f100b795b0227a0f6e9b60d1dc4e))
+
 ## [7.209.2](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.209.1...v7.209.2) (2027-01-01)
 
 
