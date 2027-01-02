@@ -258,13 +258,6 @@ describe('ingestion re-seal recovery', () => {
 		});
 		const token = ingestion?.record.ingestion?.claimToken;
 		if (!token) throw new Error('missing ingestion claim');
-		const logPath = path.join(
-			resolveHiveDataDir(),
-			'stage-b-evidence-commit-log.jsonl',
-		);
-		const beforeLog = fs.existsSync(logPath)
-			? fs.readFileSync(logPath, 'utf8')
-			: '';
 		const realRename = fs.renameSync;
 		const failSeal = spyOn(fs, 'renameSync').mockImplementation(((
 			from: fs.PathLike,
@@ -286,38 +279,6 @@ describe('ingestion re-seal recovery', () => {
 		);
 		failSeal.mockRestore();
 		expect(first).toBeNull();
-		if (fs.existsSync(logPath)) {
-			const lines = fs.readFileSync(logPath, 'utf8').split('\n');
-			const headToken = lines
-				.map((line) => {
-					try {
-						const entry = JSON.parse(line) as {
-							kind?: string;
-							serialized?: string;
-						};
-						if (entry.kind !== 'commit' || !entry.serialized) return null;
-						return (
-							JSON.parse(entry.serialized) as {
-								binding?: { recordFamily?: string };
-								transactionToken?: string;
-							}
-						).binding?.recordFamily === 'background-coder-settlement'
-							? (JSON.parse(entry.serialized) as { transactionToken?: string })
-									.transactionToken
-							: null;
-					} catch {
-						return null;
-					}
-				})
-				.find(Boolean);
-			const preserved = lines
-				.filter((line) => !line.includes(String(headToken)))
-				.join('\n');
-			fs.writeFileSync(
-				logPath,
-				`${beforeLog}${preserved ? `${preserved}\n` : ''}`,
-			);
-		}
 
 		const retry = await recordDelegationIngestionResult(
 			directory,

@@ -25,7 +25,10 @@ function git(directory: string, args: string[]): void {
 		stdout: 'pipe',
 		stderr: 'pipe',
 		encoding: 'utf8',
-		timeout: 5_000,
+		// A 5 s budget misfires under a loaded multi-file co-run (spawnSync
+		// ETIMEDOUT on a ~130 ms git init); 15 s keeps the bound while giving
+		// cold/loaded hosts headroom.
+		timeout: 15_000,
 		maxBuffer: 128 * 1024,
 		windowsHide: true,
 	});

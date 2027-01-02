@@ -157,8 +157,10 @@ describe('Stage-B authenticated writer trust', () => {
 		fs.writeFileSync(`${headFile}.${token}.stage`, JSON.stringify(stagedHead));
 		const log = path.join(
 			resolveHiveDataDir(),
-			'stage-b-evidence-commit-log.jsonl',
+			'stage-b-evidence-commit-log',
+			`${authenticatedFileInternals.bindingId(binding)}.jsonl`,
 		);
+		fs.mkdirSync(path.dirname(log), { recursive: true });
 		fs.appendFileSync(
 			log,
 			`${JSON.stringify({ id: authenticatedFileInternals.bindingId(binding), kind: 'pending', token, serialized: JSON.stringify(stagedHead) })}\n`,
@@ -253,7 +255,8 @@ describe('Stage-B authenticated writer trust', () => {
 			...args: unknown[]
 		) => {
 			if (
-				String(file).endsWith('stage-b-evidence-commit-log.jsonl') &&
+				String(file).includes('stage-b-evidence-commit-log') &&
+				String(file).endsWith('.jsonl') &&
 				String(data).includes('"kind":"commit"')
 			) {
 				throw new Error('simulated sync publication interruption');
@@ -315,6 +318,74 @@ describe('Stage-B authenticated writer trust', () => {
 		authenticatedFileInternals.committedHeads.set(id, cachedOlder);
 
 		expect(() => readAuthenticatedRecord(binding, rel)).toThrow(/QUARANTINED/);
+	});
+
+	test('a failed head install in one binding leaves another committed binding authoritative (two-binding)', async () => {
+		const { dir } = tests();
+		const relA = '.swarm/evidence/legacy/a.json';
+		const relB = '.swarm/evidence/legacy/b.json';
+		const bindingA = evidenceRecordBinding(dir, {
+			phase: '1',
+			recordFamily: 'two-binding-a',
+			relativePath: relA,
+		});
+		const bindingB = evidenceRecordBinding(dir, {
+			phase: '1',
+			recordFamily: 'two-binding-b',
+			relativePath: relB,
+		});
+		// Binding B commits successfully first.
+		await writeAuthenticatedRecord(bindingB, relB, Buffer.from('b-committed'));
+		// Binding A's head installation fails at the commit-point rename.
+		const realRename = fs.renameSync;
+		const failA = spyOn(fs, 'renameSync').mockImplementation(((
+			from: fs.PathLike,
+			to: fs.PathLike,
+		) => {
+			if (
+				String(to).includes('stage-b-evidence-heads') &&
+				String(from).includes('.stage') &&
+				JSON.parse(fs.readFileSync(String(from), 'utf8')).binding
+					?.recordFamily === 'two-binding-a'
+			)
+				throw new Error('simulated A head install failure');
+			return realRename(from, to);
+		}) as typeof fs.renameSync);
+		let aError: unknown = null;
+		try {
+			await writeAuthenticatedRecord(bindingA, relA, Buffer.from('a-never'));
+		} catch (error) {
+			aError = error;
+		}
+		failA.mockRestore();
+		expect(aError).toBeInstanceOf(Error);
+		// A's failed install rolled its dangling commit out of A's per-binding log.
+		const logA = path.join(
+			resolveHiveDataDir(),
+			'stage-b-evidence-commit-log',
+			`${authenticatedFileInternals.bindingId(bindingA)}.jsonl`,
+		);
+		const logAHasCommit = fs.existsSync(logA)
+			? fs
+					.readFileSync(logA, 'utf8')
+					.split('\n')
+					.some((line) => {
+						try {
+							return (JSON.parse(line) as { kind?: string }).kind === 'commit';
+						} catch {
+							return false;
+						}
+					})
+			: false;
+		expect(logAHasCommit).toBe(false);
+		// Model a fresh process: clear every in-memory registry.
+		authenticatedFileInternals.committedHeads.clear();
+		authenticatedFileInternals.liveWriteTokens.clear();
+		authenticatedFileInternals.pendingHeadTokens.clear();
+		// B's successful commit remains authoritative after the restart.
+		expect(readAuthenticatedRecord(bindingB, relB)?.toString()).toBe(
+			'b-committed',
+		);
 	});
 
 	test('does not promote an unregistered staged transaction', async () => {

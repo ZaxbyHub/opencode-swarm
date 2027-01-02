@@ -8,7 +8,15 @@ import { resolveHiveDataDir } from '../knowledge/hive-paths.js';
 const HEAD_VERSION = 1 as const;
 const KEY_NAME = 'stage-b-evidence-auth.key';
 const HEAD_DIR = 'stage-b-evidence-heads';
-const COMMIT_LOG = 'stage-b-evidence-commit-log.jsonl';
+const COMMIT_LOG_DIR = 'stage-b-evidence-commit-log';
+
+// #4240: the commit log is per-binding (one file per head id), mirroring the
+// per-binding head files and the per-binding write lock. A single shared log
+// would let one binding's rollback rewrite drop another binding's concurrent
+// append, and would accumulate state across unrelated writers.
+function commitLogPath(id: string): string {
+	return path.join(realHiveDir(), COMMIT_LOG_DIR, `${id}.jsonl`);
+}
 const ABSENT = 'opencode-swarm/authenticated-file/absent/v1';
 
 export interface AuthenticatedFileBinding {
@@ -309,7 +317,7 @@ function appendCommitLog(entry: {
 	serialized?: string;
 	token?: string;
 }): void {
-	const file = path.join(realHiveDir(), COMMIT_LOG);
+	const file = commitLogPath(entry.id);
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	fs.appendFileSync(file, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
 }
@@ -319,7 +327,7 @@ function appendCommitLog(entry: {
 // The commit entry carries the head serialization (not a bare token), so match
 // on id + kind + serialized.
 function rollbackCommitLog(id: string, serialized: string): void {
-	const file = path.join(realHiveDir(), COMMIT_LOG);
+	const file = commitLogPath(id);
 	let lines: string[];
 	try {
 		lines = fs.readFileSync(file, 'utf8').split('\n');
@@ -363,9 +371,7 @@ function hasRegisteredPendingHead(
 	if (pendingHeadTokens.get(id) === token) return true;
 	try {
 		let pending = false;
-		for (const line of fs
-			.readFileSync(path.join(realHiveDir(), COMMIT_LOG), 'utf8')
-			.split('\n')) {
+		for (const line of fs.readFileSync(commitLogPath(id), 'utf8').split('\n')) {
 			if (!line) continue;
 			const entry = JSON.parse(line) as {
 				id?: string;
@@ -392,9 +398,7 @@ function consumePendingHead(id: string, token: string): void {
 function latestRegisteredCommit(id: string): string | null {
 	try {
 		let latest: string | null = null;
-		for (const line of fs
-			.readFileSync(path.join(realHiveDir(), COMMIT_LOG), 'utf8')
-			.split('\n')) {
+		for (const line of fs.readFileSync(commitLogPath(id), 'utf8').split('\n')) {
 			if (!line) continue;
 			try {
 				const entry = JSON.parse(line) as {
