@@ -5,7 +5,7 @@ import { detectProjectLanguages } from '../lang/detector';
 import { LANGUAGE_REGISTRY } from '../lang/profiles';
 import { simpleGlobToRegex, warn } from '../utils';
 import { bunSpawnSync } from '../utils/bun-compat';
-import { retryFalseTimeout } from '../utils/retry-false-timeout.js';
+import { refreshSyncSpawnClock } from '../utils/sync-spawn-clock.js';
 import { resolveLocalCommand } from './command-resolution';
 
 // ============ Types ============
@@ -205,19 +205,16 @@ export function isCommandAvailable(command: string): boolean {
 		// npm-distributed .cmd shims (biome.cmd, eslint.cmd, tsc.cmd, etc.)
 		// which is the exact bug tracked in issue #1691.
 		const searchName = isWindows ? command : command;
-		const result = retryFalseTimeout(
-			IS_COMMAND_AVAILABLE_TIMEOUT_MS,
-			(timeout) =>
-				_internals.spawnSyncImpl(
-					isWindows ? ['where', searchName] : ['which', searchName],
-					{
-						cwd: process.cwd(),
-						stdin: 'ignore',
-						stdout: 'ignore',
-						stderr: 'ignore',
-						timeout,
-					},
-				),
+		refreshSyncSpawnClock();
+		const result = _internals.spawnSyncImpl(
+			isWindows ? ['where', searchName] : ['which', searchName],
+			{
+				cwd: process.cwd(),
+				stdin: 'ignore',
+				stdout: 'ignore',
+				stderr: 'ignore',
+				timeout: IS_COMMAND_AVAILABLE_TIMEOUT_MS,
+			},
 		);
 		const available = result.success;
 		toolchainCache.set(command, available);

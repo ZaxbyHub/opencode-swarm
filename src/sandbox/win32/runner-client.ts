@@ -23,7 +23,7 @@ import {
 } from '../../utils/agent-shell-marker';
 import { mergeEnvForChild } from '../../utils/bun-compat';
 import { criticalWarn } from '../../utils/logger';
-import { retryFalseTimeout } from '../../utils/retry-false-timeout.js';
+import { refreshSyncSpawnClock } from '../../utils/sync-spawn-clock.js';
 
 // Runtime-portable equivalent of __dirname: works from both the TypeScript source
 // tree and the compiled ESM bundle in dist/, where Bun hardcodes the build-machine
@@ -234,14 +234,13 @@ function findRunnerBinary(): string | null {
 
 	// Check if available on PATH
 	try {
-		const result = retryFalseTimeout(2000, (timeout) =>
-			spawnSync('where', ['swarm-sandbox-runner.exe'], {
-				windowsHide: true,
-				encoding: 'utf-8',
-				timeout,
-				stdio: ['ignore', 'pipe', 'ignore'],
-			}),
-		);
+		refreshSyncSpawnClock();
+		const result = spawnSync('where', ['swarm-sandbox-runner.exe'], {
+			windowsHide: true,
+			encoding: 'utf-8',
+			timeout: 2000,
+			stdio: ['ignore', 'pipe', 'ignore'],
+		});
 		if (result.status === 0 && result.stdout?.trim()) {
 			return result.stdout.trim().split('\n')[0]?.trim() ?? null;
 		}
@@ -295,15 +294,14 @@ export function probe(): RunnerProbeResult {
 	}
 
 	try {
-		const result = retryFalseTimeout(2000, (timeout) =>
-			_internals.spawnRunner(binary, ['--probe'], {
-				windowsHide: true,
-				encoding: 'utf-8',
-				timeout,
-				stdio: ['ignore', 'pipe', 'pipe'],
-				cwd: os.tmpdir(),
-			}),
-		);
+		refreshSyncSpawnClock();
+		const result = _internals.spawnRunner(binary, ['--probe'], {
+			windowsHide: true,
+			encoding: 'utf-8',
+			timeout: 2000,
+			stdio: ['ignore', 'pipe', 'pipe'],
+			cwd: os.tmpdir(),
+		});
 
 		if (result.error) {
 			const failed = setCachedProbe({

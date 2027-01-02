@@ -17,7 +17,6 @@
 
 import { _internals as gitBranchInternals } from '../git/branch.js';
 import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
-import { retryFalseTimeout } from '../utils/retry-false-timeout.js';
 
 /** Bounds for one spawn (same values as `gitExec`). */
 const GIT_ONCE_TIMEOUT_MS = 30_000;
@@ -27,7 +26,6 @@ function spawnOnce(
 	args: string[],
 	cwd: string,
 	env?: Record<string, string>,
-	timeout: number = GIT_ONCE_TIMEOUT_MS,
 ): ReturnType<typeof gitBranchInternals.spawnSync> {
 	return gitBranchInternals.spawnSync(
 		gitBranchInternals.resolveGitExecutable(),
@@ -35,7 +33,7 @@ function spawnOnce(
 		{
 			cwd,
 			encoding: 'utf-8',
-			timeout,
+			timeout: GIT_ONCE_TIMEOUT_MS,
 			windowsHide: true,
 			maxBuffer: GIT_ONCE_MAX_BUFFER_BYTES,
 			stdio: ['ignore', 'pipe', 'pipe'],
@@ -72,13 +70,10 @@ export function gitExecOnce(
 
 /**
  * Exit status of a read-only git question (0 = yes, 1 = no). Throws on a
- * spawn error, a timeout, or any other exit status. It changes nothing, so a
- * false timeout is tried once more (#4396).
+ * spawn error, a timeout, or any other exit status.
  */
 export function gitProbeExitCode(args: string[], cwd: string): 0 | 1 {
-	const result = retryFalseTimeout(GIT_ONCE_TIMEOUT_MS, (timeout) =>
-		spawnOnce(args, cwd, undefined, timeout),
-	);
+	const result = spawnOnce(args, cwd);
 	if (result.error) {
 		throw new Error(
 			`git ${args[0] ?? ''} failed to complete: ${result.error.message}`,

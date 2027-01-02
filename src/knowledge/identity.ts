@@ -9,7 +9,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import { getPlatformConfigDir } from '../hooks/knowledge-store.js';
 import { resolveGitExecutable } from '../utils/git-executable.js';
-import { retryFalseTimeout } from '../utils/retry-false-timeout.js';
+import { refreshSyncSpawnClock } from '../utils/sync-spawn-clock.js';
 
 // ============================================================================
 // Types
@@ -67,22 +67,19 @@ export function deriveProjectHash(directory: string): string {
 		// Try to get git remote URL. Bounded with a timeout (Invariant 3 — no
 		// unbounded subprocess); a missing/hung remote falls back to the path.
 		const gitExecutable = resolveGitExecutable();
-		const remoteUrl = retryFalseTimeout(1500, (timeout) =>
-			child_process.execFileSync(
-				gitExecutable,
-				['-C', '.', 'remote', 'get-url', 'origin'],
-				{
-					cwd: directory,
-					encoding: 'utf-8',
-					stdio: ['ignore', 'pipe', 'ignore'],
-					timeout,
-					// #2705: explicit bound matching the canonical getGitRemoteUrl
-					// contract below (remote URLs are tiny; 64 KiB), instead of the
-					// implicit 1 MiB execFileSync default.
-					maxBuffer: GIT_REMOTE_URL_MAX_BUFFER_BYTES,
-				},
-			),
-		).trim();
+		refreshSyncSpawnClock();
+		const remoteUrl = child_process
+			.execFileSync(gitExecutable, ['-C', '.', 'remote', 'get-url', 'origin'], {
+				cwd: directory,
+				encoding: 'utf-8',
+				stdio: ['ignore', 'pipe', 'ignore'],
+				timeout: 1500,
+				// #2705: explicit bound matching the canonical getGitRemoteUrl
+				// contract below (remote URLs are tiny; 64 KiB), instead of the
+				// implicit 1 MiB execFileSync default.
+				maxBuffer: GIT_REMOTE_URL_MAX_BUFFER_BYTES,
+			})
+			.trim();
 		hashInput = remoteUrl.length > 0 ? remoteUrl : absolutePath;
 	} catch {
 		// No git remote, fall back to absolute path
@@ -153,24 +150,21 @@ const GIT_REMOTE_URL_MAX_BUFFER_BYTES = 64 * 1024;
 function getGitRemoteUrl(directory: string): string | undefined {
 	try {
 		const gitExecutable = resolveGitExecutable();
-		const remoteUrl = retryFalseTimeout(GIT_REMOTE_URL_TIMEOUT_MS, (timeout) =>
-			child_process.execFileSync(
-				gitExecutable,
-				['remote', 'get-url', 'origin'],
-				{
-					cwd: directory,
-					encoding: 'utf-8',
-					stdio: ['ignore', 'pipe', 'ignore'],
-					timeout,
-					// POSIX: a SIGTERM-trapping child must not defeat the bound. On
-					// Windows this is identical to the default TerminateProcess
-					// coercion (documented in docs/engineering-invariants.md §3).
-					killSignal: 'SIGKILL',
-					maxBuffer: GIT_REMOTE_URL_MAX_BUFFER_BYTES,
-					env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-				},
-			),
-		).trim();
+		refreshSyncSpawnClock();
+		const remoteUrl = child_process
+			.execFileSync(gitExecutable, ['remote', 'get-url', 'origin'], {
+				cwd: directory,
+				encoding: 'utf-8',
+				stdio: ['ignore', 'pipe', 'ignore'],
+				timeout: GIT_REMOTE_URL_TIMEOUT_MS,
+				// POSIX: a SIGTERM-trapping child must not defeat the bound. On
+				// Windows this is identical to the default TerminateProcess
+				// coercion (documented in docs/engineering-invariants.md §3).
+				killSignal: 'SIGKILL',
+				maxBuffer: GIT_REMOTE_URL_MAX_BUFFER_BYTES,
+				env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+			})
+			.trim();
 		return remoteUrl;
 	} catch {
 		return undefined;

@@ -22,7 +22,11 @@ import { type SpawnSyncOptions, spawnSync } from 'node:child_process';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { warn } from '../../utils/logger';
-import { retryFalseTimeout } from '../../utils/retry-false-timeout.js';
+import { refreshSyncSpawnClock } from '../../utils/sync-spawn-clock.js';
+import {
+	containsUnsafePathSyntax,
+	getSafeSystemRoot,
+} from '../../utils/windows-system-root.js';
 import type { SandboxExecutor } from '../executor';
 import { isValidEnvKey, SandboxError } from '../executor';
 import { detectPowerShellEscape } from './edge-cases';
@@ -36,54 +40,6 @@ const SANDBOX_UNAVAILABLE_CODES = new Set([
 	'EPERM',
 	'ENOSPC',
 ]);
-
-const DEFAULT_SYSTEM_ROOT = 'C:\\Windows';
-const UNSAFE_PATH_CHARACTERS = new Set([
-	':',
-	'"',
-	"'",
-	';',
-	'&',
-	'|',
-	'<',
-	'>',
-	'^',
-	'%',
-	'!',
-	'?',
-	'*',
-	'`',
-	'$',
-]);
-
-function containsUnsafePathSyntax(value: string): boolean {
-	return [...value].some(
-		(character) =>
-			character.charCodeAt(0) < 32 || UNSAFE_PATH_CHARACTERS.has(character),
-	);
-}
-
-/**
- * Return a syntactically valid local SystemRoot without probing the filesystem.
- * The fallback preserves the historical behavior for missing or tampered values.
- */
-function getSafeSystemRoot(): string {
-	const raw = process.env.SystemRoot;
-	if (
-		typeof raw !== 'string' ||
-		!/^[A-Za-z]:[\\/]/.test(raw) ||
-		containsUnsafePathSyntax(raw.slice(2)) ||
-		raw
-			.slice(3)
-			.split(/[\\/]+/)
-			.some((segment) => segment === '.' || segment === '..')
-	) {
-		return DEFAULT_SYSTEM_ROOT;
-	}
-
-	const normalized = path.win32.normalize(raw);
-	return normalized.length > 3 ? normalized.replace(/\\+$/, '') : normalized;
-}
 
 function getWindowsExecutablePaths(): {
 	systemRoot: string;
@@ -116,18 +72,17 @@ function probeWindowsSandbox(): boolean {
 	try {
 		// Probe by checking if we can spawn a basic cmd command.
 		// If this fails, the Windows sandbox is unavailable.
-		const result = retryFalseTimeout(5000, (timeout) =>
-			spawnSync(
-				getWindowsExecutablePaths().cmdExe,
-				['/d', '/s', '/c', 'echo ok'],
-				{
-					cwd: os.tmpdir(),
-					windowsHide: true,
-					encoding: 'utf-8',
-					timeout,
-					stdio: ['ignore', 'pipe', 'ignore'] as SpawnSyncOptions['stdio'],
-				},
-			),
+		refreshSyncSpawnClock();
+		const result = spawnSync(
+			getWindowsExecutablePaths().cmdExe,
+			['/d', '/s', '/c', 'echo ok'],
+			{
+				cwd: os.tmpdir(),
+				windowsHide: true,
+				encoding: 'utf-8',
+				timeout: 5000,
+				stdio: ['ignore', 'pipe', 'ignore'] as SpawnSyncOptions['stdio'],
+			},
 		);
 
 		if (result.error) {

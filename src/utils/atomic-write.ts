@@ -147,7 +147,7 @@ export const SWARM_TEMP_GRAMMARS: readonly SwarmTempGrammar[] = [
 			'src/hooks/review-receipt.ts:727',
 			'src/hooks/review-receipt.ts:793',
 			'src/hooks/review-receipt.ts:1025',
-			'src/knowledge/identity.ts:243',
+			'src/knowledge/identity.ts:237',
 			'src/evidence/phase-participation.ts (pre-#2035; migrated-to=src/evidence/phase-participation.ts:atomicWriteBytes)',
 			'src/turbo/lean/integration.ts:427',
 			'src/turbo/lean/reviewer.ts:401',

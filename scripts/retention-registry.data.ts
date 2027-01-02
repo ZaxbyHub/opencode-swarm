@@ -1027,11 +1027,11 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/background/workspace-snapshot.ts'],
 		writerCitations: [
-			'src/background/workspace-snapshot.ts:2484 captureWorkspaceSnapshotAsync — async twin persist path: after a successful capture the content digest is written to the .swarm-contained marker (:2496-2504)',
-			'src/background/workspace-snapshot.ts:2497 atomicWriteSwarmFile — validateSwarmPath(SNAPSHOT_DIGEST_MARKER_FILENAME)-contained atomic temp+rename; advisory by contract, a containment rejection or write failure never fails the capture (:2497-2498)',
+			'src/background/workspace-snapshot.ts:2481 captureWorkspaceSnapshotAsync — async twin persist path: after a successful capture the content digest is written to the .swarm-contained marker (:2493-2501)',
+			'src/background/workspace-snapshot.ts:2494 atomicWriteSwarmFile — validateSwarmPath(SNAPSHOT_DIGEST_MARKER_FILENAME)-contained atomic temp+rename; advisory by contract, a containment rejection or write failure never fails the capture (:2494-2495)',
 		],
 		readerCitations: [
-			'src/background/workspace-snapshot.ts:2519 shouldSkipSnapshot — single readFileSync of the marker, trim + exact compare; missing/malformed marker or candidate digest fails open to false (a skip can never suppress a capture)',
+			'src/background/workspace-snapshot.ts:2516 shouldSkipSnapshot — single readFileSync of the marker, trim + exact compare; missing/malformed marker or candidate digest fails open to false (a skip can never suppress a capture)',
 		],
 		schemaVersion: 'none — single sha256 hex line (64 lowercase hex chars + trailing newline)',
 		stateClass: 'derived-rebuildable',
@@ -1039,9 +1039,9 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		writeLimits: {
 			bound: 'ONE fixed-shape advisory marker per project root — 65 bytes (64-char sha256 hex + newline), atomically overwritten per capture; the write is skipped entirely whenever the digest is unchanged, so footprint is constant regardless of capture frequency',
 			scope: 'global',
-			citation: 'src/background/workspace-snapshot.ts:2496-2504',
+			citation: 'src/background/workspace-snapshot.ts:2493-2501',
 		},
-		readBound: { pattern: 'line-bounded', bound: 'single 65-byte marker read once per capture', sync: true, citation: 'src/background/workspace-snapshot.ts:2519-2533' },
+		readBound: { pattern: 'line-bounded', bound: 'single 65-byte marker read once per capture', sync: true, citation: 'src/background/workspace-snapshot.ts:2516-2530' },
 		lockModel: 'none — advisory marker; atomic temp+rename makes concurrent captures last-writer-wins and a raced stale value costs one redundant capture at worst',
 		crashBehavior: 'atomic temp+rename; a torn or lost marker fails open (shouldSkipSnapshot false) and the next capture rewrites it — the marker is advisory, never authoritative state',
 		closePolicy: 'archived then cleaned by /swarm close — the marker is a member of both ARCHIVE_ARTIFACTS and ACTIVE_STATE_TO_CLEAN (close.ts), so close preserves a copy in the archive and removes the live file',
@@ -1054,7 +1054,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		owner: '#2472',
 		disposition: {
 			kind: 'not-a-defect',
-			proof: 'Single fixed-shape 65-byte advisory marker, atomically overwritten per capture and skipped entirely when the content digest is unchanged; a missing, torn, or stale marker costs exactly one redundant capture because shouldSkipSnapshot fails open — constant footprint, no accumulation vector (src/background/workspace-snapshot.ts:2496-2504,2497-2511).',
+			proof: 'Single fixed-shape 65-byte advisory marker, atomically overwritten per capture and skipped entirely when the content digest is unchanged; a missing, torn, or stale marker costs exactly one redundant capture because shouldSkipSnapshot fails open — constant footprint, no accumulation vector (src/background/workspace-snapshot.ts:2493-2501,2494-2508).',
 		},
 	},
 	{
@@ -2191,14 +2191,14 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		writerModules: ['src/plan/checkpoint.ts', 'src/tools/checkpoint.ts'],
 		writerCitations: [
 			'src/plan/checkpoint.ts:39 writeCheckpoint / :90 importCheckpoint (re-persist + plan_rebuilt event :137-141)',
-			'src/tools/checkpoint.ts:230 writeCheckpointLog (checkpoints.json, FIFO max_retention default 20 :256,293,326) + :241 appendRetentionEvent',
+			'src/tools/checkpoint.ts:231 writeCheckpointLog (checkpoints.json, FIFO max_retention default 20 :257,294,327) + :242 appendRetentionEvent',
 		],
-		readerCitations: ['src/plan/checkpoint.ts:95-119 — 3-location legacy reads with advisoryWarn deprecations; src/tools/checkpoint.ts:213 readCheckpointLog'],
+		readerCitations: ['src/plan/checkpoint.ts:95-119 — 3-location legacy reads with advisoryWarn deprecations; src/tools/checkpoint.ts:214 readCheckpointLog'],
 		schemaVersion: 'checkpoint/export artifacts (issue #852 scoping)',
 		stateClass: 'governed-content',
 		privacyClass: 'content',
-		writeLimits: { bound: 'bounded export set; checkpoints.json FIFO 20 default (checkpoint.max_retention)', scope: 'global', citation: 'src/tools/checkpoint.ts:256,293,326' },
-		readBound: { pattern: 'full-file', bound: 'single checkpoint document / ≤20-entry log', sync: true, citation: 'src/tools/checkpoint.ts:213; src/plan/checkpoint.ts:90-119' },
+		writeLimits: { bound: 'bounded export set; checkpoints.json FIFO 20 default (checkpoint.max_retention)', scope: 'global', citation: 'src/tools/checkpoint.ts:257,294,327' },
+		readBound: { pattern: 'full-file', bound: 'single checkpoint document / ≤20-entry log', sync: true, citation: 'src/tools/checkpoint.ts:214; src/plan/checkpoint.ts:90-119' },
 		lockModel: 'withCheckpointMutationLock (proper-lockfile on checkpoints.json, tools/checkpoint.ts:901-926)',
 		crashBehavior: 'temp+rename; git commit precedes checkpoint recording',
 		closePolicy: 'archived + removed from all three locations (src/commands/close/clean-stage.ts:450-477)',
@@ -2206,7 +2206,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		legacyCompatibility: 'three-location reads with deprecation warnings; cleanup removes all three',
 		healthSignal: 'retention events (checkpoint_retention_applied)',
 		owner: 'this-gate',
-		disposition: { kind: 'not-a-defect', proof: 'Scoped export artifacts (issue #852) with FIFO-bounded checkpoint log and three-location close cleanup (src/tools/checkpoint.ts:256; src/commands/close/clean-stage.ts:450-477).' },
+		disposition: { kind: 'not-a-defect', proof: 'Scoped export artifacts (issue #852) with FIFO-bounded checkpoint log and three-location close cleanup (src/tools/checkpoint.ts:257; src/commands/close/clean-stage.ts:450-477).' },
 	},
 	{
 		id: 'evidence-bundles',
@@ -2933,7 +2933,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		],
 		writerCitations: [
 			'src/hooks/hive-transaction.ts:165 transactHiveStore — single cross-process lock spanning read/validate/cap/staged-appends/atomic-persist (:206-326)',
-			'src/knowledge/identity.ts:210 writeProjectIdentity — platform config identity.json',
+			'src/knowledge/identity.ts:204 writeProjectIdentity — platform config identity.json',
 			'src/knowledge/family-migration.ts — staged directory migration writes',
 		],
 		readerCitations: ['readKnowledge over hive paths (inside transactHiveStore); knowledge-events hive readers'],
@@ -4624,10 +4624,10 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/services/swarm-residue.ts'],
 		writerCitations: [
-			'src/services/swarm-residue.ts:805-808 — write-ahead intent manifest write (manifest.intent.json, written BEFORE any file moves); :888-891 — primary manifest write (atomicWriteSwarmFileSync to <batch>/manifest.json); :1553-1565 — in-batch (manifest.recovery.json) and parent-sibling (<batchId>.recovery.json) recovery manifest writes; :1092-1093 — rollback.attempted and rollback.drained marker names; :921-925,2162-2166 — rollback.drained writes; :2203-2207,2238-2243 — rollback.attempted writes',
+			'src/services/swarm-residue.ts:804-807 — write-ahead intent manifest write (manifest.intent.json, written BEFORE any file moves); :887-890 — primary manifest write (atomicWriteSwarmFileSync to <batch>/manifest.json); :1552-1564 — in-batch (manifest.recovery.json) and parent-sibling (<batchId>.recovery.json) recovery manifest writes; :1091-1092 — rollback.attempted and rollback.drained marker names; :920-924,2161-2165 — rollback.drained writes; :2202-2206,2237-2242 — rollback.attempted writes',
 		],
 		readerCitations: [
-			'src/commands/doctor.ts:406-411 — explicit residue rollback selection and call; :541-542 — read-only residue inventory; src/services/swarm-residue.ts:1625-1663 — resolves manifest.json, manifest.recovery.json, the parent-sibling recovery manifest and the write-ahead manifest.intent.json; :1664-1683 — reads the rollback.drained and rollback.attempted markers; :1692-1716 — marker-based default selection/advancement',
+			'src/commands/doctor.ts:406-411 — explicit residue rollback selection and call; :541-542 — read-only residue inventory; src/services/swarm-residue.ts:1624-1662 — resolves manifest.json, manifest.recovery.json, the parent-sibling recovery manifest and the write-ahead manifest.intent.json; :1663-1682 — reads the rollback.drained and rollback.attempted markers; :1691-1715 — marker-based default selection/advancement',
 		],
 		schemaVersion: 'quarantine manifest schema v1 (#2035); manifest.intent.json is a schema-v1 write-ahead manifest; rollback.attempted and rollback.drained are unversioned rollback markers (#3951)',
 		stateClass: 'governed-content',
@@ -4635,13 +4635,13 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		writeLimits: {
 			bound: 'intake scan capped at MAX_RESIDUE_SCAN_ENTRIES 20,000 and each hash/move is capped at RESIDUE_HASH_MAX_BYTES 128 MiB; the write-ahead intent manifest, the recovery manifests and the rollback.attempted/rollback.drained markers are emitted only for affected batches',
 			scope: 'per-trigger',
-			citation: 'src/services/swarm-residue.ts:45,49,247-250,357,805-808,888-891,921-925,1553-1565,2162-2166,2203-2207,2238-2243',
+			citation: 'src/services/swarm-residue.ts:45,49,246-249,356,804-807,887-890,920-924,1552-1564,2161-2165,2202-2206,2237-2242',
 		},
 		readBound: {
 			pattern: 'directory-scan + manifest-read',
 			bound: 'default rollback scans listed quarantine batch directories and tries at most four manifest surfaces per batch; manifest file bytes are not capped',
 			sync: true,
-			citation: 'src/services/swarm-residue.ts:1625-1663,1664-1683,1692-1716',
+			citation: 'src/services/swarm-residue.ts:1624-1662,1663-1682,1691-1715',
 		},
 		lockModel: 'atomic moves guarded per entry',
 		crashBehavior: 'per-entry guarded moves; manifest publish failure attempts collision-safe compensation and writes recovery manifests to in-batch then parent-sibling surfaces; rollback.attempted best-effort advances past unresolved batches; rollback.drained records a retained drained batch',

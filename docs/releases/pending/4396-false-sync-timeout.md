@@ -1,15 +1,13 @@
-# A false timeout on Bun for Windows no longer fails a read (#4396)
+# Synchronous child processes get their full time limit on Bun for Windows (#4396)
 
 ## What
 
-- Bun 1.3.14 on Windows can report a timeout of a synchronous child process after a
-  few milliseconds. This happens when the previous synchronous child process is older
-  than the time limit of the call.
-- A command that only reads now runs once more when it reports a timeout before half
-  of its limit has passed. The second call gets the rest of the limit.
-- This covers the Git reads of the workspace snapshot, the Git, `gh` and `glab`
-  version checks, and other reads such as `diff`, `git blame` and the Windows sandbox
-  checks.
+- Bun 1.3.14 on Windows gave a synchronous child process less time than its limit: it
+  subtracted the time since the previous synchronous child process. After a pause
+  longer than the limit, the call ended within milliseconds.
+- Before such a call, the plugin now starts `cmd.exe /d /c exit 0` with a limit of
+  1 ms. This resets the clock of Bun, so the call gets its full limit.
+- This covers reads and commands that change something. Nothing is run a second time.
 
 ## Why
 
@@ -18,14 +16,12 @@ The workspace snapshot got no Git head, so a correct background answer could bec
 
 ## Who is affected
 
-Users on Windows with Bun. No action is needed. No time limit changed.
+Users on Windows with Bun. No action is needed. No time limit changed. Each covered
+call takes about 4 ms longer.
 
 ## Limits
 
-- A command that changes something is not tried again by this fix. Bun creates the
-  child process and then kills it, so it is not proven that the command did not run.
-  This includes the state-changing Git commands of Epic Mode, which can still fail
-  with a false timeout.
-- Git and `gh` paths that already retried a timeout are not changed.
-- The Linux and macOS sandbox checks are not changed. The defect was seen only on
-  Windows.
+- The defect and the fix were checked on Bun 1.3.14 for Windows only. The time limit
+  on Linux and macOS is not verified, and nothing changes there.
+- Under Node nothing changes.
+- If `cmd.exe` cannot be started, the call runs as before.

@@ -4,7 +4,7 @@ import type {
 	ClassifiedChange,
 } from '../diff/semantic-classifier.js';
 import { resolveGitExecutableAsync } from '../utils/git-executable.js';
-import { retryFalseTimeout } from '../utils/retry-false-timeout.js';
+import { refreshSyncSpawnClock } from '../utils/sync-spawn-clock.js';
 
 export type ReviewDepth = 'single' | 'double';
 
@@ -183,17 +183,14 @@ export async function computeSemanticClassifications(
 				try {
 					const remainingMs = analysisDeadline - Date.now();
 					if (remainingMs <= 0) break;
-					oldContent = retryFalseTimeout(
-						Math.min(MAX_GIT_SHOW_TIMEOUT_MS, remainingMs),
-						(timeout) =>
-							execFileSync(gitExecutable, ['show', `HEAD:${file}`], {
-								cwd: directory,
-								encoding: 'utf-8',
-								stdio: ['ignore', 'pipe', 'pipe'],
-								timeout,
-								maxBuffer: MAX_BYTES_FOR_AST,
-							}),
-					);
+					refreshSyncSpawnClock();
+					oldContent = execFileSync(gitExecutable, ['show', `HEAD:${file}`], {
+						cwd: directory,
+						encoding: 'utf-8',
+						stdio: ['ignore', 'pipe', 'pipe'],
+						timeout: Math.min(MAX_GIT_SHOW_TIMEOUT_MS, remainingMs),
+						maxBuffer: MAX_BYTES_FOR_AST,
+					});
 				} catch {
 					// new file or not in git — old content stays empty
 				}

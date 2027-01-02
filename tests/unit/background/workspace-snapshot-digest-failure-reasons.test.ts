@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -113,9 +113,6 @@ function spawnWithHelperOwnedTimeout(
 	}) as typeof _internals.bunSpawn;
 }
 
-/** Time that the enumeration stub below "spends": its timeout is a real one. */
-let clockSkewMs = 0;
-
 /**
  * Stand-in for `_internals.spawnSync` that reproduces the `ETIMEDOUT` contract
  * `runGitDetailed` maps to `reason: 'timeout'`
@@ -168,10 +165,9 @@ function spawnSyncWithEnumerationTimeout(
 				options,
 			);
 		}
-		const limit = (options as { timeout?: number } | undefined)?.timeout;
-		observedEnumerationTimeouts.push(limit);
-		// Use the whole limit, or it counts as a false timeout (#4396).
-		clockSkewMs += limit ?? 0;
+		observedEnumerationTimeouts.push(
+			(options as { timeout?: number } | undefined)?.timeout,
+		);
 		const error = new Error('spawnSync ETIMEDOUT') as NodeJS.ErrnoException;
 		error.code = 'ETIMEDOUT';
 		return {
@@ -189,13 +185,8 @@ function spawnSyncWithEnumerationTimeout(
 describe('revision digest timeout and read-failed reasons (issue #1968)', () => {
 	let directory: string;
 	let head: string;
-	let clock: ReturnType<typeof spyOn>;
 
 	beforeEach(() => {
-		const realNow = performance.now.bind(performance);
-		clock = spyOn(performance, 'now').mockImplementation(
-			() => realNow() + clockSkewMs,
-		);
 		directory = fs.mkdtempSync(
 			path.join(os.tmpdir(), 'revision-digest-reasons-'),
 		);
@@ -217,7 +208,6 @@ describe('revision digest timeout and read-failed reasons (issue #1968)', () => 
 		_internals.yieldControl = original.yieldControl;
 		_internals.bunSpawn = original.bunSpawn;
 		_internals.spawnSync = original.spawnSync;
-		clock.mockRestore();
 		fs.rmSync(directory, { recursive: true, force: true });
 	});
 

@@ -10,7 +10,7 @@ import {
 	containsControlChars,
 	containsPathTraversal,
 } from '../utils/path-security';
-import { retryFalseTimeout } from '../utils/retry-false-timeout.js';
+import { refreshSyncSpawnClock } from '../utils/sync-spawn-clock.js';
 import { createSwarmTool } from './create-tool';
 
 // ============ Constants ============
@@ -445,17 +445,16 @@ export const git_blame: ReturnType<typeof tool> = createSwarmTool({
 		}
 
 		// Execute git blame with array-form spawnSync (Invariant 3)
-		const result = retryFalseTimeout(BLAME_TIMEOUT_MS, (timeout) =>
-			child_process.spawnSync(gitExecutable, gitArgs, {
-				cwd: directory,
-				encoding: 'utf-8',
-				timeout,
-				windowsHide: true,
-				maxBuffer: 5 * 1024 * 1024,
-				stdio: ['ignore', 'pipe', 'pipe'],
-				env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
-			}),
-		);
+		refreshSyncSpawnClock();
+		const result = child_process.spawnSync(gitExecutable, gitArgs, {
+			cwd: directory,
+			encoding: 'utf-8',
+			timeout: BLAME_TIMEOUT_MS,
+			windowsHide: true,
+			maxBuffer: 5 * 1024 * 1024,
+			stdio: ['ignore', 'pipe', 'pipe'],
+			env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
+		});
 
 		// Check for timeout FIRST (ETIMEDOUT is on result.error, not result.signal)
 		if (result.error) {
