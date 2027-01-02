@@ -185,12 +185,16 @@ function outputText(output: unknown): string {
 /**
  * A fully valid, unambiguous `VERDICT:` line. The label, the colon, and
  * EXACTLY ONE verdict token that ends the line — no alternatives list (`|`,
- * `/`, `,`), no trailing prose, no partial prefix. The label, the token, or
- * both can be markdown-bold (issue #4390). Case-insensitive; CRLF is
- * normalized before matching.
+ * `/`, `,`), no trailing prose, no partial prefix. The label (with or without
+ * its colon), the token, or both can be markdown-bold, in closed pairs of `**`
+ * (issue #4390). Case-insensitive; CRLF is normalized before matching.
  */
 const VERDICT_LINE =
-	/^[ \t]*(?:\*\*)?VERDICT(?:\*\*)?[ \t]*:(?:\*\*)?[ \t]*(?:\*\*)?(APPROVED|NEEDS_REVISION|REJECTED)(?:\*\*)?[ \t]*$/i;
+	/^[ \t]*(?:VERDICT[ \t]*:|\*\*VERDICT[ \t]*:\*\*|\*\*VERDICT\*\*[ \t]*:)[ \t]*(?<bold>\*\*|)(?<token>APPROVED|NEEDS_REVISION|REJECTED)\k<bold>[ \t]*$/i;
+
+/** The same line with one pair of bold marks around all of it. */
+const BOLD_VERDICT_LINE =
+	/^[ \t]*\*\*VERDICT[ \t]*:[ \t]*(?<token>APPROVED|NEEDS_REVISION|REJECTED)\*\*[ \t]*$/i;
 
 /** A `## Verdict`-style heading (the verdict section specifically). */
 const VERDICT_HEADING = /^#{1,6}[ \t]*Verdict[ \t]*$/i;
@@ -226,6 +230,7 @@ const OTHER_VERDICT_START = new RegExp(
 // that it cut; a test runs its real renderer against these patterns.
 const ENVELOPE_OPEN =
 	/^\s*<task\s+id="[^"<>]*"\s+state="([a-z]+)"\s*>(\s*<task_result>)?/;
+const ENVELOPE_END = /<\/task_result>\s*<\/task>/;
 const ENVELOPE_CLOSE = /<\/task_result>\s*<\/task>\s*$/;
 const ENVELOPE_CUT =
 	/\n\[\.\.\. \d+ chars truncated by v2 task translation \.\.\.\]$/;
@@ -234,15 +239,16 @@ const ENVELOPE_CUT =
  * The critic's answer without its task envelope, so that the first and the
  * last line are read like every other line (issue #4390). Null when the task
  * did not complete or the answer was cut (by the adapter, or by a host whose
- * output limit removed the closing tag): neither can prove a verdict. Text
- * around an envelope, or more result tags in it, leave the text as it is: an
- * answer can quote envelopes, and the adapter escapes quoted tags.
+ * output limit removed a closing tag): neither can prove a verdict. A cut
+ * answer that quotes both closing tags together is not detected. Text around
+ * an envelope, or more result tags in it, leave the text as it is: an answer
+ * can quote envelopes, and the adapter escapes quoted tags.
  */
 function unwrapTaskEnvelope(text: string): string | null {
 	const open = ENVELOPE_OPEN.exec(text);
 	if (!open) return text;
 	if (open[1] !== 'completed') return null;
-	if (open[2] && !text.includes('</task_result>')) return null;
+	if (open[2] && !ENVELOPE_END.test(text)) return null;
 	const close = ENVELOPE_CLOSE.exec(text);
 	if (!open[2] || !close) return text;
 	const answer = text.slice(open[0].length, close.index);
@@ -436,9 +442,9 @@ export function extractPlanCriticVerdict(
 	// fail closed (audit P0-1 case C).
 	const strictTokens: VerdictToken[] = [];
 	for (const line of lines) {
-		const match = VERDICT_LINE.exec(line);
-		if (match) {
-			strictTokens.push(match[1].toUpperCase() as VerdictToken);
+		const match = VERDICT_LINE.exec(line) ?? BOLD_VERDICT_LINE.exec(line);
+		if (match?.groups) {
+			strictTokens.push(match.groups.token.toUpperCase() as VerdictToken);
 		}
 	}
 	if (strictTokens.length > 0) {

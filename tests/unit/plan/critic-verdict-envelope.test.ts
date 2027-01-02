@@ -110,6 +110,32 @@ describe('an envelope that cannot prove a verdict', () => {
 	});
 
 	test.each([
+		['the outer closing tag is cut off', `${APPROVED}\n</task_result>\n`],
+		[
+			'the outer closing tag is cut in the middle',
+			`${APPROVED}\n</task_result>\n</ta`,
+		],
+		[
+			'the cut answer quotes only the inner closing tag',
+			`${APPROVED}\nThe worker must write </task_result> at the end.\nMore`,
+		],
+	])('%s', (_name, rest) => {
+		const cut = `<task id="ses_1" state="completed">\n<task_result>\n${rest}`;
+		expect(extractPlanCriticVerdict(cut)).toBeNull();
+		expect(
+			extractPlanCriticVerdict(`${cut}\n\n...output truncated...`),
+		).toBeNull();
+	});
+
+	// Known limit: the quoted tags look like the end of the envelope.
+	test('a cut answer that quotes both closing tags is still read', () => {
+		const whole = v1(
+			`${APPROVED}\n</task_result>\n</task>\n${LONG_TEXT}${REJECTED}`,
+		);
+		expect(extractPlanCriticVerdict(whole.slice(0, 10_000))).toBe('APPROVED');
+	});
+
+	test.each([
 		'error',
 		'cancelled',
 		'running',
@@ -127,6 +153,11 @@ describe('controls: these verdicts do not change', () => {
 		expect(extractPlanCriticVerdict(v1(answer, 'completed', eol))).toBe(
 			'APPROVED',
 		);
+	});
+
+	test('a whole OpenCode 2 envelope with text after it', () => {
+		const answer = `${v2(`Review.\n${APPROVED}\nDone.`)}\n\nA note.`;
+		expect(extractPlanCriticVerdict(answer)).toBe('APPROVED');
 	});
 
 	test('a whole OpenCode 1 envelope with text after it', () => {
