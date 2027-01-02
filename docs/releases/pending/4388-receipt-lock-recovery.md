@@ -18,18 +18,18 @@
 ## Migration
 
 None. The first process that finds an unused lock creates the new file
-`.swarm/knowledge-receipts-v2.lock-recovery.db`. The file is empty and stays
-there. Do not delete it while a session runs.
+`.swarm/knowledge-receipts-v2.lock-recovery.db`. A process whose own lock file
+could not be created, or took too long, creates it too. The file is empty and
+stays there. Do not delete it while a session runs.
 
 ## Known limits
 
 - Older versions do not use the new file. While a session with an older version
   runs in the same project, the old problem can still occur. Restart all
   sessions after the update.
-- If no SQLite driver is available, or if the new file cannot be used, the
-  recovery works as before, without the new protection.
+- If no SQLite driver is available, if the new file cannot be used, or if the
+  drive does not support file locks, the recovery works as before, without the
+  new protection.
 - A process that is suspended during a recovery makes other receipt calls end in
   `lock_timeout` until it continues or stops.
-- If the drive does not support file locks, the receipt lock of a crashed
-  process is not removed.
 - The protection is for processes on one computer.

@@ -228,6 +228,35 @@ describe('receipt lock: a creator that stalls before its write (#4388)', () => {
 		expect(listing(paths)).toEqual([RIGHT]);
 	});
 
+	test('its next lock is not open to other calls of the process', async () => {
+		const { directory, paths } = lockProject();
+		// The first lock file is gone, so its token counts as abandoned.
+		stallFirstCreation(async () => fs.rmSync(paths.lockTarget));
+		let looks = 0;
+		_internals.recoverLockIfSafe = async (...args) => {
+			await original.recoverLockIfSafe(...args);
+			looks += 1;
+		};
+		let holders = 0;
+		let most = 0;
+		const work = async (during?: () => Promise<void>) => {
+			holders += 1;
+			most = Math.max(most, holders);
+			await during?.();
+			holders -= 1;
+		};
+		let second: Promise<void> | undefined;
+		await withReceiptLedgerLock(directory, () =>
+			work(async () => {
+				second = withReceiptLedgerLock(directory, () => work());
+				await waitFor(() => looks >= 3 || most > 1, 20_000, 'the second call');
+			}),
+		);
+		await second;
+		expect(most).toBe(1);
+		expect(listing(paths)).toEqual([RIGHT]);
+	});
+
 	test('it gives up a file that a recovery can have chosen', async () => {
 		const project = lockProject();
 		const { directory, paths } = project;

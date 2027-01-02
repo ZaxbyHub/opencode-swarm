@@ -460,6 +460,10 @@ interface RecoveryRight {
  * the recovery then works as it did before #4388, so that a dead lock never
  * blocks the store for good. A file error can be short, so it counts as "not
  * now" in the first half of the budget. Released versions ignore the right.
+ *
+ * SQLite also answers "busy" when the drive does not support file locks. A read
+ * shows the difference: the holder never commits, so others can read, but
+ * without file locks a read is refused too.
  */
 function takeRecoveryRight(
 	paths: ReceiptLedgerPaths,
@@ -500,11 +504,18 @@ function takeRecoveryRight(
 		db.run('PRAGMA user_version = 1');
 		return { held: true, release };
 	} catch (error) {
-		release();
 		const mayPass = performance.now() < deadline - _internals.lockTimeoutMs / 2;
-		return mayPass || classifyDbWriteError(error) === 'busy'
-			? null
-			: unavailable;
+		let hasHolder = false;
+		if (!mayPass && classifyDbWriteError(error) === 'busy') {
+			try {
+				db?.run('SELECT count(*) FROM sqlite_schema');
+				hasHolder = true;
+			} catch {
+				// No file locks here.
+			}
+		}
+		release();
+		return mayPass || hasHolder ? null : unavailable;
 	}
 }
 
@@ -752,9 +763,9 @@ async function putBackLock(
 
 /**
  * #4388: a process that dies during a recovery can leave its claimed file. The
- * caller holds the receipt lock. Only the holder of the recovery right uses
- * these files, except in released versions: for those the age counts from the
- * rename (ctime). The file of a live owner stays, because it can be put back.
+ * caller holds the receipt lock. Released versions, and this version without a
+ * usable right, use these files without the right: for those the age counts from
+ * the rename (ctime). The file of a live owner stays, because it can be put back.
  * A failure here must not fail a receipt call: the next call tries again.
  */
 async function removeRecoveryLeftovers(
@@ -790,18 +801,20 @@ async function acquireReceiptLock(
 	paths: ReceiptLedgerPaths,
 ): Promise<() => Promise<void>> {
 	const lockPath = paths.lockTarget;
-	const owner: LockOwner = {
-		owner_token: randomUUID(),
-		pid: process.pid,
-		created_at_ms: Date.now(),
-		root_identity: paths.root,
-	};
 	// Use a monotonic clock for the elapsed contention budget. Receipt tests and
 	// callers may freeze wall-clock time for deterministic lifecycle timestamps;
 	// that must never disable the correctness-lock timeout.
 	const deadline = performance.now() + _internals.lockTimeoutMs;
 	let contended = false;
 	for (;;) {
+		// A new token for each attempt: the token of a lock that was given up can be
+		// recorded as abandoned, and then every call of this process may remove it.
+		const owner: LockOwner = {
+			owner_token: randomUUID(),
+			pid: process.pid,
+			created_at_ms: Date.now(),
+			root_identity: paths.root,
+		};
 		let handle: Awaited<ReturnType<typeof open>> | undefined;
 		let createdIn: string | undefined;
 		let created: FileIdentity | undefined;

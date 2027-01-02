@@ -2,6 +2,11 @@
  * #4388 AC2: several real processes commit receipts while others are killed
  * with the receipt lock or inside its recovery. No two processes may have the
  * lock together, and every accepted receipt must stay.
+ *
+ * On the source before #4388 this spec fails because receipt calls end in
+ * `store_unavailable`. It did not show two holders or a lost receipt there: the
+ * forced orders in knowledge-receipt-lock-recovery-race.test.ts show the lock of
+ * a live owner that is moved.
  */
 import { afterEach, expect, test } from 'bun:test';
 import * as fs from 'node:fs';

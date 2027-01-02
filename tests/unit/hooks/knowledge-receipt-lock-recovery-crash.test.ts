@@ -121,6 +121,44 @@ describe('receipt lock recovery: the recovery right (#4388)', () => {
 		expect(listing(paths)).toEqual([RIGHT]);
 	});
 
+	test('a busy right stays busy in the second half of the budget', async () => {
+		const project = lockProject();
+		const { paths } = project;
+		writeOwner(paths, 'dead-owner', DEAD_PID);
+		const other = holdRight(paths);
+		for (let i = 0; i < 3; i++) {
+			await _internals.recoverLockIfSafe(paths, performance.now());
+			expect(lockToken(paths)).toBe('dead-owner');
+			// The look at the file took nothing from its holder.
+			expect(holdRight(paths)).toBeNull();
+		}
+		other?.release();
+		await _internals.recoverLockIfSafe(paths, performance.now());
+		expect(listing(paths)).toEqual([RIGHT]);
+	});
+
+	test('a drive without file locks does not stop the recovery', async () => {
+		const project = lockProject();
+		const { paths } = project;
+		_internals.lockTimeoutMs = 2_000;
+		writeOwner(paths, 'dead-owner', DEAD_PID);
+		// SQLite reports ENOLCK as busy, for each statement that needs a lock.
+		_internals.loadDatabaseCtor = () =>
+			class {
+				run(sql: string) {
+					if (/^(BEGIN|SELECT)/.test(sql)) {
+						throw new Error('database is locked');
+					}
+				}
+				close() {}
+			} as unknown as ReturnType<typeof original.loadDatabaseCtor>;
+		// In the first half of the budget it can still be another call.
+		await _internals.recoverLockIfSafe(paths);
+		expect(lockToken(paths)).toBe('dead-owner');
+		expect(await next(project)).toBe('next');
+		expect(listing(paths)).toEqual([]);
+	});
+
 	test('the right is free again after a recovery that failed', async () => {
 		const project = lockProject();
 		const { paths } = project;
