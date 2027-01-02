@@ -2199,7 +2199,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		privacyClass: 'content',
 		writeLimits: { bound: 'bounded export set; checkpoints.json FIFO 20 default (checkpoint.max_retention)', scope: 'global', citation: 'src/tools/checkpoint.ts:257,294,327' },
 		readBound: { pattern: 'full-file', bound: 'single checkpoint document / ≤20-entry log', sync: true, citation: 'src/tools/checkpoint.ts:214; src/plan/checkpoint.ts:90-119' },
-		lockModel: 'withCheckpointMutationLock (proper-lockfile on checkpoints.json, tools/checkpoint.ts:903-1002)',
+		lockModel: 'withCheckpointMutationLock (proper-lockfile on checkpoints.json, tools/checkpoint.ts:899-998)',
 		crashBehavior: 'temp+rename; git commit precedes checkpoint recording',
 		closePolicy: 'archived + removed from all three locations (src/commands/close/clean-stage.ts:450-477)',
 		resetPolicy: 'close removes',
