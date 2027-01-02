@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.209.1",
+  "tagCommit": "18df61df24feaea9a0ddfb52aa966a9cc4cf3fc6",
+  "targetCommitish": "18df61df24feaea9a0ddfb52aa966a9cc4cf3fc6",
+  "releaseBodySha256": "23b692e8daaa70724812025b739cb2d737e0fabe1c409db24a3edcafc516f550",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/4328-receipt-ledger-rotation.md",
+      "sha256": "9cac2fb1e1ac5bbab697c808b4a338519cabc1600299ab8abac47a514346c7ba"
+    }
+  ]
+}
