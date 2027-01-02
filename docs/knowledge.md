@@ -750,13 +750,20 @@ in the copy. The repair blocks the phase close of its own phase and session, and
 each other phase and session that needs it:
 
 - An open critical directive of the phase was in the dropped lines. An answer that was
-  dropped counts too: a dropped violation blocks.
+  dropped counts too: a dropped violation blocks. When the receipts of one directive
+  have different phase numbers, each close that could see an open one counts.
 - An older repair block was in the dropped lines. It keeps its `repair_id`.
 
 The repair uses only dropped lines with a valid hash and payload of their own. Answered
 and closed directives set no block, and lane children with a known parent get none.
 **What the damaged line and other unreadable lines held is not known. An open critical
 directive that was only there no longer blocks a phase close.** `salvage_note` says so.
+
+Open critical directives without a phase number, for example with the label `cleanup`,
+get no block either, because no phase close waits for them. But no gate asks for these
+dropped receipts any more, also not the knowledge application gate. `salvage_note` and
+`unblocked_scopes` name up to 20 of their sessions and labels, and
+`unblocked_scopes_total` counts all of them.
 
 `dropped_scopes` lists up to 20 of the other blocked sessions and phases, and
 `dropped_scopes_total` counts all of them. In each of these sessions, the architect runs
@@ -768,7 +775,8 @@ works. Reviewers still get the directives of all sessions.
 
 One repair can set up to 5,000 such blocks. If it needs more, it refuses, changes no
 receipt file, and names the first 20 phases. All receipt gates then stay shut until an
-operator restores a backup.
+operator restores a backup of all receipt files. Every receipt that was recorded after
+that backup is then lost. Without a backup, no supported step opens the gates.
 
 The new journal and its blocks are one atomic write. If the process is killed after
 that write, the blocks stay, but nobody gets the warning or the list.
@@ -780,7 +788,8 @@ and a substantive `reason`. Nobody checks the dropped directives of that phase a
 session after that, also not if the session is opened again. The rules are:
 
 - The session counts as ended after 7 days without activity. The tool uses the time
-  that OpenCode gives for the session and the newest receipts of the session.
+  that OpenCode gives for the session and the newest receipts of the session, also those
+  in the archive files. An archive file that cannot be read refuses the release.
 - If OpenCode does not know the session, the 7 days start at the block or at a newer
   receipt. The session can be open in another OpenCode installation.
 - If OpenCode gives no clear answer in 1 second, the release is refused.

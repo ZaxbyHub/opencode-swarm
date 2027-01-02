@@ -83,11 +83,17 @@ for (const phase_id of [1, undefined]) {
 		expect(listed).toMatchObject([
 			{ entry_id: LESSON, trace_id: 'session-2-trace' },
 		]);
-		expect(await collectPhaseDirectiveIds(directory, PHASE, phase_id)).toEqual([
-			LESSON,
-		]);
 	});
 }
+
+test('the collector that throws for a gate does not ignore the block', async () => {
+	for (const phase_id of [1, undefined]) {
+		await expect(
+			collectPhaseDirectiveIds(directory, PHASE, phase_id),
+		).rejects.toThrow('receipt_policy_rejected');
+	}
+	expect(await collectPhaseDirectiveIds(directory, 'Phase 2', 2)).toEqual([]);
+});
 
 test('every gate still sees the block', async () => {
 	for (const filters of [

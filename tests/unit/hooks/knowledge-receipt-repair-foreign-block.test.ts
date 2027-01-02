@@ -161,6 +161,23 @@ describe('a phase of a session whose directives another repair dropped (#4386)',
 		);
 	});
 
+	test('an answer that the close does not see hides no open directive', async () => {
+		const directory = phaseProject('receipt-4386-hidden-');
+		await showDamaged(directory);
+		await showOpen(directory, OTHER, { trace_id: 'open' });
+		// The same directive, filed under the next phase with the old label.
+		await showOpen(directory, OTHER, { trace_id: 'answered', phase_id: 2 });
+		await answerAs(directory, OTHER, 'answered');
+		expect(await completePhase(directory, OTHER)).toMatchObject({
+			success: false,
+			reason: 'UNRESOLVED_CRITICAL_DIRECTIVES',
+		});
+		damage(directory);
+		unwrap(await repair(directory));
+		expect(await completePhase(directory, OTHER)).toMatchObject(SHUT);
+		expect(foreignBlocks(directory)).toEqual([`${OTHER}/${PHASE}`]);
+	});
+
 	test('a dropped violation counts although the receipt itself was kept', async () => {
 		const directory = receiptProject('receipt-4386-violation-');
 		for (const trace_id of ['first', 'second']) {
@@ -332,6 +349,8 @@ describe('more blocks than one repair can set (#4386)', () => {
 		const text = refusal(await repair(directory));
 		expect(text).toContain('open critical directives of 3 other phases');
 		expect(text).toContain('repeating the repair does not help');
+		expect(text).toContain('it loses every receipt that was recorded after');
+		expect(text).toContain('Without a backup, no supported step exists');
 		for (const session of ['one', 'two', 'three']) {
 			expect(text).toContain(`session "${session}", phase`);
 			expect(

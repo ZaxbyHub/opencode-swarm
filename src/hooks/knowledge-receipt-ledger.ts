@@ -1174,6 +1174,8 @@ interface ArchiveDerived {
 	lifecycles: PhaseLifecycle[];
 	/** Sessions with a row that only an architect session gets. */
 	architectSessions: Set<string>;
+	/** The newest time in the rows of each session, in milliseconds. */
+	lastActive: Map<string, number>;
 }
 
 type ReceiptArchives = LoadedArchives<ArchiveSummary, ArchiveDerived>;
@@ -1416,6 +1418,25 @@ function isAnswered(membership: ReceiptMembership): boolean {
 	);
 }
 
+/** The newest time at which a row shows that its session did something. */
+function lastActiveMs(summary: ArchiveSummary): number {
+	const times = isMembershipSummary(summary)
+		? [
+				summary.committed_at,
+				summary.terminal?.committed_at,
+				summary.application_marker?.committed_at,
+				summary.gate_release?.committed_at,
+			]
+		: summary.summary_kind === 'empty_trace'
+			? [summary.committed_at]
+			: [
+					summary.intent_at,
+					// The parent made this close, not the session.
+					isClosedByParent(summary) ? undefined : summary.closed_at,
+				];
+	return Math.max(0, ...times.map((time) => (time ? Date.parse(time) : 0)));
+}
+
 function parseArchiveSummary(value: unknown): ArchiveSummary | null {
 	if (isPlainRecord(value) && value.summary_kind === 'phase_lifecycle') {
 		const { summary_kind: _kind, ...rest } = value;
@@ -1465,8 +1486,16 @@ const archiveCodec: ArchiveCodec<ArchiveSummary, ArchiveDerived> = {
 		hasV2Rows: false,
 		unansweredTraces: new Map(),
 		architectSessions: new Set(),
+		lastActive: new Map(),
 	}),
 	derive: (derived, summary) => {
+		derived.lastActive.set(
+			summary.session_id,
+			Math.max(
+				derived.lastActive.get(summary.session_id) ?? 0,
+				lastActiveMs(summary),
+			),
+		);
 		if (!isMembershipSummary(summary)) {
 			if (summary.summary_kind === 'phase_lifecycle') {
 				const { summary_kind: _kind, ...lifecycle } = summary;
@@ -3477,38 +3506,48 @@ function replayDropped(state: LedgerState, record: JournalRecord): void {
 	}
 }
 
+/** A session with open critical directives that name no phase number. */
+type UnnumberedScope = Omit<DroppedScope, 'phase'> & { phase?: string };
+
 /**
- * The sessions and phases whose close waited for a directive that the repair
+ * The sessions and phases with an open critical directive that the repair
  * dropped, in whole or only its last answer. `before` is the store before the
  * damage, as far as it can be read, and `kept` is what the repair keeps.
  *
- * A close belongs to one task, but a block covers the whole phase. So this looks
- * at each row, and the phase needs a block when one directive of any task is
- * open. Lane children close no phase, so they need none.
+ * `numbered` are those whose phase close waited for it, so they need a block. A
+ * close belongs to one task, but a block covers the whole phase. So this looks at
+ * each row, and one open directive of any task is enough. No phase close waits
+ * for `unnumbered` ones, because phase_complete asks with a number. Lane children
+ * close no phase, so they are in neither list.
  */
 function openDroppedScopes(
 	before: LedgerState,
 	kept: LedgerState,
-): DroppedScope[] {
+): { numbered: DroppedScope[]; unnumbered: UnnumberedScope[] } {
 	const scopes = new Map<
 		string,
-		DroppedScope & { directives: Map<string, ReceiptMembership[]> }
+		UnnumberedScope & {
+			id?: number;
+			directives: Map<string, ReceiptMembership[]>;
+		}
 	>();
 	for (const row of before.memberships.values()) {
 		if (!isGateRow(row)) continue;
 		// A close finds a row by its phase number or by its label, and the two can
-		// name different phases. phase_complete never asks without a number.
+		// name different phases.
 		const labelId = extractPhaseIdFromLabel(row.phase);
-		for (const id of new Set([row.phase_id, labelId])) {
-			if (id === undefined) continue;
-			const key = JSON.stringify([row.session_id, id]);
+		const ids = [row.phase_id ?? labelId];
+		if (labelId !== undefined && labelId !== ids[0]) ids.push(labelId);
+		for (const id of ids) {
+			const key = JSON.stringify([row.session_id, id ?? [row.phase]]);
 			const scope = scopes.get(key) ?? {
 				session_id: row.session_id,
-				phase: `Phase ${id}`,
+				phase: id === undefined ? row.phase : `Phase ${id}`,
+				id,
 				directives: new Map(),
 			};
 			scopes.set(key, scope);
-			if (labelId === id) scope.phase = row.phase as string;
+			if (labelId === id) scope.phase = row.phase;
 			const rows = scope.directives.get(row.entry_id);
 			if (rows) rows.push(row);
 			else scope.directives.set(row.entry_id, [row]);
@@ -3519,14 +3558,53 @@ function openDroppedScopes(
 		const same = kept.memberships.get(keyOf(row.trace_id, row.entry_id));
 		return !same || same.terminal?.event_id !== row.terminal?.event_id;
 	};
-	return [...scopes.values()].flatMap(({ directives, ...scope }) =>
-		provenParent(before, architects, scope.session_id) === undefined &&
-		[...directives.values()].some(
-			(rows) => rows.some(isLost) && !directiveResolution(rows).resolved,
-		)
-			? [scope]
-			: [],
+	// A close sees the rows with its number. It sees a row with another number
+	// only while the plan has exactly the label of that row. An answer that one of
+	// these closes does not see must not hide that it was open there.
+	const isOpen = (rows: ReceiptMembership[], id?: number): boolean => {
+		const numberOf = (row: ReceiptMembership) =>
+			row.phase_id ?? extractPhaseIdFromLabel(row.phase);
+		const own = rows.filter((row) => numberOf(row) === id);
+		const byLabel = rows.filter((row) => numberOf(row) !== id);
+		return [undefined, ...new Set(byLabel.map((row) => row.phase))].some(
+			(label) => {
+				const seen = own.concat(byLabel.filter((row) => row.phase === label));
+				return seen.some(isLost) && !directiveResolution(seen).resolved;
+			},
+		);
+	};
+	const numbered: DroppedScope[] = [];
+	const unnumbered: UnnumberedScope[] = [];
+	for (const { session_id, phase, id, directives } of scopes.values()) {
+		if (
+			provenParent(before, architects, session_id) !== undefined ||
+			![...directives.values()].some((rows) => isOpen(rows, id))
+		) {
+			continue;
+		}
+		if (id === undefined) unnumbered.push({ session_id, phase });
+		else numbered.push({ session_id, phase: phase ?? `Phase ${id}` });
+	}
+	return { numbered, unnumbered };
+}
+
+/** The first scopes for a result, and the same with the number of others as text. */
+function nameScopes<T extends UnnumberedScope>(
+	scopes: readonly T[],
+): { shown: T[]; text: string } {
+	const shown = scopes.slice(0, MAX_DROPPED_SCOPES).map((scope) => ({
+		...scope,
+		session_id: scopeText(scope.session_id),
+		...(scope.phase === undefined ? {} : { phase: scopeText(scope.phase) }),
+	}));
+	const names = shown.map(
+		({ session_id, phase }) =>
+			`session ${JSON.stringify(session_id)}, ${phase === undefined ? 'no phase' : `phase ${JSON.stringify(phase)}`}`,
 	);
+	if (scopes.length > shown.length) {
+		names.push(`and ${scopes.length - shown.length} more`);
+	}
+	return { shown, text: names.join('; ') };
 }
 
 /** One phase number of one session is one scope, whatever its label is. */
@@ -3653,6 +3731,13 @@ interface ReceiptRepairOutcome {
 	dropped_scopes?: DroppedScope[];
 	/** The number of all those scopes. */
 	dropped_scopes_total?: number;
+	/**
+	 * Sessions whose open critical directives were dropped and name no phase
+	 * number. No phase close waits for these, so they get no block. At most 20.
+	 */
+	unblocked_scopes?: UnnumberedScope[];
+	/** The number of all those scopes. */
+	unblocked_scopes_total?: number;
 	/** Other blocks of this session. Each of them needs its own recall. */
 	other_blocks?: RepairBlockRef[];
 	other_blocks_total?: number;
@@ -3790,7 +3875,8 @@ async function replaceCorruptJournal(
 		(block) => blockScopeKey(block) === ownScope,
 	);
 	covered.add(ownScope);
-	for (const scope of openDroppedScopes(before, fresh)) {
+	const open = openDroppedScopes(before, fresh);
+	for (const scope of open.numbered) {
 		addBlock(
 			newBlock(
 				scope,
@@ -3802,24 +3888,12 @@ async function replaceCorruptJournal(
 	const otherScopes = addedBlocks
 		.filter((block) => block !== existing)
 		.map(({ session_id, phase }) => ({ session_id, phase }));
-	const dropped_scopes = otherScopes
-		.slice(0, MAX_DROPPED_SCOPES)
-		.map((scope) => ({
-			session_id: scopeText(scope.session_id),
-			phase: scopeText(scope.phase),
-		}));
-	const unlisted = otherScopes.length - dropped_scopes.length;
-	const scopeList = [
-		...dropped_scopes.map(
-			(scope) =>
-				`session ${JSON.stringify(scope.session_id)}, phase ${JSON.stringify(scope.phase)}`,
-		),
-		...(unlisted > 0 ? [`and ${unlisted} more`] : []),
-	].join('; ');
+	const blockedScopes = nameScopes(otherScopes);
+	const unblockedScopes = nameScopes(open.unnumbered);
 	if (addedBlocks.length > _internals.maxRepairBlocks) {
 		throw new ReceiptStoreError(
 			'receipt_policy_rejected',
-			`${corruption_detail}; the dropped lines hold open critical directives of ${otherScopes.length} other phases, counted for each session, and one repair can block only ${_internals.maxRepairBlocks}. Without a block such a phase could close without an answer. So the repair changed no receipt file, every receipt gate stays shut, and repeating the repair does not help. ${restoreAllStep(paths)}. The phases are: ${scopeList}`,
+			`${corruption_detail}; the dropped lines hold open critical directives of ${otherScopes.length} other phases, counted for each session, and one repair can block only ${_internals.maxRepairBlocks}. Without a block such a phase could close without an answer. So the repair changed no receipt file, every receipt gate stays shut, and repeating the repair does not help. ${restoreAllStep(paths)}. This needs such a backup, and it loses every receipt that was recorded after the backup. Without a backup, no supported step exists. The phases are: ${blockedScopes.text}`,
 		);
 	}
 	let blockLines = '';
@@ -3880,7 +3954,12 @@ async function replaceCorruptJournal(
 		'What the damaged line held is not known, nor what other dropped lines without a valid hash held. An open critical directive that was only there no longer blocks a phase close, of any session',
 		...(otherScopes.length > 0
 			? [
-					`The other dropped lines held open critical directives, or an older repair block, of: ${scopeList}. Each of these phases is blocked for its session until that session runs repair_knowledge_receipt_ledger for the phase and then the knowledge_recall that it names`,
+					`The other dropped lines held open critical directives, or an older repair block, of: ${blockedScopes.text}. Each of these phases is blocked for its session until that session runs repair_knowledge_receipt_ledger for the phase and then the knowledge_recall that it names`,
+				]
+			: []),
+		...(open.unnumbered.length > 0
+			? [
+					`The other dropped lines also held open critical directives without a phase number, of: ${unblockedScopes.text}. No phase close waits for these, so they got no block, and no gate asks for the dropped receipts any more`,
 				]
 			: []),
 	].join('. ');
@@ -3913,7 +3992,16 @@ async function replaceCorruptJournal(
 		capture_file: capture.file_name,
 		salvage_note,
 		...(otherScopes.length > 0
-			? { dropped_scopes, dropped_scopes_total: otherScopes.length }
+			? {
+					dropped_scopes: blockedScopes.shown,
+					dropped_scopes_total: otherScopes.length,
+				}
+			: {}),
+		...(open.unnumbered.length > 0
+			? {
+					unblocked_scopes: unblockedScopes.shown,
+					unblocked_scopes_total: open.unnumbered.length,
+				}
 			: {}),
 		...otherBlocks(
 			fresh,
@@ -4063,25 +4151,22 @@ export type HostSessionState =
 	/** The host gave no clear answer. */
 	| { kind: 'unknown'; detail: string };
 
-/** The newest receipt, answer or phase close of a session. */
-function newestSessionRecordMs(state: LedgerState, sessionId: string): number {
-	const times: Array<string | undefined> = [];
-	for (const row of state.memberships.values()) {
-		if (row.session_id !== sessionId) continue;
-		times.push(row.committed_at, row.terminal?.committed_at);
+/** The newest receipt, answer or phase close of a session, live or archived. */
+function newestSessionRecordMs(
+	state: LedgerState,
+	archives: ReceiptArchives,
+	sessionId: string,
+): number {
+	let newest = 0;
+	for (const row of liveSummaries(state)) {
+		if (row.session_id === sessionId) {
+			newest = Math.max(newest, lastActiveMs(row));
+		}
 	}
-	for (const trace of state.emptyTraces.values()) {
-		if (trace.session_id === sessionId) times.push(trace.committed_at);
+	for (const { derived } of archives.views) {
+		newest = Math.max(newest, derived.lastActive.get(sessionId) ?? 0);
 	}
-	for (const lifecycle of state.phaseLifecycle.values()) {
-		if (lifecycle.session_id !== sessionId) continue;
-		times.push(lifecycle.intent_at);
-		if (!isClosedByParent(lifecycle)) times.push(lifecycle.closed_at);
-	}
-	return times.reduce(
-		(newest, time) => (time ? Math.max(newest, Date.parse(time)) : newest),
-		0,
-	);
+	return newest;
 }
 
 /**
@@ -4092,6 +4177,7 @@ function newestSessionRecordMs(state: LedgerState, sessionId: string): number {
  */
 function sessionEndedEvidence(
 	state: LedgerState,
+	archives: ReceiptArchives,
 	block: ReceiptRepairUncertainty,
 	host: HostSessionState,
 ): string {
@@ -4104,7 +4190,7 @@ function sessionEndedEvidence(
 		throw refusal(`OpenCode gave no clear answer (${host.detail})`);
 	}
 	const lastActive = Math.max(
-		newestSessionRecordMs(state, block.session_id),
+		newestSessionRecordMs(state, archives, block.session_id),
 		// A session that this host does not know is deleted, or it is open in
 		// another OpenCode installation. Its newest receipts can be in the dropped
 		// lines, so the time of the block is then the last known sign of it.
@@ -4167,6 +4253,9 @@ export async function releaseRepairBlock(
 				'this session has no repair block for this phase, so there is nothing to release',
 			);
 		}
+		// The newest rows of the session can be archived, also by this call. An
+		// archive file that cannot be read refuses the release here.
+		const archives = await ensureArchives(paths, state);
 		const rows: JournalRecord[] = [];
 		const releases: RepairBlockRelease[] = [];
 		for (const block of blocks) {
@@ -4177,7 +4266,7 @@ export async function releaseRepairBlock(
 				reason: sanitizeDiagnosticText(
 					truncateCodePoints(reason, MAX_RELEASE_REASON_CHARS),
 				),
-				evidence: sessionEndedEvidence(state, block, input.host),
+				evidence: sessionEndedEvidence(state, archives, block, input.host),
 				session_id: block.session_id,
 				phase: block.phase,
 				repair_id: block.repair_id,

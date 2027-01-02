@@ -4,21 +4,35 @@
  * doubt about the end of the session refuses.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
 import { closeAllProjectDbs } from '../../../src/db/project-db.js';
-import { _internals } from '../../../src/hooks/knowledge-receipt-ledger.js';
+import {
+	_internals,
+	commitEmptyRetrieval,
+	commitGateReleaseBatch,
+	recordPhaseCloseIntent,
+} from '../../../src/hooks/knowledge-receipt-ledger.js';
 import { swarmState } from '../../../src/state.js';
 import { repair_knowledge_receipt_ledger } from '../../../src/tools/repair-knowledge-receipt-ledger.js';
 import {
+	answerAs,
 	damage,
 	foreignBlocks,
 	journalLines,
 	showDamaged,
 	showOpen,
 } from '../../helpers/receipt-foreign-block-4386.js';
-import { journalRecords } from '../../helpers/receipt-lane-child-4364.js';
+import {
+	archiveText,
+	closePhase,
+	journalRecords,
+	showChild,
+} from '../../helpers/receipt-lane-child-4364.js';
 import {
 	advanceDays,
+	archiveFiles,
 	compact,
+	receiptFile,
 	resetReceiptFixture,
 	unwrap,
 } from '../../helpers/receipt-ledger-4328.js';
@@ -207,6 +221,14 @@ describe('the block of an ended session (#4386)', () => {
 	}
 });
 
+/** The next call moves every answered row above one day of age to the archive. */
+const archiveRecentRows = () =>
+	Object.assign(_internals, {
+		journalHighBytes: 1,
+		journalLowBytes: 1,
+		pressureRerunBytes: 0,
+	});
+
 describe('a release that is refused changes nothing (#4386)', () => {
 	const refused = async (
 		text: string,
@@ -234,6 +256,141 @@ describe('a release that is refused changes nothing (#4386)', () => {
 			host(answer);
 			await refused('does not count as ended');
 		}
+	});
+
+	for (const { name, prepare, archivedBefore } of [
+		{
+			name: 'live',
+			prepare: async () => {},
+			archivedBefore: false,
+		},
+		{
+			name: 'archived',
+			prepare: async () => {
+				archiveRecentRows();
+				await compact(directory);
+			},
+			archivedBefore: true,
+		},
+		{
+			name: 'archived by the release call itself',
+			prepare: async () => archiveRecentRows(),
+			archivedBefore: false,
+		},
+	]) {
+		test(`a session whose newest receipt is ${name}`, async () => {
+			const isArchived = () => archiveText(directory).includes('"late"');
+			advanceDays(20);
+			const active = new Date(_internals.nowMs()).toISOString().slice(0, 16);
+			await showOpen(directory, OTHER, {
+				trace_id: 'late',
+				entries: [{ entry_id: 'entry', critical: false }],
+			});
+			await answerAs(directory, OTHER, 'late');
+			advanceDays(2);
+			await prepare();
+			expect(isArchived()).toBe(archivedBefore);
+			for (const answer of [notFound, activeDaysAgo(22)]) {
+				host(answer);
+				const result = await release();
+				expect(result.success).toBe(false);
+				expect(JSON.stringify(result)).toContain(
+					`its last known activity was at ${active}`,
+				);
+			}
+			expect(isArchived()).toBe(name !== 'live');
+			expect(foreignBlocks(directory)).toEqual([`${OTHER}/${PHASE}`]);
+			advanceDays(6);
+			expect(await release()).toMatchObject({ success: true });
+		});
+	}
+
+	const later = { phase: 'Phase 9: Later', phase_id: 9 };
+	const old = { trace_id: 'old', session_id: OTHER };
+	const act: Record<string, () => Promise<unknown>> = {
+		'an answer to an old receipt': () => answerAs(directory, OTHER, 'old'),
+		'an application marker': async () =>
+			expect(
+				unwrap(
+					await _internals.commitApplicationMarkerBatch(directory, {
+						...old,
+						items: [{ entry_id: 'entry', outcome: 'applied' }],
+					}),
+				).committed,
+			).toHaveLength(1),
+		'a gate release': async () =>
+			expect(
+				unwrap(
+					await commitGateReleaseBatch(directory, {
+						...old,
+						items: [{ entry_id: 'entry', reason: 'stale' }],
+					}),
+				).committed,
+			).toHaveLength(1),
+		'an empty recall': async () =>
+			unwrap(
+				await commitEmptyRetrieval(directory, {
+					trace_id: 'nothing',
+					session_id: OTHER,
+					exposure_kind: 'architect_directive',
+				}),
+			),
+		'a started phase close': async () =>
+			unwrap(await recordPhaseCloseIntent(directory, later.phase, OTHER)),
+		'a phase close': () => closePhase(directory, OTHER, later.phase, 9),
+	};
+	for (const [name, run] of Object.entries(act)) {
+		test(`a session whose newest activity is ${name}`, async () => {
+			const entries = [{ entry_id: 'entry', critical: false }];
+			await showOpen(directory, OTHER, { trace_id: 'old', entries });
+			advanceDays(1);
+			// A later row with an older answer must not hide the newest time.
+			await showOpen(directory, OTHER, { trace_id: 'next', entries });
+			await answerAs(directory, OTHER, 'next');
+			advanceDays(19);
+			const active = new Date(_internals.nowMs()).toISOString().slice(0, 16);
+			await run();
+			advanceDays(2);
+			host(notFound);
+			for (const prepare of [() => {}, archiveRecentRows]) {
+				prepare();
+				const result = await release();
+				expect(result.success).toBe(false);
+				expect(JSON.stringify(result)).toContain(
+					`its last known activity was at ${active}`,
+				);
+			}
+			expect(archiveText(directory)).toContain('"next"');
+		});
+	}
+
+	test('but a phase close by the parent is no activity of the session', async () => {
+		await showChild(directory, OTHER, 'architect', later);
+		advanceDays(20);
+		await closePhase(directory, 'architect', later.phase, 9);
+		expect(journalLines(directory).join()).toContain('parent-close:');
+		advanceDays(1);
+		host(notFound);
+		expect(await release()).toMatchObject({ success: true });
+	});
+
+	test('an archive file that cannot be read', async () => {
+		await showOpen(directory, OTHER, {
+			trace_id: 'late',
+			entries: [{ entry_id: 'entry', critical: false }],
+		});
+		await answerAs(directory, OTHER, 'late');
+		advanceDays(30);
+		_internals.maxJournalRecords = 1;
+		await compact(directory);
+		const [archive] = archiveFiles(directory);
+		const file = receiptFile(directory, archive);
+		const bytes = fs.readFileSync(file);
+		fs.writeFileSync(file, `#${bytes.toString('utf8').slice(1)}`);
+		host(activeDaysAgo(20));
+		await refused('store_corrupt');
+		fs.writeFileSync(file, bytes);
+		expect(await release()).toMatchObject({ success: true });
 	});
 
 	test('no clear answer of the host', async () => {

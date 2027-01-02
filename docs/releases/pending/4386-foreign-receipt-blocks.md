@@ -13,7 +13,10 @@
   the same `repair_id`.
 - **The result of the repair**: `dropped_scopes` now lists only phases that the repair
   blocked, at most 20, and `dropped_scopes_total` counts all of them. `other_blocks`
-  lists other blocks of your own session.
+  lists other blocks of your own session. `unblocked_scopes` lists sessions whose
+  dropped open critical directives name no phase number, at most 20, and
+  `unblocked_scopes_total` counts all of them. They get no block, because no phase close
+  waits for them.
 - **Reviewer lists**: the block of one session no longer hides the open directives of
   other sessions from the reviewer of a phase with the same label.
 - **Release of an ended session**: `operation: release_ended_session` of the repair tool
@@ -40,8 +43,13 @@ has written to a project.
 - A repair made by an older version set no such blocks, and this version does not add
   them later.
 - One repair sets at most 5,000 such blocks. If it needs more, it refuses and changes no
-  receipt file. Every receipt gate then stays shut until an operator restores a backup.
-- A session counts as ended only after 7 days without activity. For a session that
+  receipt file. Every receipt gate then stays shut until an operator restores a backup,
+  and every receipt that was recorded after that backup is lost. Without a backup, no
+  supported step opens the gates.
+- No gate asks any more for a dropped directive that names no phase number, also not the
+  knowledge application gate. The repair only reports it.
+- A session counts as ended only after 7 days without activity. Receipts in the archive
+  files count as activity, and a damaged archive file refuses the release. For a session that
   OpenCode does not know, the 7 days start at the block or at a newer receipt. If
   OpenCode gives no clear answer, the release is refused.
 - After a release nobody checks the dropped directives of that phase and session, also

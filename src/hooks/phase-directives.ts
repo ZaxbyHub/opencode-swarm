@@ -1,10 +1,12 @@
 /**
  * Phase-windowed directive sourcing (Swarm Learning System, Change 2).
  *
- * Single source of truth for "which knowledge directives were shown during this
- * phase". Used by both the reviewer verdict loop (Task 2.1/2.3 — which IDs the
- * reviewer must verify) and the phase-complete gate (Task 2.4 — which CRITICAL
- * IDs must reach a terminal outcome before the phase advances).
+ * Lists which knowledge directives were shown during this phase, for the prompt
+ * and the verdict loop of the reviewer (Task 2.1/2.3 — which IDs the reviewer
+ * must verify). `readPhaseDirectivesToVerify` lists for information only: it
+ * ignores repair blocks (#4386) and returns no directives on an error. So no gate
+ * may use it. The phase-complete gate reads the receipt ledger itself, in
+ * phase-complete-directive-gate.ts.
  *
  * The window is defined by each authoritative receipt membership's `phase`
  * label. Legacy retrieval events are imported by the V2 ledger at cutover, so a
@@ -24,7 +26,10 @@ import {
 import type { KnowledgeEntryBase } from './knowledge-types.js';
 import { isActiveStatus } from './knowledge-types.js';
 
-/** Collect unique entry IDs from authoritative memberships in the phase window. */
+/**
+ * Collect unique entry IDs from authoritative memberships in the phase window.
+ * Throws when the ledger refuses, also because of a repair block.
+ */
 export async function collectPhaseDirectiveIds(
 	directory: string,
 	phaseLabel?: string,
@@ -36,7 +41,6 @@ export async function collectPhaseDirectiveIds(
 		...(phaseId !== undefined ? { phase_id: phaseId } : {}),
 		include_terminal: true,
 		include_phase_closed: false,
-		ignore_repair_blocks: true,
 	});
 	if (!result.ok) {
 		throw new Error(`receipt ledger unavailable: ${result.code}`);
@@ -199,7 +203,7 @@ export async function readPhaseDirectivesToVerify(
 	}
 }
 
-/** The CRITICAL directive IDs retrieved during the phase. */
+/** The CRITICAL ones of `readPhaseDirectivesToVerify`, so also not for a gate. */
 export async function readPhaseCriticalDirectiveIds(
 	directory: string,
 	phaseLabel?: string,

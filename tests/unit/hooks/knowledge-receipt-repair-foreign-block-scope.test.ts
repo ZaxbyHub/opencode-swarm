@@ -113,6 +113,30 @@ test('one closed or answered task does not cover an open one', async () => {
 	);
 });
 
+test('a row with another phase number counts with its exact label only', async () => {
+	const nextPhase = (directory: string, session: string, label: string) =>
+		showOpen(directory, session, {
+			trace_id: `${session}-${label}`,
+			phase: label,
+			phase_id: 2,
+		});
+	const directory = await dropped(async (project) => {
+		// All are answered where a close of phase 1 or 2 can see them.
+		await showOpen(project, 'answered-twice');
+		await answerAs(project, 'answered-twice');
+		await nextPhase(project, 'answered-twice', PHASE);
+		await answerAs(project, 'answered-twice', `answered-twice-${PHASE}`);
+		// The later close of phase 2 answered both rows, and only the answer of
+		// one label is there when phase 1 closes with the other label.
+		await nextPhase(project, 'two-labels', 'Phase 1: Old');
+		await nextPhase(project, 'two-labels', 'Phase 1: New');
+		await answerAs(project, 'two-labels', 'two-labels-Phase 1: New');
+	});
+	expect(foreignBlocks(directory)).toEqual(
+		[...named(CONTROL), 'two-labels/Phase 1: New'].sort(),
+	);
+});
+
 test('lane children need no block, sessions without a proven parent do', async () => {
 	const directory = await dropped(async (project) => {
 		await showChild(project, 'child', PARENT);
@@ -128,6 +152,61 @@ test('lane children need no block, sessions without a proven parent do', async (
 	expect(foreignBlocks(directory)).toEqual(
 		named('contradicted', 'unknown-parent', 'architect-child', CONTROL),
 	);
+});
+
+test('open directives without a phase number are only reported', async () => {
+	const directory = receiptProject('receipt-4386-unnumbered-');
+	const noNumber = { phase_id: undefined };
+	await showDamaged(directory);
+	await showOpen(directory, 'no-phase', { ...noNumber, phase: undefined });
+	await showOpen(directory, 'no-number', { ...noNumber, phase: 'cleanup' });
+	await showOpen(directory, 'done', { ...noNumber, phase: 'cleanup' });
+	await answerAs(directory, 'done');
+	// An answer under one label does not resolve another label.
+	await showOpen(directory, 'two-labels', { ...noNumber, phase: 'cleanup' });
+	await showOpen(directory, 'two-labels', {
+		...noNumber,
+		trace_id: 'answered',
+		phase: 'misc',
+	});
+	await answerAs(directory, 'two-labels', 'answered');
+	await showOpen(directory, 'not-critical', {
+		...noNumber,
+		phase: undefined,
+		entries: [{ entry_id: 'entry', critical: false }],
+	});
+	damage(directory);
+	const repaired = unwrap(await repair(directory));
+	expect(foreignBlocks(directory)).toEqual([]);
+	expect(repaired).toMatchObject({
+		unblocked_scopes: [
+			{ session_id: 'no-phase' },
+			{ session_id: 'no-number', phase: 'cleanup' },
+			{ session_id: 'two-labels', phase: 'cleanup' },
+		],
+		unblocked_scopes_total: 3,
+	});
+	expect(repaired.dropped_scopes).toBeUndefined();
+	expect(repaired.salvage_note).toContain(
+		'without a phase number, of: session "no-phase", no phase; session "no-number", phase "cleanup"; session "two-labels", phase "cleanup". No phase close waits',
+	);
+});
+
+test('the report of directives without a phase number is bounded', async () => {
+	const directory = receiptProject('receipt-4386-unnumbered-many-');
+	await showDamaged(directory);
+	for (let index = 0; index < 22; index++) {
+		await showOpen(directory, `session-${index}-${'x'.repeat(300)}`, {
+			phase: undefined,
+			phase_id: undefined,
+		});
+	}
+	damage(directory);
+	const repaired = unwrap(await repair(directory));
+	expect(repaired.unblocked_scopes).toHaveLength(20);
+	expect(repaired.unblocked_scopes_total).toBe(22);
+	expect(repaired.unblocked_scopes?.[0]?.session_id.length).toBeLessThan(140);
+	expect(repaired.salvage_note).toContain('and 2 more. No phase close waits');
 });
 
 test('receipts that stop no phase close need no block', async () => {
