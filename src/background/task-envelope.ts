@@ -35,8 +35,7 @@ export interface TaskEnvelope {
 	resultChars?: number;
 	/**
 	 * True when the text was cut to the size limit, or when its end is not
-	 * certain: the envelope does not end at its first `</task_result>` or
-	 * `</task_error>` with `</task>` after it. Do not read it as a whole answer.
+	 * certain (see {@link extractResult}). Do not read it as a whole answer.
 	 */
 	resultTruncated?: boolean;
 }
@@ -104,8 +103,9 @@ export function parseTaskEnvelope(text: unknown): TaskEnvelope | null {
 /**
  * OpenCode 1 does not escape the answer, so the answer can quote these tags
  * (#4391). The host writes the first opening tag and the last closing tag. The
- * end is unclear when `</task>` is missing, or when text follows the first
- * closing tag that has `</task>` after it.
+ * end is unclear when a closing tag is missing, when text follows the first
+ * closing tag that has `</task>` after it, or when the answer quotes an envelope
+ * with a result: then the closing tags can be those of the quoted one.
  */
 function extractResult(
 	text: string,
@@ -115,13 +115,18 @@ function extractResult(
 	if (!open) return undefined;
 	const body = text.slice(open.index + open[0].length);
 	const end = body.lastIndexOf(`</${open[1]}>`);
-	if (end < 0) return undefined;
+	if (end < 0) return { tag: open[1], text: body, endUnclear: true };
+	const answer = body.slice(0, end);
 	const closed = /<\/task_(?:result|error)>\s*<\/task>/.exec(body);
+	const quoted = TASK_ENVELOPE_RE.exec(answer);
 	return {
 		tag: open[1],
-		text: body.slice(0, end),
+		text: answer,
 		endUnclear:
-			!closed || body.slice(closed.index + closed[0].length).trim() !== '',
+			!closed ||
+			body.slice(closed.index + closed[0].length).trim() !== '' ||
+			(quoted !== null &&
+				/<task_(?:result|error)>/.test(answer.slice(quoted.index))),
 	};
 }
 

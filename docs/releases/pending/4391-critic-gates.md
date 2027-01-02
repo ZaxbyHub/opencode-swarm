@@ -23,8 +23,12 @@
   three critics is stored as `rejected`, and an empty answer as `skipped`. No gate
   changes. The parent notice gives the reason and the remedy.
 - An answer that quotes `</task_result>` is no longer cut at that tag. If the
-  answer quotes a whole task envelope, the full text is kept but it counts as
-  truncated, because its end is not certain.
+  answer quotes a task envelope (its opening tag and a result tag, or both closing
+  tags with text after them), the text up to the last closing tag is kept but it
+  counts as truncated, because its end is not certain. If the host cut the answer
+  after such a quote, the text after the quote is lost: run the task again. An answer without a closing tag is
+  kept and counts as truncated; before, it was stored as empty. For a completed
+  `docs` task such an answer now counts as participation in the phase.
 - A background reviewer or test engineer answer with two different verdict lines for
   the same task is no longer read as the first one. It has no valid verdict, so the
   task goes to rework. `PASS` and `SKIPPED` together count as `SKIPPED`.

@@ -59,6 +59,36 @@ describe('#4391 AC4: parseTaskEnvelope keeps the whole answer', () => {
 		});
 	});
 
+	test('an envelope without any closing tag keeps its text as truncated', () => {
+		const whole = envelope('completed', 'VERDICT: APPROVED\nMore');
+		const cut = whole.slice(0, whole.indexOf('</task_result>'));
+		expect(parseTaskEnvelope(cut)).toMatchObject({
+			resultText: '\nVERDICT: APPROVED\nMore\n',
+			resultTruncated: true,
+		});
+	});
+
+	test.each([
+		['directly after a quoted envelope', envelope('completed', 'quoted')],
+		[
+			'later than quoted closing tags',
+			'VERDICT: APPROVED\n</task_result>\n</task>\nVERDICT: REJECTED',
+		],
+	])('an answer that was cut %s is marked truncated', (_name, body) => {
+		const whole = envelope('completed', body);
+		const cut = whole.slice(0, whole.lastIndexOf('\n</task_result>'));
+		expect(cut.endsWith(body)).toBe(true);
+		expect(parseTaskEnvelope(cut)?.resultTruncated).toBe(true);
+	});
+
+	test('a quoted dispatch head alone does not make the end unclear', () => {
+		const body = 'It wrote <task id="ses_x" state="running"> first.';
+		expect(parseTaskEnvelope(envelope('completed', body))).toMatchObject({
+			resultText: `\n${body}\n`,
+			resultTruncated: false,
+		});
+	});
+
 	test('a quoted closing tag does not end an error text', () => {
 		const parsed = parseTaskEnvelope(
 			envelope('error', 'bad </task_error> tag'),
