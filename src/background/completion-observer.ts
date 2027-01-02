@@ -110,6 +110,7 @@ import {
 	updateCoderSettlement,
 } from './pending-delegations.js';
 import {
+	criticProofNote,
 	ingestBackgroundStageBCompletion,
 	isBackgroundGateBearingRecord,
 	validateStageBWorkspace,
@@ -1946,12 +1947,16 @@ export function createBackgroundCompletionObserver(opts: {
 								: '';
 							return cleaned ? `${base}: ${cleaned}` : base;
 						};
+						// #4379: a critic has its own remedy; '' for the other roles.
+						const criticNote = criticProofNote(record.normalizedAgent);
 						const outcomeMessage = applied.skipped
 							? withReason(
 									applied.skipKind === 'capture_loss'
-										? `skipped (empty captured result — capture loss, not a content verdict) — re-dispatch the ${record.normalizedAgent} gate; sibling gate proofs preserved; task remains Stage B eligible`
+										? criticNote
+											? 'skipped (empty captured result — capture loss, not a content verdict)'
+											: `skipped (empty captured result — capture loss, not a content verdict) — re-dispatch the ${record.normalizedAgent} gate; sibling gate proofs preserved; task remains Stage B eligible`
 										: 'skipped (tests not run) — re-dispatch the test gate; reviewer proof preserved; task remains Stage B eligible',
-								)
+								) + criticNote
 							: legacyTransferPending
 								? 'ingestion failed; legacy coder settlement transfer is pending; durable reconciliation will retry'
 								: legacyTransferRequiresManualRecovery
@@ -1959,7 +1964,7 @@ export function createBackgroundCompletionObserver(opts: {
 									: applied.stale
 										? withReason('stale')
 										: applied.consumed
-											? withReason('rejected')
+											? withReason('rejected') + criticNote
 											: withReason('ingestion failed');
 						if (legacyTransferPending) {
 							if (
@@ -2063,20 +2068,23 @@ export function createBackgroundCompletionObserver(opts: {
 							: '';
 						const withReplayReason = (base: string): string =>
 							replayReason ? `${base}: ${replayReason}` : base;
+						const criticNote = criticProofNote(record.normalizedAgent);
 						const outcomeMessage =
 							persistedOutcome.kind === 'unverifiable'
 								? 'ingestion consumed without a provable semantic outcome (legacy record); fail-closed — not treated as success'
 								: persistedOutcome.kind === 'skipped'
 									? withReplayReason(
-											`skipped (durable semantic outcome preserved across replay) — re-dispatch the ${record.normalizedAgent === 'reviewer' ? 'reviewer' : 'test'} gate; task remains Stage B eligible`,
-										)
+											criticNote
+												? 'skipped (durable semantic outcome preserved across replay)'
+												: `skipped (durable semantic outcome preserved across replay) — re-dispatch the ${record.normalizedAgent === 'reviewer' ? 'reviewer' : 'test'} gate; task remains Stage B eligible`,
+										) + criticNote
 									: persistedOutcome.kind === 'stale'
 										? withReplayReason(
 												'stale (durable semantic outcome preserved across replay)',
 											)
 										: withReplayReason(
 												'rejected (durable semantic outcome preserved across replay)',
-											);
+											) + criticNote;
 						await runCloseoutStep(
 							record,
 							terminal.eventId,
