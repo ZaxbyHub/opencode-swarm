@@ -840,8 +840,8 @@ async function acquireReceiptLock(
 			await handle.close();
 			handle = undefined;
 			// #4388: a recovery takes an unreadable lock only when it is 30 seconds
-			// old. In time, no recovery can have chosen this file, and from now on it
-			// names a live owner. Otherwise it may be moved at any moment.
+			// old. In time, and with a steady clock, none can have chosen this file,
+			// and now it names a live owner. Otherwise it may be moved at any moment.
 			if (
 				inTime() &&
 				sameIdentity(await existingFileIdentity(lockPath), info)

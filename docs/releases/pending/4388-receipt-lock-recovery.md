@@ -19,7 +19,7 @@
 
 None. The first process that finds an unused lock creates the new file
 `.swarm/knowledge-receipts-v2.lock-recovery.db`. A process whose own lock file
-could not be created, or took too long, creates it too. The file is empty and
+could not be completed, or took too long, creates it too. The file is empty and
 stays there. Do not delete it while a session runs.
 
 ## Known limits
@@ -29,7 +29,7 @@ stays there. Do not delete it while a session runs.
   sessions after the update.
 - If no SQLite driver is available, if the new file cannot be used, or if the
   drive does not support file locks, the recovery works as before, without the
-  new protection.
+  new protection. Files that a crash during a recovery left behind then stay.
 - A process that is suspended during a recovery makes other receipt calls end in
   `lock_timeout` until it continues or stops.
 - The protection is for processes on one computer.

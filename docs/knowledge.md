@@ -39,7 +39,7 @@ never follow a knowledge link and never move to the hive or a cohort store.
 
 The first process that finds the receipt lock of a crashed process creates
 `knowledge-receipts-v2.lock-recovery.db`. A process whose own lock file could not
-be created, or took too long, creates it too. It is empty and stays. Do not delete
+be completed, or took too long, creates it too. It is empty and stays. Do not delete
 it while a session runs: then two processes can recover the same lock at the same
 time.
 
