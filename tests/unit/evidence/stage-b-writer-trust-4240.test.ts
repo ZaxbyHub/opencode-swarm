@@ -5,7 +5,9 @@ import * as path from 'node:path';
 import {
 	_internals as authenticatedFileInternals,
 	evidenceRecordBinding,
+	readAuthenticatedFiles,
 	readAuthenticatedRecord,
+	writeAuthenticatedFilesSync,
 	writeAuthenticatedRecord,
 } from '../../../src/evidence/authenticated-file.js';
 import { resolveHiveDataDir } from '../../../src/knowledge/hive-paths.js';
@@ -230,6 +232,88 @@ describe('Stage-B authenticated writer trust', () => {
 		fs.writeFileSync(headFile, oldHead);
 		authenticatedFileInternals.committedHeads.clear();
 		authenticatedFileInternals.liveWriteTokens.clear();
+		expect(() => readAuthenticatedRecord(binding, rel)).toThrow(/QUARANTINED/);
+	});
+
+	test('recovers synchronous staged present and absent members after restart (R32)', async () => {
+		const { dir } = tests();
+		const absentRel = '.swarm/evidence/legacy/removed.json';
+		const binding = evidenceRecordBinding(dir, {
+			phase: '1',
+			recordFamily: 'sync-stage-recovery',
+			relativePath: rel,
+		});
+		const realAppend = fs.appendFileSync;
+		const interruptAfterRegistration = spyOn(
+			fs,
+			'appendFileSync',
+		).mockImplementation(((
+			file: fs.PathOrFileDescriptor,
+			data: string | NodeJS.ArrayBufferView,
+			...args: unknown[]
+		) => {
+			if (
+				String(file).endsWith('stage-b-evidence-commit-log.jsonl') &&
+				String(data).includes('"kind":"commit"')
+			) {
+				throw new Error('simulated sync publication interruption');
+			}
+			return (realAppend as (...values: unknown[]) => void)(
+				file,
+				data,
+				...args,
+			);
+		}) as typeof fs.appendFileSync);
+		try {
+			writeAuthenticatedFilesSync(binding, [
+				{ path: rel, bytes: Buffer.from('sync-present') },
+				{ path: absentRel, bytes: null },
+			]);
+		} catch (error) {
+			expect(String(error)).toContain(
+				'simulated sync publication interruption',
+			);
+		}
+		interruptAfterRegistration.mockRestore();
+		authenticatedFileInternals.committedHeads.clear();
+		authenticatedFileInternals.liveWriteTokens.clear();
+		authenticatedFileInternals.pendingHeadTokens.clear();
+
+		const recovered = readAuthenticatedFiles(binding, [rel, absentRel]);
+		expect(recovered[0]?.bytes?.toString()).toBe('sync-present');
+		expect(recovered[1]?.bytes).toBeNull();
+	});
+
+	test('newer durable commit supersedes stale cached head in another process (R34)', async () => {
+		const { dir } = tests();
+		const binding = evidenceRecordBinding(dir, {
+			phase: '1',
+			recordFamily: 'stale-process-cache',
+			relativePath: rel,
+		});
+		await writeAuthenticatedRecord(binding, rel, Buffer.from('older'));
+		const id = authenticatedFileInternals.bindingId(binding);
+		const cachedOlder = authenticatedFileInternals.committedHeads.get(id);
+		if (!cachedOlder) throw new Error('older cache entry missing');
+		const headDir = path.join(resolveHiveDataDir(), 'stage-b-evidence-heads');
+		const headFile = fs
+			.readdirSync(headDir)
+			.map((name) => path.join(headDir, name))
+			.find(
+				(file) =>
+					JSON.parse(fs.readFileSync(file, 'utf8')).binding?.recordFamily ===
+					'stale-process-cache',
+			);
+		if (!headFile) throw new Error('head missing');
+		const olderHead = fs.readFileSync(headFile);
+		// Model a second process: it starts without this process's registry and commits.
+		authenticatedFileInternals.committedHeads.clear();
+		authenticatedFileInternals.liveWriteTokens.clear();
+		await writeAuthenticatedRecord(binding, rel, Buffer.from('newer'));
+		fs.writeFileSync(headFile, olderHead);
+		fs.writeFileSync(path.join(dir, ...rel.split('/')), 'older');
+		authenticatedFileInternals.committedHeads.set(id, cachedOlder);
+
 		expect(() => readAuthenticatedRecord(binding, rel)).toThrow(/QUARANTINED/);
 	});
 

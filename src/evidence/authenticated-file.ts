@@ -314,6 +314,38 @@ function appendCommitLog(entry: {
 	fs.appendFileSync(file, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
 }
 
+// Roll back a commit-log entry whose head installation (rename) failed, so a
+// dangling commit does not make the previously installed head look superseded.
+// The commit entry carries the head serialization (not a bare token), so match
+// on id + kind + serialized.
+function rollbackCommitLog(id: string, serialized: string): void {
+	const file = path.join(realHiveDir(), COMMIT_LOG);
+	let lines: string[];
+	try {
+		lines = fs.readFileSync(file, 'utf8').split('\n');
+	} catch {
+		return;
+	}
+	const kept = lines.filter((line) => {
+		if (!line) return true;
+		try {
+			const entry = JSON.parse(line) as {
+				id?: string;
+				kind?: string;
+				serialized?: string;
+			};
+			return !(
+				entry.id === id &&
+				entry.kind === 'commit' &&
+				entry.serialized === serialized
+			);
+		} catch {
+			return true;
+		}
+	});
+	fs.writeFileSync(file, kept.join('\n'), { mode: 0o600 });
+}
+
 function registerPendingHead(
 	id: string,
 	token: string,
@@ -357,7 +389,7 @@ function consumePendingHead(id: string, token: string): void {
 	if (pendingHeadTokens.get(id) === token) pendingHeadTokens.delete(id);
 }
 
-function hasRegisteredCommit(id: string, serialized: string): boolean {
+function latestRegisteredCommit(id: string): string | null {
 	try {
 		let latest: string | null = null;
 		for (const line of fs
@@ -376,13 +408,17 @@ function hasRegisteredCommit(id: string, serialized: string): boolean {
 				)
 					latest = entry.serialized ?? null;
 			} catch {
-				return false;
+				return null;
 			}
 		}
-		return latest === serialized;
+		return latest;
 	} catch {
-		return false;
+		return null;
 	}
+}
+
+function hasRegisteredCommit(id: string, serialized: string): boolean {
+	return latestRegisteredCommit(id) === serialized;
 }
 
 function readHead(binding: AuthenticatedFileBinding): AuthenticatedHead | null {
@@ -422,8 +458,14 @@ function readHead(binding: AuthenticatedFileBinding): AuthenticatedHead | null {
 			live !== undefined &&
 			live.token === value.transactionToken &&
 			live.serialized === serialized;
+		const latestSerialized = latestRegisteredCommit(id);
+		const liveIsNotOlder =
+			latestSerialized === null ||
+			latestSerialized === serialized ||
+			(JSON.parse(latestSerialized) as AuthenticatedHead).counter <=
+				value.counter;
 		if (
-			(!isLatestCommit && !liveTrusted) ||
+			(!isLatestCommit && (!liveTrusted || !liveIsNotOlder)) ||
 			(liveWriteTokens.size > 0 && !liveWriteTokens.has(value.transactionToken))
 		) {
 			throw new Error(
@@ -890,7 +932,17 @@ export async function writeAuthenticatedFiles(
 			liveWriteTokens.add(token);
 			const serialized = JSON.stringify(nextHead);
 			appendCommitLog({ id: bindingId(binding), kind: 'commit', serialized });
-			fs.renameSync(headStagePath(headPath(binding), token), headPath(binding));
+			try {
+				fs.renameSync(
+					headStagePath(headPath(binding), token),
+					headPath(binding),
+				);
+			} catch (error) {
+				// Installation failed: drop the dangling commit so the previously
+				// installed head does not look superseded by a head that never landed.
+				rollbackCommitLog(bindingId(binding), serialized);
+				throw error;
+			}
 			rememberCommittedHead(bindingId(binding), token, serialized);
 			consumePendingHead(bindingId(binding), token);
 		} catch (error) {
@@ -1042,7 +1094,14 @@ function commitRecordHeadBody(
 		registerPendingHead(bindingId(binding), token, serialized);
 		appendCommitLog({ id: bindingId(binding), kind: 'commit', serialized });
 		liveWriteTokens.add(token);
-		fs.renameSync(stagedHead, headPath(binding));
+		try {
+			fs.renameSync(stagedHead, headPath(binding));
+		} catch (error) {
+			// Installation failed: drop the dangling commit so the previously
+			// installed head does not look superseded by a head that never landed.
+			rollbackCommitLog(bindingId(binding), serialized);
+			throw error;
+		}
 		rememberCommittedHead(bindingId(binding), token, serialized);
 		consumePendingHead(bindingId(binding), token);
 	} finally {
@@ -1356,12 +1415,26 @@ export function writeAuthenticatedFilesSync(
 			),
 		};
 		try {
-			const serialized = JSON.stringify(nextHead);
+			const absent = files
+				.filter((file) => file.bytes === null)
+				.map((file) => file.path.replaceAll('\\', '/'));
+			const serialized = JSON.stringify({
+				...nextHead,
+				token: transactionToken,
+				absent,
+			});
 			const stagedHead = headStagePath(headPath(binding), transactionToken);
 			writeFsyncSync(stagedHead, Buffer.from(`${serialized}\n`));
 			registerPendingHead(bindingId(binding), transactionToken, serialized);
 			appendCommitLog({ id: bindingId(binding), kind: 'commit', serialized });
-			fs.renameSync(stagedHead, headPath(binding));
+			try {
+				fs.renameSync(stagedHead, headPath(binding));
+			} catch (error) {
+				// Installation failed: drop the dangling commit so the previously
+				// installed head does not look superseded by a head that never landed.
+				rollbackCommitLog(bindingId(binding), serialized);
+				throw error;
+			}
 			rememberCommittedHead(
 				bindingId(binding),
 				transactionToken,

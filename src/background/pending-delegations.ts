@@ -7739,20 +7739,20 @@ export async function recordDelegationIngestionResult(
 				if (records === null) return;
 				const current = findRecordForWrite(records, correlationId);
 				if (!current) return;
+				const requestedOutcome = options.outcome ?? 'accepted';
 				const registeredPendingOutcome =
 					success &&
 					current.ingestion?.state === 'claimed' &&
 					current.ingestion.claimToken === claimToken &&
-					options.outcome !== undefined &&
 					readRegisteredIngestionOutcome(directory, {
 						...current,
 						status: 'consumed',
 						ingestion: {
 							...current.ingestion,
 							state: 'consumed',
-							outcome: options.outcome,
+							outcome: requestedOutcome,
 						},
-					}) === options.outcome;
+					}) === requestedOutcome;
 				if (
 					registeredPendingOutcome &&
 					current.ingestion?.state === 'claimed' &&
@@ -7768,11 +7768,46 @@ export async function recordDelegationIngestionResult(
 							...current.ingestion,
 							state: 'consumed',
 							updatedAt: now,
-							outcome: options.outcome!,
+							outcome: requestedOutcome,
 						},
 						updatedAt: now,
 					};
+					const resealsSettlement =
+						recovered.coderSettlement?.state === 'settled' ||
+						recovered.coderSettlement?.state === 'preserved';
+					let priorHeadVerified = false;
+					if (resealsSettlement) {
+						const priorBinding = backgroundSettlementBinding(
+							directory,
+							current,
+						);
+						if (authenticatedHeadExists(priorBinding)) {
+							const headState = verifySettlementHeadForIngestion(
+								directory,
+								current,
+							);
+							const registeredOutcome = readRegisteredIngestionOutcome(
+								directory,
+								recovered,
+							);
+							const repairablePreIngestion =
+								headState === 'pre-ingestion' &&
+								registeredOutcome === requestedOutcome;
+							if (
+								registeredOutcome !== requestedOutcome ||
+								(headState !== 'current' && !repairablePreIngestion)
+							) {
+								throw new Error(
+									'BACKGROUND_SETTLEMENT_QUARANTINED: settlement head does not match the delegation ledger on outcome recovery',
+								);
+							}
+							priorHeadVerified = true;
+						}
+					}
 					appendRecord(directory, recovered);
+					if (resealsSettlement && priorHeadVerified) {
+						commitBackgroundSettlementHead(directory, recovered);
+					}
 					result = recovered;
 					return;
 				}
