@@ -142,9 +142,10 @@ function runGit(
 	args: string[],
 	timeoutMs = GIT_SNAPSHOT_TIMEOUT_MS,
 ): string | null {
+	const gitExecutable = _internals.resolveGitExecutable();
 	refreshSyncSpawnClock();
 	const result = _internals.spawnSync(
-		_internals.resolveGitExecutable(),
+		gitExecutable,
 		['-C', directory, ...args],
 		{
 			cwd: directory,
@@ -279,9 +280,10 @@ function runGitDetailed(
 	args: string[],
 	timeoutMs: number,
 ): GitCallResult {
+	const gitExecutable = _internals.resolveGitExecutable();
 	refreshSyncSpawnClock();
 	const result = _internals.spawnSync(
-		_internals.resolveGitExecutable(),
+		gitExecutable,
 		['-C', directory, ...args],
 		{
 			cwd: directory,
@@ -431,9 +433,10 @@ export function readGitTextAtRevision(
 	) {
 		return null;
 	}
+	const gitExecutable = _internals.resolveGitExecutable();
 	refreshSyncSpawnClock();
 	const result = _internals.spawnSync(
-		_internals.resolveGitExecutable(),
+		gitExecutable,
 		['-C', directory, 'show', `${revision}:${relativePath}`],
 		{
 			cwd: directory,

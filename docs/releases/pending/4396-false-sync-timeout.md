@@ -2,7 +2,7 @@
 
 ## What
 
-- Bun 1.3.14 on Windows gave a synchronous child process less time than its limit: it
+- Bun 1.3.13 and 1.3.14 on Windows gave a synchronous child process less time than its limit: it
   subtracted the time since the previous synchronous child process. After a pause
   longer than the limit, the call ended within milliseconds.
 - Before such a call, the plugin now starts `cmd.exe /d /c exit 0` with a limit of
@@ -21,7 +21,7 @@ call takes about 4 ms longer.
 
 ## Limits
 
-- The defect and the fix were checked on Bun 1.3.14 for Windows only. The time limit
+- The defect and the fix were checked on Bun 1.3.13 and 1.3.14 for Windows only. The time limit
   on Linux and macOS is not verified, and nothing changes there.
 - Under Node nothing changes.
 - If `cmd.exe` cannot be started, the call runs as before.

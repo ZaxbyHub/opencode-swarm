@@ -15,7 +15,8 @@
  * Anything else (another name, `['spawnSync']`, `.call`, passing it on) needs
  * an entry. Not seen: a seam with a new name that is not filled from one of
  * these names (for example a wrapper function: only its own call is checked),
- * and a name built at run time.
+ * and a name built at run time. A "follows another synchronous spawn" entry is
+ * a count: the scan does not check that the two calls are still adjacent.
  */
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -109,7 +110,8 @@ function awaitsBefore(node: ts.Node, end: number): boolean {
 
 /**
  * Whether the statement before the one that holds `call` is the refresh. A
- * function, a loop or an `await` in between runs the call later or again.
+ * function, a loop or an `await` in between runs the call later or again, and
+ * an `if` without braces may run other work in its condition first.
  */
 function isRefreshed(call: ts.Node): boolean {
 	let node = call;
@@ -127,7 +129,11 @@ function isRefreshed(call: ts.Node): boolean {
 				!awaitsBefore(node, call.pos)
 			);
 		}
-		if (ts.isFunctionLike(parent) || ts.isIterationStatement(parent, false)) {
+		if (
+			ts.isFunctionLike(parent) ||
+			ts.isIterationStatement(parent, false) ||
+			ts.isIfStatement(parent)
+		) {
 			return false;
 		}
 		node = parent;
@@ -231,7 +237,7 @@ describe('synchronous spawns and the clock refresh (#4396)', () => {
 			counts,
 			'Call refreshSyncSpawnClock() directly before each sync spawn, as its own statement, or list the site with a reason in EXEMPT.',
 		).toEqual(expected);
-	});
+	}, 60_000);
 
 	test('the scan sees a call without a refresh directly before it', () => {
 		const text = `
@@ -269,6 +275,7 @@ describe('synchronous spawns and the clock refresh (#4396)', () => {
 		['an unbraced loop', 'for (const f of files) spawnSync(f);'],
 		['an await before it', 'const r = [await wait(), spawnSync("git")];'],
 		['a switch case', 'switch (x) { case 1: spawnSync("git"); }'],
+		['an unbraced if', 'if (slow()) spawnSync("git");'],
 	])('the scan does not count a refresh before %s', (_name, statement) => {
 		const text = `refreshSyncSpawnClock();\n${statement}`;
 

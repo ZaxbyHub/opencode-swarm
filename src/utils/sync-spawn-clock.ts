@@ -1,10 +1,10 @@
 /**
- * Bun 1.3.14 on Windows subtracts the whole time since the last synchronous
- * spawn from the time limit of the next one. A call after a pause gets less
- * than its limit, and after a pause longer than the limit it is ended within
- * milliseconds (#4396). Call `refreshSyncSpawnClock()` directly before every
- * synchronous child process with a limit. A call that directly follows another
- * synchronous spawn has its full limit without it.
+ * Bun 1.3.13 and 1.3.14 on Windows subtract the whole time since the last
+ * synchronous spawn from the time limit of the next one. A call after a pause
+ * gets less than its limit, and after a pause longer than the limit it is ended
+ * within milliseconds (#4396). Call `refreshSyncSpawnClock()` directly before
+ * every synchronous child process with a limit. A call that directly follows
+ * another synchronous spawn has its full limit without it.
  *
  * The refresh must start a process. A spawn with a `cwd` that is not a
  * directory starts none and repairs only a pause shorter than the limit of the
@@ -12,9 +12,9 @@
  * ends the process at once, so the refresh does not wait for it (about 4 ms
  * instead of the full run).
  *
- * Remove this helper when the lowest supported Bun version no longer shortens
- * the limit on Windows: `workspace-snapshot-false-timeout.test.ts` then passes
- * without the refresh.
+ * Remove this helper when no supported Bun version shortens the limit on Windows
+ * any more: `workspace-snapshot-false-timeout.test.ts` then passes without the
+ * refresh on each of them.
  */
 
 import { spawnSync } from 'node:child_process';

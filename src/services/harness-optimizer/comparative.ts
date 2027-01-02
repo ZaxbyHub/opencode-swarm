@@ -97,8 +97,9 @@ export function computeArmStreamDigest(args: {
 }
 
 function resolveHeadCommit(projectRoot: string): string {
+	const gitExecutable = resolveGitExecutable();
 	refreshSyncSpawnClock();
-	return execFileSync(resolveGitExecutable(), ['rev-parse', 'HEAD'], {
+	return execFileSync(gitExecutable, ['rev-parse', 'HEAD'], {
 		cwd: projectRoot,
 		timeout: 30_000,
 		stdio: ['ignore', 'pipe', 'ignore'],

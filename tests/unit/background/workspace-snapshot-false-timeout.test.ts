@@ -44,7 +44,11 @@ function gitTakes(ms: number): { calls: number } {
 
 /** No synchronous spawn for `ms`, counted from now. */
 function pauseAfterSpawn(ms: number): void {
-	spawnSync(process.execPath, ['--version'], { stdio: 'ignore' });
+	// A large limit: the defect cannot shorten it enough to end this spawn.
+	spawnSync(process.execPath, ['--version'], {
+		stdio: 'ignore',
+		timeout: 600_000,
+	});
 	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
@@ -52,8 +56,10 @@ describe.skipIf(process.platform !== 'win32')(
 	'workspace snapshot: the limit after a pause',
 	() => {
 		test('is full after a pause shorter than the limit', () => {
-			const seen = gitTakes(1000);
-			pauseAfterSpawn(2500);
+			// Without the refresh 200 ms of the 3 s are left; with it the child
+			// has 2.3 s for its start.
+			const seen = gitTakes(700);
+			pauseAfterSpawn(2800);
 
 			expect(resolveCurrentGitHead('.')).toBe(HEAD);
 			expect(seen.calls).toBe(1);

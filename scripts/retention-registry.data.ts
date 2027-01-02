@@ -1027,11 +1027,11 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/background/workspace-snapshot.ts'],
 		writerCitations: [
-			'src/background/workspace-snapshot.ts:2481 captureWorkspaceSnapshotAsync — async twin persist path: after a successful capture the content digest is written to the .swarm-contained marker (:2493-2501)',
-			'src/background/workspace-snapshot.ts:2494 atomicWriteSwarmFile — validateSwarmPath(SNAPSHOT_DIGEST_MARKER_FILENAME)-contained atomic temp+rename; advisory by contract, a containment rejection or write failure never fails the capture (:2494-2495)',
+			'src/background/workspace-snapshot.ts:2484 captureWorkspaceSnapshotAsync — async twin persist path: after a successful capture the content digest is written to the .swarm-contained marker (:2496-2504)',
+			'src/background/workspace-snapshot.ts:2497 atomicWriteSwarmFile — validateSwarmPath(SNAPSHOT_DIGEST_MARKER_FILENAME)-contained atomic temp+rename; advisory by contract, a containment rejection or write failure never fails the capture (:2497-2498)',
 		],
 		readerCitations: [
-			'src/background/workspace-snapshot.ts:2516 shouldSkipSnapshot — single readFileSync of the marker, trim + exact compare; missing/malformed marker or candidate digest fails open to false (a skip can never suppress a capture)',
+			'src/background/workspace-snapshot.ts:2519 shouldSkipSnapshot — single readFileSync of the marker, trim + exact compare; missing/malformed marker or candidate digest fails open to false (a skip can never suppress a capture)',
 		],
 		schemaVersion: 'none — single sha256 hex line (64 lowercase hex chars + trailing newline)',
 		stateClass: 'derived-rebuildable',
@@ -1039,9 +1039,9 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		writeLimits: {
 			bound: 'ONE fixed-shape advisory marker per project root — 65 bytes (64-char sha256 hex + newline), atomically overwritten per capture; the write is skipped entirely whenever the digest is unchanged, so footprint is constant regardless of capture frequency',
 			scope: 'global',
-			citation: 'src/background/workspace-snapshot.ts:2493-2501',
+			citation: 'src/background/workspace-snapshot.ts:2496-2504',
 		},
-		readBound: { pattern: 'line-bounded', bound: 'single 65-byte marker read once per capture', sync: true, citation: 'src/background/workspace-snapshot.ts:2516-2530' },
+		readBound: { pattern: 'line-bounded', bound: 'single 65-byte marker read once per capture', sync: true, citation: 'src/background/workspace-snapshot.ts:2519-2533' },
 		lockModel: 'none — advisory marker; atomic temp+rename makes concurrent captures last-writer-wins and a raced stale value costs one redundant capture at worst',
 		crashBehavior: 'atomic temp+rename; a torn or lost marker fails open (shouldSkipSnapshot false) and the next capture rewrites it — the marker is advisory, never authoritative state',
 		closePolicy: 'archived then cleaned by /swarm close — the marker is a member of both ARCHIVE_ARTIFACTS and ACTIVE_STATE_TO_CLEAN (close.ts), so close preserves a copy in the archive and removes the live file',
@@ -1054,7 +1054,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		owner: '#2472',
 		disposition: {
 			kind: 'not-a-defect',
-			proof: 'Single fixed-shape 65-byte advisory marker, atomically overwritten per capture and skipped entirely when the content digest is unchanged; a missing, torn, or stale marker costs exactly one redundant capture because shouldSkipSnapshot fails open — constant footprint, no accumulation vector (src/background/workspace-snapshot.ts:2493-2501,2494-2508).',
+			proof: 'Single fixed-shape 65-byte advisory marker, atomically overwritten per capture and skipped entirely when the content digest is unchanged; a missing, torn, or stale marker costs exactly one redundant capture because shouldSkipSnapshot fails open — constant footprint, no accumulation vector (src/background/workspace-snapshot.ts:2496-2504,2497-2511).',
 		},
 	},
 	{
@@ -1775,7 +1775,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		pathGrammar: '.swarm/evidence/attestations.jsonl (+ attestation_rejected events in events.jsonl)',
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/hooks/guardrails/file-authority.ts'],
-		writerCitations: ['src/hooks/guardrails/file-authority.ts:124 recordAttestation — appendFile :131; :137 validateAndRecordAttestation (rejections → events.jsonl :157)'],
+		writerCitations: ['src/hooks/guardrails/file-authority.ts:129 recordAttestation — appendFile :136; :142 validateAndRecordAttestation (rejections → events.jsonl :159)'],
 		readerCitations: ['write-only in production (no reader found — audit trail)'],
 		schemaVersion: 'none',
 		stateClass: 'governed-content',
@@ -2199,7 +2199,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		privacyClass: 'content',
 		writeLimits: { bound: 'bounded export set; checkpoints.json FIFO 20 default (checkpoint.max_retention)', scope: 'global', citation: 'src/tools/checkpoint.ts:257,294,327' },
 		readBound: { pattern: 'full-file', bound: 'single checkpoint document / ≤20-entry log', sync: true, citation: 'src/tools/checkpoint.ts:214; src/plan/checkpoint.ts:90-119' },
-		lockModel: 'withCheckpointMutationLock (proper-lockfile on checkpoints.json, tools/checkpoint.ts:901-926)',
+		lockModel: 'withCheckpointMutationLock (proper-lockfile on checkpoints.json, tools/checkpoint.ts:903-1002)',
 		crashBehavior: 'temp+rename; git commit precedes checkpoint recording',
 		closePolicy: 'archived + removed from all three locations (src/commands/close/clean-stage.ts:450-477)',
 		resetPolicy: 'close removes',

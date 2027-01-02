@@ -188,7 +188,11 @@ export async function computeSemanticClassifications(
 						cwd: directory,
 						encoding: 'utf-8',
 						stdio: ['ignore', 'pipe', 'pipe'],
-						timeout: Math.min(MAX_GIT_SHOW_TIMEOUT_MS, remainingMs),
+						// Read the clock again: the refresh takes time.
+						timeout: Math.max(
+							1,
+							Math.min(MAX_GIT_SHOW_TIMEOUT_MS, analysisDeadline - Date.now()),
+						),
 						maxBuffer: MAX_BYTES_FOR_AST,
 					});
 				} catch {

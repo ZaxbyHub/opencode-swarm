@@ -432,9 +432,10 @@ export function getLinkedGitWorktrees(dir: string): string[] {
 
 	const worktrees: string[] = [];
 	try {
+		const gitExecutable = resolveGitExecutable();
 		refreshSyncSpawnClock();
 		const output = execFileSync(
-			resolveGitExecutable(),
+			gitExecutable,
 			['worktree', 'list', '--porcelain'],
 			{
 				cwd: dir,
