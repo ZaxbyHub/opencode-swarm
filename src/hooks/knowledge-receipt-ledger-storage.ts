@@ -118,8 +118,11 @@ export function resolveReceiptLedgerPaths(
 			'knowledge-receipts-v2-quarantine.json',
 		),
 		lockTarget: validateSwarmPath(root, 'knowledge-receipts-v2.lock'),
-		recoveryRight: validateSwarmPath(
+		// Not validated here: a link at this name must not fail a receipt call.
+		// `takeRecoveryRight` refuses it.
+		recoveryRight: path.join(
 			root,
+			'.swarm',
 			'knowledge-receipts-v2.lock-recovery.db',
 		),
 		legacyEvents: validateSwarmPath(root, 'knowledge-events.jsonl'),
@@ -763,23 +766,26 @@ async function putBackLock(
 
 /**
  * #4388: a process that dies during a recovery can leave its claimed file. The
- * caller holds the receipt lock. Released versions, and this version without a
- * usable right, use these files without the right: for those the age counts from
- * the rename (ctime). The file of a live owner stays, because it can be put back.
- * A failure here must not fail a receipt call: the next call tries again.
+ * caller holds the receipt lock. This cleanup runs only with the recovery right.
+ * But a recovery of a released version, or of a process without a usable right,
+ * can use its claimed file without the right: for those the age counts from the
+ * rename (ctime). The file of a live owner stays, because it can be put back. A
+ * failure here must not fail a receipt call: the next call tries again.
  */
 async function removeRecoveryLeftovers(
 	paths: ReceiptLedgerPaths,
 ): Promise<void> {
 	const names = fs
 		.readdirSync(paths.swarmDir)
-		.filter((name) => RECOVERY_LEFTOVER_PATTERN.test(name))
-		.slice(0, MAX_LEFTOVERS_PER_CALL);
+		.filter((name) => RECOVERY_LEFTOVER_PATTERN.test(name));
 	if (names.length === 0) return;
 	const right = takeRecoveryRight(paths, performance.now());
 	if (!right) return;
+	let deleted = 0;
 	try {
 		for (const name of right.held ? names : []) {
+			// Files that must stay do not count, or they could hide the others.
+			if (deleted >= MAX_LEFTOVERS_PER_CALL) break;
 			const leftover = path.join(paths.swarmDir, name);
 			try {
 				const info = await _internals.stat(leftover);
@@ -788,6 +794,7 @@ async function removeRecoveryLeftovers(
 				const owner = await readLockOwner(leftover, paths.root);
 				if (owner && (await _internals.isProcessAlive(owner.pid))) continue;
 				await _internals.rm(leftover, { force: true });
+				deleted += 1;
 			} catch {
 				// See above. The other files still get their turn.
 			}

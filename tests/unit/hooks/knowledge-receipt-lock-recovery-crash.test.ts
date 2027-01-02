@@ -228,6 +228,21 @@ describe('receipt lock recovery: the recovery right (#4388)', () => {
 		},
 	);
 
+	test('a link to an existing place outside does not stop a receipt call', async () => {
+		const project = lockProject();
+		const { directory, paths } = project;
+		_internals.lockTimeoutMs = 2_000;
+		const outside = path.join(directory, 'outside');
+		fs.mkdirSync(outside);
+		// A junction needs no special right on Windows. Elsewhere it is a link.
+		fs.symlinkSync(outside, path.join(paths.swarmDir, RIGHT), 'junction');
+		expect(await next(project)).toBe('next');
+		writeOwner(paths, 'dead-owner', DEAD_PID);
+		expect(await next(project)).toBe('next');
+		expect(fs.readdirSync(outside)).toEqual([]);
+		expect(listing(paths)).toEqual([RIGHT]);
+	});
+
 	for (const kind of ['folder', 'other content'] as const) {
 		test(`a right file that cannot be used does not stop the recovery (${kind})`, async () => {
 			const project = lockProject();
@@ -299,7 +314,28 @@ describe('receipt lock recovery: files of a crash (#4388)', () => {
 		expect(listing(paths)).toEqual([RIGHT, live, user].sort());
 	});
 
-	test('one call looks at no more than 16 leftovers', async () => {
+	test('files that must stay do not hide the others', async () => {
+		const project = lockProject();
+		const { paths } = project;
+		const keep: string[] = [];
+		for (let i = 0; i < 32; i++) {
+			const id = String(i).padStart(12, '0');
+			const name = `${LOCK}.00000000-0000-4000-8000-${id}.recovering`;
+			const live = i < 16;
+			if (live) keep.push(name);
+			writeOwner(
+				paths,
+				'owner',
+				live ? process.pid : DEAD_PID,
+				path.join(paths.swarmDir, name),
+			);
+		}
+		_internals.uninitializedLockStaleMs = 0;
+		await next(project);
+		expect(listing(paths)).toEqual([RIGHT, ...keep].sort());
+	});
+
+	test('one call deletes no more than 16 leftovers', async () => {
 		const project = lockProject();
 		const { paths } = project;
 		for (let i = 0; i < 20; i++) {
