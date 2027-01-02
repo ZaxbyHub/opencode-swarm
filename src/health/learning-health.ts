@@ -208,7 +208,7 @@ export const LEARNING_HEALTH_ALARM_CONFIG = Object.freeze({
 		severity: 'warning' as LearningHealthSeverity,
 		// Gap-2 (terminal 'applied' → authoritative closure) opens only after the
 		// application gate's own staleness horizon (DEFAULT_GATE_STALENESS_MS =
-		// 600_000, src/hooks/knowledge-application-gate.ts:93) — we never raise
+		// 600_000, src/hooks/knowledge-application-gate.ts:100) — we never raise
 		// before the system itself would have escalated.
 		gap2StalenessMs: 600_000,
 	}),

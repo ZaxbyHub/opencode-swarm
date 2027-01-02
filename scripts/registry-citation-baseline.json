@@ -93,13 +93,6 @@
 			"note": "Pre-existing debt, not approved drift: \"persistReportJson\" exists in src/commands/coupling.ts but not inside src/commands/coupling.ts:153 (epic-turbo-state.writerCitations[2])."
 		},
 		{
-			"rowId": "knowledge-application-legacy",
-			"file": "src/hooks/knowledge-application-gate.ts",
-			"identifier": "knowledgeApplicationTransformScan",
-			"kind": "out-of-range",
-			"note": "Pre-existing debt, not approved drift: \"knowledgeApplicationTransformScan\" exists in src/hooks/knowledge-application-gate.ts but not inside src/hooks/knowledge-application-gate.ts:418 (knowledge-application-legacy.writerCitations[1])."
-		},
-		{
 			"rowId": "memory-sqlite",
 			"file": "src/memory/sqlite-provider.ts",
 			"identifier": "appendOutcome",

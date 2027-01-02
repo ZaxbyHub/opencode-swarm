@@ -7,6 +7,7 @@ import {
 } from '../config/schema.js';
 import { observeReceiptTransition } from '../health/learning-health';
 import { sanitizeDiagnosticText } from '../scope/path-identity.js';
+import { directiveResolution } from './directive-resolution.js';
 import { extractPhaseIdFromLabel } from './extractors.js';
 import {
 	type ArchiveCodec,
@@ -255,6 +256,23 @@ export interface ReceiptRepairUncertainty {
 	salvage_through_hash: string;
 }
 
+/**
+ * The audit of a repair block that the architect ended without its recall,
+ * because the session of the block has ended (#4386).
+ */
+export interface RepairBlockRelease {
+	release_id: string;
+	released_at: string;
+	/** The session that released the block. */
+	released_by: string;
+	reason: string;
+	/** What showed that the session has ended. */
+	evidence: string;
+	session_id: string;
+	phase: string;
+	repair_id: string;
+}
+
 export type ReceiptExposureKind =
 	| 'architect_directive'
 	| 'delegate_directive'
@@ -334,6 +352,11 @@ interface JournalRecord {
 	 * payload key as corruption.
 	 */
 	session_parents?: Record<string, string | null>;
+	/**
+	 * Releases of repair blocks (#4386): one on the record that ends the block,
+	 * and the newest ones on a checkpoint. On the envelope for the same reason.
+	 */
+	repair_releases?: RepairBlockRelease[];
 	hash: string;
 }
 
@@ -354,6 +377,8 @@ interface LedgerState {
 	legacyUnverifiableTraceIds: Set<string>;
 	phaseLifecycle: Map<string, PhaseLifecycle>;
 	repairUncertainties: Map<string, ReceiptRepairUncertainty>;
+	/** See `JournalRecord.repair_releases`. Oldest first. */
+	repairReleases: RepairBlockRelease[];
 	/** See `JournalRecord.session_parents`. */
 	sessionParents: Map<string, string | null>;
 	/** Built when a new child needs it; undefined after a row can have closed. */
@@ -382,9 +407,17 @@ export type ReceiptUnavailable = {
 	uncertainty: string;
 	/** The journal is at a size limit; `detail` names the step that frees space. */
 	journal_full?: true;
+	/** A repair block refuses; `detail` names its session, its phase and the way out. */
+	repair_block?: true;
 };
 
 class ReceiptJournalFullError extends ReceiptStoreError {
+	constructor(message: string) {
+		super('receipt_policy_rejected', message);
+	}
+}
+
+class ReceiptRepairBlockError extends ReceiptStoreError {
 	constructor(message: string) {
 		super('receipt_policy_rejected', message);
 	}
@@ -442,10 +475,21 @@ const MAX_LEGACY_BYTES = 32 * 1024 * 1024;
 const DEFAULT_RECEIPT_GRACE_DAYS = 7;
 /** Longest list of dropped scopes that a repair reports. */
 const MAX_DROPPED_SCOPES = 20;
+/** A repair that needs more blocks than this for dropped directives refuses. */
+const MAX_REPAIR_BLOCKS = 5_000;
+/** Releases of repair blocks that the journal keeps, the newest ones. */
+const MAX_REPAIR_RELEASES = 200;
+const MAX_RELEASE_REASON_CHARS = 500;
+/** A session that did nothing for this long counts as ended. */
+const SESSION_ENDED_IDLE_MS = 7 * 86_400_000;
+/** Blocks that one text or result names. */
+const MAX_NAMED_BLOCKS = 5;
 /** Children beyond this get no parent, so their critical rows stay live. */
 const MAX_SESSION_PARENTS = 1_000;
 /** Event id prefix of a phase close that a parent session made for a child. */
 const PARENT_CLOSE_PREFIX = 'parent-close:';
+/** Event id prefix of the record that releases a repair block. */
+const BLOCK_RELEASE_PREFIX = 'repair-release:';
 const keyOf = (traceId: string, entryId: string): string =>
 	`${traceId.length}:${traceId}${entryId}`;
 const emptyKeyOf = (traceId: string, sessionId: string): string =>
@@ -711,6 +755,7 @@ function emptyState(
 		legacyUnverifiableTraceIds: new Set(),
 		phaseLifecycle: new Map(),
 		repairUncertainties: new Map(),
+		repairReleases: [],
 		sessionParents: new Map(),
 		auditTail: [],
 		archiveCommitments: { segments: [] },
@@ -941,6 +986,23 @@ function parseRepairUncertainty(
 	};
 }
 
+function parseBlockReleases(value: unknown): RepairBlockRelease[] {
+	return (Array.isArray(value) ? value : []).filter(
+		(item): item is RepairBlockRelease =>
+			isPlainRecord(item) &&
+			[
+				item.release_id,
+				item.released_at,
+				item.released_by,
+				item.reason,
+				item.evidence,
+				item.session_id,
+				item.phase,
+				item.repair_id,
+			].every((field) => typeof field === 'string'),
+	);
+}
+
 function parseMembership(value: unknown): ReceiptMembership | null {
 	if (!isPlainRecord(value)) return null;
 	if (
@@ -1120,6 +1182,8 @@ interface ArchiveDerived {
 	lifecycles: PhaseLifecycle[];
 	/** Sessions with a row that only an architect session gets. */
 	architectSessions: Set<string>;
+	/** The newest time in the rows of each session, in milliseconds. */
+	lastActive: Map<string, number>;
 }
 
 type ReceiptArchives = LoadedArchives<ArchiveSummary, ArchiveDerived>;
@@ -1362,6 +1426,25 @@ function isAnswered(membership: ReceiptMembership): boolean {
 	);
 }
 
+/** The newest time at which a row shows that its session did something. */
+function lastActiveMs(summary: ArchiveSummary): number {
+	const times = isMembershipSummary(summary)
+		? [
+				summary.committed_at,
+				summary.terminal?.committed_at,
+				summary.application_marker?.committed_at,
+				summary.gate_release?.committed_at,
+			]
+		: summary.summary_kind === 'empty_trace'
+			? [summary.committed_at]
+			: [
+					summary.intent_at,
+					// The parent made this close, not the session.
+					isClosedByParent(summary) ? undefined : summary.closed_at,
+				];
+	return Math.max(0, ...times.map((time) => (time ? Date.parse(time) : 0)));
+}
+
 function parseArchiveSummary(value: unknown): ArchiveSummary | null {
 	if (isPlainRecord(value) && value.summary_kind === 'phase_lifecycle') {
 		const { summary_kind: _kind, ...rest } = value;
@@ -1411,8 +1494,16 @@ const archiveCodec: ArchiveCodec<ArchiveSummary, ArchiveDerived> = {
 		hasV2Rows: false,
 		unansweredTraces: new Map(),
 		architectSessions: new Set(),
+		lastActive: new Map(),
 	}),
 	derive: (derived, summary) => {
+		derived.lastActive.set(
+			summary.session_id,
+			Math.max(
+				derived.lastActive.get(summary.session_id) ?? 0,
+				lastActiveMs(summary),
+			),
+		);
 		if (!isMembershipSummary(summary)) {
 			if (summary.summary_kind === 'phase_lifecycle') {
 				const { summary_kind: _kind, ...lifecycle } = summary;
@@ -1720,6 +1811,14 @@ function applyRecord(state: LedgerState, record: JournalRecord): void {
 		([child, parent]) =>
 			[child, typeof parent === 'string' && parent ? parent : null] as const,
 	);
+	const releases = parseBlockReleases(record.repair_releases);
+	if (releases.length > 0 || record.kind === 'checkpoint') {
+		state.repairReleases = (
+			record.kind === 'checkpoint'
+				? releases
+				: [...state.repairReleases, ...releases]
+		).slice(-_internals.maxRepairReleases);
+	}
 	if (record.kind === 'checkpoint') {
 		applyRecordPayload(state, record);
 		state.sessionParents = new Map(
@@ -2535,6 +2634,7 @@ function makeRecord(
 	payload: Record<string, unknown>,
 	eventId: string = randomUUID(),
 	sessionParents: ReadonlyMap<string, string | null> = new Map(),
+	repairReleases: readonly RepairBlockRelease[] = [],
 ): JournalRecord {
 	const withoutHash = {
 		schema_version: RECEIPT_SCHEMA_VERSION as 2,
@@ -2547,6 +2647,9 @@ function makeRecord(
 		payload,
 		...(sessionParents.size > 0
 			? { session_parents: Object.fromEntries(sessionParents) }
+			: {}),
+		...(repairReleases.length > 0
+			? { repair_releases: [...repairReleases] }
 			: {}),
 	};
 	return { ...withoutHash, hash: receiptRecordHash(withoutHash) };
@@ -2805,6 +2908,9 @@ function unavailable(error: unknown): ReceiptUnavailable {
 			...(error instanceof ReceiptJournalFullError
 				? { journal_full: true as const }
 				: {}),
+			...(error instanceof ReceiptRepairBlockError
+				? { repair_block: true as const }
+				: {}),
 		};
 	const detail = error instanceof Error ? error.message : String(error);
 	return { ok: false, code: 'store_unavailable', detail, uncertainty: detail };
@@ -2967,7 +3073,13 @@ async function ensureCutoverLocked(
 					});
 				}
 				if (!traceUnverifiable) {
-					imported.push(...traceMemberships);
+					// A repair can come before the cutover, and the rows it keeps are newer.
+					imported.push(
+						...traceMemberships.filter(
+							(row) =>
+								!state.memberships.has(keyOf(row.trace_id, row.entry_id)),
+						),
+					);
 				}
 			}
 			for (const traceId of observedTraceIds) {
@@ -3071,6 +3183,9 @@ function overlappingRepairUncertainties(
 		? (filters.phase_id ?? receiptFilingPhaseId(filters.phase ?? ''))
 		: undefined;
 	return [...state.repairUncertainties.values()].filter((uncertainty) => {
+		if (filters.session_id && filters.session_id !== uncertainty.session_id) {
+			return false;
+		}
 		if (
 			filters.phase &&
 			filters.phase !== uncertainty.phase &&
@@ -3079,28 +3194,25 @@ function overlappingRepairUncertainties(
 		) {
 			return false;
 		}
-		if (filters.session_id && filters.session_id !== uncertainty.session_id) {
-			return false;
-		}
 		return true;
 	});
 }
 
-function repairUncertaintyUnavailable(
+function repairBlockError(
 	uncertainties: ReceiptRepairUncertainty[],
-): ReceiptUnavailable {
+): ReceiptRepairBlockError {
 	const scoped = uncertainties
-		.map((uncertainty) => `${uncertainty.session_id}/${uncertainty.phase}`)
+		.slice(0, MAX_NAMED_BLOCKS)
+		.map(
+			({ session_id, phase }) => `${scopeText(session_id)}/${scopeText(phase)}`,
+		)
 		.join(', ');
-	const detail = `receipt authority pending re-evaluation for repaired phase/session scope: ${scoped}`;
+	const others = uncertainties.length - MAX_NAMED_BLOCKS;
 	// #3767: pending re-evaluation is a deterministic policy state, not store
 	// unavailability — the block clears only via the repair re-evaluation flow.
-	return {
-		ok: false,
-		code: 'receipt_policy_rejected',
-		detail,
-		uncertainty: detail,
-	};
+	return new ReceiptRepairBlockError(
+		`receipt authority pending re-evaluation for repaired phase/session scope: ${scoped}${others > 0 ? ` and ${others} more` : ''}. In each of these sessions, as architect, run repair_knowledge_receipt_ledger for the phase and then the knowledge_recall that it names`,
+	);
 }
 
 function hasAuthoritativeEventId(state: LedgerState, eventId: string): boolean {
@@ -3257,6 +3369,7 @@ function makeCheckpoint(
 		buildCheckpointPayload(state, commitments),
 		undefined,
 		state.sessionParents,
+		state.repairReleases,
 	);
 }
 
@@ -3321,7 +3434,7 @@ async function commitExposure(
 	await appendRecords(paths, state, [...rows, cleared]);
 }
 
-/** A phase of a session whose critical receipts a repair dropped. */
+/** A phase of a session that needs a repair block, because of dropped records. */
 export interface DroppedScope {
 	session_id: string;
 	phase: string;
@@ -3329,25 +3442,23 @@ export interface DroppedScope {
 
 interface SalvagedReceiptJournal {
 	state: LedgerState;
-	dropped_scopes: DroppedScope[];
+	/** The records after the valid prefix that are intact themselves. */
+	dropped: Iterable<JournalRecord>;
 	corruption_detail: string;
 	salvage_through_seq: number;
 	salvage_through_hash: string;
 }
 
 /**
- * Sessions and phases with critical receipts in dropped lines, also in the first
- * one when only its place in the chain is wrong. The chain is broken there, so
- * only lines with a valid hash and payload of their own count, and nothing but
- * the report of a repair may use the result. A repeated line can hold receipts
- * that the repair kept; those are not dropped.
+ * The intact records of the dropped lines, also the first one when only its
+ * place in the chain is wrong. The chain is broken there, so a line counts only
+ * with a valid hash and payload of its own. A repeated line counts once.
  */
-function findDroppedScopes(
+function* intactRecords(
 	lines: readonly Buffer[],
 	decoder: TextDecoder,
-	kept: ReadonlyMap<string, ReceiptMembership>,
-): DroppedScope[] {
-	const scopes = new Map<string, DroppedScope>();
+	seen: Set<string>,
+): Iterable<JournalRecord> {
 	for (const line of lines) {
 		let record: JournalRecord;
 		try {
@@ -3359,28 +3470,220 @@ function findDroppedScopes(
 		} catch {
 			continue;
 		}
-		const { memberships } = record.payload;
-		for (const value of Array.isArray(memberships) ? memberships : []) {
-			const row = parseMembership(value);
-			if (
-				!row ||
-				!isGateRow(row) ||
-				kept.has(keyOf(row.trace_id, row.entry_id))
-			)
-				continue;
-			const scope = {
-				session_id: scopeText(row.session_id),
-				phase: scopeText(
-					row.phase ??
-						(row.phase_id === undefined ? 'none' : `Phase ${row.phase_id}`),
-				),
-			};
-			scopes.set(JSON.stringify(scope), scope);
-			if (scopes.size >= MAX_DROPPED_SCOPES) return [...scopes.values()];
+		if (seen.has(record.hash)) continue;
+		seen.add(record.hash);
+		yield record;
+	}
+}
+
+/**
+ * Apply a dropped record to a state that shows the store before the damage. Two
+ * histories can be mixed there, so no row that is known is replaced, and a
+ * checkpoint only adds what it holds.
+ */
+function replayDropped(state: LedgerState, record: JournalRecord): void {
+	const { memberships, phase_lifecycle, repair_uncertainties } = record.payload;
+	if (!Array.isArray(memberships)) {
+		applyRecord(state, record);
+		return;
+	}
+	const isCheckpoint = record.kind === 'checkpoint';
+	applyRecord(state, {
+		...record,
+		kind: isCheckpoint ? 'membership_committed' : record.kind,
+		payload: {
+			memberships: memberships.filter((value) => {
+				const row = parseMembership(value);
+				const known =
+					row && state.memberships.get(keyOf(row.trace_id, row.entry_id));
+				return (
+					!known || (row?.archive_revision ?? 0) > (known.archive_revision ?? 0)
+				);
+			}),
+		},
+	});
+	if (!isCheckpoint) return;
+	for (const value of phase_lifecycle as unknown[]) {
+		const row = parsePhaseLifecycle(value);
+		if (!row) continue;
+		const key = phaseLifecycleKey(row.phase, row.session_id, row.task_id);
+		if (!state.phaseLifecycle.has(key)) state.phaseLifecycle.set(key, row);
+	}
+	for (const value of repair_uncertainties as unknown[]) {
+		const block = parseRepairUncertainty(value);
+		if (!block) continue;
+		const key = repairUncertaintyKey(block.phase, block.session_id);
+		if (!state.repairUncertainties.has(key)) {
+			state.repairUncertainties.set(key, block);
 		}
 	}
-	return [...scopes.values()];
 }
+
+/**
+ * A replayed row with the answer that counts. Dropped lines can be from an old
+ * copy of the journal, and they never replace a newer answer that is kept. Only an
+ * authorized transition replaces an answer, so a kept one always wins. Else the
+ * later answer counts.
+ */
+function withKeptAnswer(
+	row: ReceiptMembership,
+	kept: ReceiptMembership | undefined,
+): ReceiptMembership {
+	const { terminal } = row;
+	if (!terminal || !kept?.terminal) return row;
+	const keptWins =
+		kept.terminal.authorized_transition !== undefined ||
+		kept.terminal.committed_at > terminal.committed_at;
+	return keptWins ? { ...row, terminal: kept.terminal } : row;
+}
+
+/** A session with open critical directives that name no phase number. */
+type UnnumberedScope = Omit<DroppedScope, 'phase'> & { phase?: string };
+
+/**
+ * The sessions and phases with an open critical directive that the repair
+ * dropped, in whole or only its last answer. `before` is the store before the
+ * damage, as far as it can be read, and `kept` is what the repair keeps.
+ *
+ * `numbered` are those whose phase close waited for it, so they need a block. A
+ * close belongs to one task, but a block covers the whole phase. So this looks at
+ * each row, and one open directive of any task is enough. No phase close waits
+ * for `unnumbered` ones, because phase_complete asks with a number. Lane children
+ * close no phase, so they are in neither list.
+ *
+ * `violations` are the dropped receipts of `numbered` phases whose current answer
+ * is a violation without a later `applied`. An older `applied` can be in the kept
+ * part, and it must not count as the answer to them.
+ */
+function openDroppedScopes(
+	before: LedgerState,
+	kept: LedgerState,
+): {
+	numbered: DroppedScope[];
+	unnumbered: UnnumberedScope[];
+	violations: Set<ReceiptMembership>;
+} {
+	const scopes = new Map<
+		string,
+		UnnumberedScope & {
+			id?: number;
+			directives: Map<string, ReceiptMembership[]>;
+		}
+	>();
+	for (const replayed of before.memberships.values()) {
+		if (!isGateRow(replayed)) continue;
+		// Only settled receipts go to an archive file, so this is an old copy of one.
+		const archived = before.archives?.views.some(
+			(view) =>
+				(view.revisions.get(archiveKey(replayed)) ?? -1) >=
+				(replayed.archive_revision ?? 0),
+		);
+		if (archived) continue;
+		const row = withKeptAnswer(
+			replayed,
+			kept.memberships.get(keyOf(replayed.trace_id, replayed.entry_id)),
+		);
+		// A close finds a row by its phase number or by its label, and the two can
+		// name different phases.
+		const labelId = extractPhaseIdFromLabel(row.phase);
+		const ids = [row.phase_id ?? labelId];
+		if (labelId !== undefined && labelId !== ids[0]) ids.push(labelId);
+		for (const id of ids) {
+			const key = JSON.stringify([row.session_id, id ?? [row.phase]]);
+			const scope = scopes.get(key) ?? {
+				session_id: row.session_id,
+				phase: id === undefined ? row.phase : `Phase ${id}`,
+				id,
+				directives: new Map(),
+			};
+			scopes.set(key, scope);
+			if (labelId === id) scope.phase = row.phase;
+			const rows = scope.directives.get(row.entry_id);
+			if (rows) rows.push(row);
+			else scope.directives.set(row.entry_id, [row]);
+		}
+	}
+	const architects = architectSessions(before);
+	const isLost = (row: ReceiptMembership): boolean => {
+		const same = kept.memberships.get(keyOf(row.trace_id, row.entry_id));
+		return !same || same.terminal?.event_id !== row.terminal?.event_id;
+	};
+	// A close sees the rows with its number. It sees a row with another number
+	// only while the plan has exactly the label of that row. An answer that one of
+	// these closes does not see must not hide that it was open there.
+	const violations = new Set<ReceiptMembership>();
+	const isOpen = (rows: ReceiptMembership[], id?: number): boolean => {
+		const numberOf = (row: ReceiptMembership) =>
+			row.phase_id ?? extractPhaseIdFromLabel(row.phase);
+		const own = rows.filter((row) => numberOf(row) === id);
+		const byLabel = rows.filter((row) => numberOf(row) !== id);
+		let open = false;
+		for (const label of [
+			undefined,
+			...new Set(byLabel.map((row) => row.phase)),
+		]) {
+			const seen = own.concat(byLabel.filter((row) => row.phase === label));
+			const { resolved, unremediated } = directiveResolution(seen);
+			if (resolved || !seen.some(isLost)) continue;
+			open = true;
+			if (id === undefined) continue;
+			for (const row of unremediated) if (isLost(row)) violations.add(row);
+		}
+		return open;
+	};
+	const numbered: DroppedScope[] = [];
+	const unnumbered: UnnumberedScope[] = [];
+	for (const { session_id, phase, id, directives } of scopes.values()) {
+		if (provenParent(before, architects, session_id) !== undefined) continue;
+		// Each directive is looked at, because each can have a violation.
+		const open = [...directives.values()].filter((rows) => isOpen(rows, id));
+		if (open.length === 0) continue;
+		if (id === undefined) unnumbered.push({ session_id, phase });
+		else numbered.push({ session_id, phase: phase ?? `Phase ${id}` });
+	}
+	return { numbered, unnumbered, violations };
+}
+
+/**
+ * Put a dropped receipt with its answer back into the rows that a repair keeps.
+ * It keeps the time of the answer, because only a later `applied` remediates it.
+ */
+function carryOver(
+	kept: LedgerState,
+	before: LedgerState,
+	row: ReceiptMembership,
+): void {
+	kept.memberships.set(keyOf(row.trace_id, row.entry_id), row);
+	if (row.origin === 'legacy') kept.legacyTraceRegistry.add(row.trace_id);
+	// No parent was proven for its session before the damage. The records that
+	// showed this can be dropped, and then a parent's close would settle the row.
+	if (before.sessionParents.has(row.session_id)) {
+		kept.sessionParents.set(row.session_id, null);
+	}
+}
+
+/** The first scopes for a result, and the same with the number of others as text. */
+function nameScopes<T extends UnnumberedScope>(
+	scopes: readonly T[],
+): { shown: T[]; text: string } {
+	const shown = scopes.slice(0, MAX_DROPPED_SCOPES).map((scope) => ({
+		...scope,
+		session_id: scopeText(scope.session_id),
+		...(scope.phase === undefined ? {} : { phase: scopeText(scope.phase) }),
+	}));
+	const names = shown.map(
+		({ session_id, phase }) =>
+			`session ${JSON.stringify(session_id)}, ${phase === undefined ? 'no phase' : `phase ${JSON.stringify(phase)}`}`,
+	);
+	if (scopes.length > shown.length) {
+		names.push(`and ${scopes.length - shown.length} more`);
+	}
+	return { shown, text: names.join('; ') };
+}
+
+/** One phase number of one session is one scope, whatever its label is. */
+const blockScopeKey = ({ session_id, phase }: DroppedScope): string =>
+	JSON.stringify([session_id, receiptFilingPhaseId(phase) ?? phase]);
 
 function salvageReceiptJournal(
 	journal: Buffer,
@@ -3400,12 +3703,15 @@ function salvageReceiptJournal(
 	// Without ignoreBOM a mark before any line would be dropped here but not by
 	// `loadState`.
 	const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+	const seen = new Set<string>();
 	for (let i = 0; i < lines.length; i++) {
 		const lineBytes = lines[i];
 		if (lineBytes.byteLength === 0) continue;
 		try {
 			const line = decoder.decode(lineBytes);
-			applyRecord(state, validateRecord(JSON.parse(line), state));
+			const record = validateRecord(JSON.parse(line), state);
+			applyRecord(state, record);
+			seen.add(record.hash);
 		} catch (error) {
 			const tailDetail =
 				i === lines.length - 1 && !endedWithNewline
@@ -3418,11 +3724,7 @@ function salvageReceiptJournal(
 				}`,
 				salvage_through_seq: state.lastSeq,
 				salvage_through_hash: state.lastHash,
-				dropped_scopes: findDroppedScopes(
-					lines.slice(i),
-					decoder,
-					state.memberships,
-				),
+				dropped: intactRecords(lines.slice(i), decoder, seen),
 			};
 		}
 	}
@@ -3471,6 +3773,11 @@ export interface ReceiptRepairReevaluationProof {
 	scope_complete: boolean;
 }
 
+type RepairBlockRef = Pick<
+	ReceiptRepairUncertainty,
+	'repair_id' | 'phase' | 'task_id'
+>;
+
 interface ReceiptRepairOutcome {
 	status:
 		| 'validated_projection'
@@ -3491,10 +3798,46 @@ interface ReceiptRepairOutcome {
 	capture_file?: string;
 	/** What the repair could not keep in the journal, and where it is. */
 	salvage_note?: string;
-	/** Scopes of critical receipts in dropped lines. It can be incomplete. */
+	/**
+	 * Scopes that the repair blocked besides its own, because the dropped lines
+	 * held an open critical directive or an older block of them. At most 20.
+	 */
 	dropped_scopes?: DroppedScope[];
+	/** The number of all those scopes. */
+	dropped_scopes_total?: number;
+	/**
+	 * Sessions whose open critical directives were dropped and name no phase
+	 * number. No phase close waits for these, so they get no block. At most 20.
+	 */
+	unblocked_scopes?: UnnumberedScope[];
+	/** The number of all those scopes. */
+	unblocked_scopes_total?: number;
+	/** Other blocks of this session. Each of them needs its own recall. */
+	other_blocks?: RepairBlockRef[];
+	other_blocks_total?: number;
 	/** The journal is still full: the step that lets new receipts in. */
 	next_step?: string;
+}
+
+/**
+ * The blocks of the session that the result does not name yet. The application
+ * gate reads all phases, so each of them stops the session.
+ */
+function otherBlocks(
+	state: LedgerState,
+	session_id: string,
+	namedId: string | undefined,
+): Pick<ReceiptRepairOutcome, 'other_blocks' | 'other_blocks_total'> {
+	const others = overlappingRepairUncertainties(state, { session_id }).filter(
+		(block) => block.repair_id !== namedId,
+	);
+	if (others.length === 0) return {};
+	return {
+		other_blocks: others
+			.slice(0, MAX_NAMED_BLOCKS)
+			.map(({ repair_id, phase, task_id }) => ({ repair_id, phase, task_id })),
+		other_blocks_total: others.length,
+	};
 }
 
 /** Set when a repaired journal still refuses new receipts. */
@@ -3539,12 +3882,8 @@ async function replaceCorruptJournal(
 			);
 		})) ?? Buffer.alloc(0);
 	const salvaged = salvageReceiptJournal(raw, observations);
-	const {
-		corruption_detail,
-		dropped_scopes,
-		salvage_through_seq,
-		salvage_through_hash,
-	} = salvaged;
+	const { corruption_detail, salvage_through_seq, salvage_through_hash } =
+		salvaged;
 	const graceDays =
 		input.grace_days ??
 		(salvaged.state.cutoverCompleted
@@ -3560,39 +3899,113 @@ async function replaceCorruptJournal(
 		},
 	);
 
+	// The newest receipts of a blocked session can be in the dropped lines. So the
+	// wait for the release of an older block starts again now.
+	const repairedAt = nowIso();
+	for (const block of salvaged.state.repairUncertainties.values()) {
+		block.installed_at = repairedAt;
+	}
 	const journalHash = rawSha256(raw);
-	const [existing] = overlappingRepairUncertainties(salvaged.state, {
-		phase: input.phase,
-		session_id: input.session_id,
-	});
-	const fresh = emptyState(observations);
-	const checkpoint = makeCheckpoint(
-		fresh,
-		salvaged.state,
-		commitViews(archives.views),
-	);
-	applyRecord(fresh, checkpoint);
-	const checkpointLine = `${JSON.stringify(checkpoint)}\n`;
-	const checkpointBytes = Buffer.byteLength(checkpointLine, 'utf8');
-	// Only this record depends on the repair id, so the large one is made once.
-	const installFor = (repairId: string): JournalRecord => {
-		const uncertainty: ReceiptRepairUncertainty = {
-			phase: input.phase,
-			session_id: input.session_id,
-			task_id: input.task_id,
-			reason,
-			repair_id: repairId,
-			installed_at: nowIso(),
-			raw_journal_sha256: journalHash,
-			raw_journal_bytes: raw.byteLength,
-			salvage_through_seq,
-			salvage_through_hash,
-		};
-		return makeRecord(fresh, 'repair_uncertainty_installed', { uncertainty });
+	const startFrom = (kept: LedgerState) => {
+		const state = emptyState(observations);
+		const checkpoint = makeCheckpoint(state, kept, commitViews(archives.views));
+		applyRecord(state, checkpoint);
+		return { fresh: state, checkpointLine: `${JSON.stringify(checkpoint)}\n` };
 	};
+	let { fresh, checkpointLine } = startFrom(salvaged.state);
+	const recordBlock = (uncertainty: ReceiptRepairUncertainty): JournalRecord =>
+		makeRecord(fresh, 'repair_uncertainty_installed', { uncertainty });
+	const newBlock = (
+		scope: DroppedScope & { task_id?: string },
+		blockReason: string,
+		repairId: string,
+	): ReceiptRepairUncertainty => ({
+		phase: scope.phase,
+		session_id: scope.session_id,
+		task_id: scope.task_id,
+		reason: blockReason,
+		repair_id: repairId,
+		installed_at: nowIso(),
+		raw_journal_sha256: journalHash,
+		raw_journal_bytes: raw.byteLength,
+		salvage_through_seq,
+		salvage_through_hash,
+	});
+
+	// The checkpoint is text by now, and `fresh` has rows of its own. So the
+	// salvaged state is free to become the store before the damage.
+	const before = salvaged.state;
+	for (const record of salvaged.dropped) replayDropped(before, record);
+	const covered = new Set(
+		[...fresh.repairUncertainties.values()].map(blockScopeKey),
+	);
+	const addedBlocks: ReceiptRepairUncertainty[] = [];
+	const addBlock = (block: ReceiptRepairUncertainty): void => {
+		const key = blockScopeKey(block);
+		if (covered.has(key)) return;
+		covered.add(key);
+		addedBlocks.push(block);
+	};
+	// An older block keeps its repair id, so the recall that it names still works.
+	for (const block of before.repairUncertainties.values()) {
+		addBlock({ ...block, installed_at: repairedAt });
+	}
+	const ownScope = blockScopeKey(input);
+	const existing = [...fresh.repairUncertainties.values(), ...addedBlocks].find(
+		(block) => blockScopeKey(block) === ownScope,
+	);
+	covered.add(ownScope);
+	const open = openDroppedScopes(before, fresh);
+	for (const scope of open.numbered) {
+		addBlock(
+			newBlock(
+				scope,
+				`a receipt repair in session ${scopeText(input.session_id)} dropped open critical directives of this phase`,
+				randomUUID(),
+			),
+		);
+	}
+	const otherScopes = addedBlocks
+		.filter((block) => block !== existing)
+		.map(({ session_id, phase }) => ({ session_id, phase }));
+	const blockedScopes = nameScopes(otherScopes);
+	const unblockedScopes = nameScopes(open.unnumbered);
+	if (addedBlocks.length > _internals.maxRepairBlocks) {
+		throw new ReceiptStoreError(
+			'receipt_policy_rejected',
+			`${corruption_detail}; the dropped lines hold open critical directives of ${otherScopes.length} other phases, counted for each session, and one repair can block only ${_internals.maxRepairBlocks}. Without a block such a phase could close without an answer. So the repair changed no receipt file, every receipt gate stays shut, and repeating the repair does not help. ${restoreAllStep(paths)}. This needs such a backup, and it loses every receipt that was recorded after the backup. Without a backup, no supported step exists. The phases are: ${blockedScopes.text}`,
+		);
+	}
+	const releases = new Map(
+		[...fresh.repairReleases, ...before.repairReleases].map((release) => [
+			release.release_id,
+			release,
+		]),
+	);
+	if (open.violations.size > 0 || releases.size > fresh.repairReleases.length) {
+		// An old copy of a line can add an older audit, so the time decides.
+		fresh.repairReleases = [...releases.values()]
+			.sort((a, b) => Date.parse(a.released_at) - Date.parse(b.released_at))
+			.slice(-_internals.maxRepairReleases);
+		for (const row of open.violations) carryOver(fresh, before, row);
+		({ fresh, checkpointLine } = startFrom(fresh));
+	}
+	const checkpointBytes = Buffer.byteLength(checkpointLine, 'utf8');
+	let blockLines = '';
+	for (const block of addedBlocks) {
+		const record = recordBlock(block);
+		applyRecord(fresh, record);
+		blockLines += `${JSON.stringify(record)}\n`;
+	}
+	const blockBytes = Buffer.byteLength(blockLines, 'utf8');
+	// Only this record depends on the repair id, so the others are made once.
+	const installFor = (repairId: string): JournalRecord =>
+		recordBlock(newBlock(input, reason, repairId));
 	const newRepairId = existing?.repair_id ?? randomUUID();
 	const planned =
-		checkpointBytes + (existing ? 0 : sizeOf(installFor(newRepairId)));
+		checkpointBytes +
+		blockBytes +
+		(existing ? 0 : sizeOf(installFor(newRepairId)));
 	if (planned > _internals.maxRecoveryJournalBytes) {
 		throw new ReceiptStoreError(
 			'receipt_policy_rejected',
@@ -3616,10 +4029,11 @@ async function replaceCorruptJournal(
 	const installLine = install ? `${JSON.stringify(install)}\n` : '';
 	await _internals.atomicWriteFsynced(
 		paths.journal,
-		checkpointLine + installLine,
+		checkpointLine + blockLines + installLine,
 	);
 	if (install) applyRecord(fresh, install);
-	fresh.journalBytes = checkpointBytes + Buffer.byteLength(installLine, 'utf8');
+	fresh.journalBytes =
+		checkpointBytes + blockBytes + Buffer.byteLength(installLine, 'utf8');
 	fresh.checkpointBytes = checkpointBytes;
 	if (fresh.journalBytes > fresh.journalLimit) {
 		fresh.journalLimit = _internals.maxRecoveryJournalBytes;
@@ -3632,17 +4046,21 @@ async function replaceCorruptJournal(
 		...(salvage_through_seq === 0
 			? ['No record of the journal could be kept']
 			: []),
-		'Open critical directives of other sessions on or after that line no longer block their phase close',
-		...(dropped_scopes.length > 0
+		'What a line held that is unreadable or has no valid hash of its own is not known. An open critical directive that was only there no longer blocks a phase close, of any session',
+		...(otherScopes.length > 0
 			? [
-					`Dropped lines hold critical directives of: ${dropped_scopes
-						.map(
-							(scope) =>
-								`session ${JSON.stringify(scope.session_id)}, phase ${JSON.stringify(scope.phase)}`,
-						)
-						.join(
-							'; ',
-						)}. This list can be incomplete, and some of them may already be answered or closed`,
+					`The dropped lines that could be read held open critical directives, or an older repair block, of: ${blockedScopes.text}. Each of these phases is blocked for its session until that session runs repair_knowledge_receipt_ledger for the phase and then the knowledge_recall that it names`,
+					'An ended session needs no action, because its block stops no other session. If such a block must go, use operation release_ended_session of the same tool',
+				]
+			: []),
+		...(open.violations.size > 0
+			? [
+					`The journal still has ${open.violations.size} of the dropped receipts, with the answer "violated" or "contradicted". For each, the phase close also needs a later answer "applied" or an authorized override`,
+				]
+			: []),
+		...(open.unnumbered.length > 0
+			? [
+					`The dropped lines that could be read also held open critical directives without a phase number, of: ${unblockedScopes.text}. No phase close waits for these, so they got no block, and no gate asks for the dropped receipts any more`,
 				]
 			: []),
 	].join('. ');
@@ -3674,10 +4092,31 @@ async function replaceCorruptJournal(
 		salvage_through_hash,
 		capture_file: capture.file_name,
 		salvage_note,
-		...(dropped_scopes.length > 0 ? { dropped_scopes } : {}),
+		...(otherScopes.length > 0
+			? {
+					dropped_scopes: blockedScopes.shown,
+					dropped_scopes_total: otherScopes.length,
+				}
+			: {}),
+		...(open.unnumbered.length > 0
+			? {
+					unblocked_scopes: unblockedScopes.shown,
+					unblocked_scopes_total: open.unnumbered.length,
+				}
+			: {}),
+		...otherBlocks(
+			fresh,
+			input.session_id,
+			existing?.repair_id ?? capture.repair_id,
+		),
 		...nextStepIfFull(fresh, input.session_id),
 	};
 }
+
+/** At least 12 characters, and not only a word that says nothing. */
+const isSubstantiveReason = (reason: string): boolean =>
+	reason.length >= 12 &&
+	!/^(fix|repair|test|debug|unknown|n\/?a|none)$/i.test(reason);
 
 /**
  * phase_complete asks with a number, so a block with another label stops no
@@ -3705,8 +4144,7 @@ export async function repairKnowledgeReceiptLedger(
 			if (
 				!label ||
 				!input.session_id.trim() ||
-				repairReason.length < 12 ||
-				/^(fix|repair|test|debug|unknown|n\/?a|none)$/i.test(repairReason)
+				!isSubstantiveReason(repairReason)
 			) {
 				throw new ReceiptStoreError(
 					'receipt_policy_rejected',
@@ -3791,6 +4229,7 @@ export async function repairKnowledgeReceiptLedger(
 				...(recovered ? { archived_receipts: archivedReceipts } : {}),
 				salvage_through_seq: state.lastSeq,
 				salvage_through_hash: state.lastHash,
+				...otherBlocks(state, input.session_id, overlaps[0]?.repair_id),
 				...nextStepIfFull(state, input.session_id),
 			};
 		});
@@ -3804,6 +4243,160 @@ export async function repairKnowledgeReceiptLedger(
 		}
 		return unavailable(error);
 	}
+}
+
+/** What the host says about a session, for the release of its repair block. */
+export type HostSessionState =
+	| { kind: 'found'; last_active_ms: number }
+	| { kind: 'not_found' }
+	/** The host gave no clear answer. */
+	| { kind: 'unknown'; detail: string };
+
+/** The newest receipt, answer or phase close of a session, live or archived. */
+function newestSessionRecordMs(
+	state: LedgerState,
+	archives: ReceiptArchives,
+	sessionId: string,
+): number {
+	let newest = 0;
+	for (const row of liveSummaries(state)) {
+		if (row.session_id === sessionId) {
+			newest = Math.max(newest, lastActiveMs(row));
+		}
+	}
+	for (const { derived } of archives.views) {
+		newest = Math.max(newest, derived.lastActive.get(sessionId) ?? 0);
+	}
+	return newest;
+}
+
+/**
+ * Why the session of a block counts as ended, as text for the audit. No host can
+ * prove that a session never continues, so only a long silence counts. Every
+ * doubt refuses the release: the block then stays, and it stops only its own
+ * session.
+ */
+function sessionEndedEvidence(
+	state: LedgerState,
+	archives: ReceiptArchives,
+	block: ReceiptRepairUncertainty,
+	host: HostSessionState,
+): string {
+	const refusal = (why: string): ReceiptStoreError =>
+		new ReceiptStoreError(
+			'receipt_policy_rejected',
+			`session ${JSON.stringify(scopeText(block.session_id))} does not count as ended: ${why}. Its block stays. A session that continues ends the block itself: it runs repair_knowledge_receipt_ledger for the phase and then the knowledge_recall that it names`,
+		);
+	if (host.kind === 'unknown') {
+		throw refusal(`OpenCode gave no clear answer (${host.detail})`);
+	}
+	const lastActive = Math.max(
+		newestSessionRecordMs(state, archives, block.session_id),
+		// A session that this host does not know is deleted, or it is open in
+		// another OpenCode installation. Its newest receipts can be in the dropped
+		// lines, so the time of the block is then the last known sign of it.
+		host.kind === 'found'
+			? host.last_active_ms
+			: Date.parse(block.installed_at),
+	);
+	const since = new Date(lastActive).toISOString();
+	const known = host.kind === 'found' ? '' : 'OpenCode does not know it, and ';
+	if (_internals.nowMs() - lastActive < _internals.sessionEndedIdleMs) {
+		throw refusal(
+			`${known}its wait started at ${since}. A session counts as ended after ${_internals.sessionEndedIdleMs / 86_400_000} days without activity`,
+		);
+	}
+	return `${known}it had no known activity after ${since}`;
+}
+
+/**
+ * End the repair block of a session that has ended and can make no recall
+ * (#4386). Nobody checks the dropped directives of that phase then, except a
+ * violation that the repair kept. So this asks for a reason and keeps an audit
+ * entry in the journal and its checkpoints.
+ */
+export async function releaseRepairBlock(
+	directory: string,
+	input: {
+		/** The phase and the session of the block. */
+		phase: string;
+		session_id: string;
+		released_by: string;
+		reason: string;
+		host: HostSessionState;
+	},
+): Promise<ReceiptLedgerResult<{ releases: RepairBlockRelease[] }>> {
+	return runLocked(directory, undefined, async (paths, state) => {
+		const reason = input.reason.trim();
+		if (!isSubstantiveReason(reason)) {
+			throw new ReceiptStoreError(
+				'receipt_policy_rejected',
+				'the release of a repair block requires a substantive reason',
+			);
+		}
+		if (input.released_by === input.session_id) {
+			throw new ReceiptStoreError(
+				'receipt_policy_rejected',
+				'a session cannot release its own repair block. It ends the block with the knowledge_recall that repair_knowledge_receipt_ledger names',
+			);
+		}
+		const label = input.phase.trim();
+		const blocks = label
+			? overlappingRepairUncertainties(state, {
+					// An older block without a number matches only its exact label.
+					phase:
+						receiptFilingPhaseId(label) === undefined ? input.phase : label,
+					session_id: input.session_id,
+				})
+			: [];
+		if (blocks.length === 0) {
+			throw new ReceiptStoreError(
+				'receipt_policy_rejected',
+				'this session has no repair block for this phase, so there is nothing to release',
+			);
+		}
+		// The newest rows of the session can be archived, also by this call. An
+		// archive file that cannot be read refuses the release here.
+		const archives = await ensureArchives(paths, state);
+		const rows: JournalRecord[] = [];
+		const releases: RepairBlockRelease[] = [];
+		for (const block of blocks) {
+			const release: RepairBlockRelease = {
+				release_id: `${BLOCK_RELEASE_PREFIX}${randomUUID()}`,
+				released_at: nowIso(),
+				released_by: input.released_by,
+				reason: sanitizeDiagnosticText(reason, MAX_RELEASE_REASON_CHARS),
+				evidence: sessionEndedEvidence(state, archives, block, input.host),
+				session_id: block.session_id,
+				phase: block.phase,
+				repair_id: block.repair_id,
+			};
+			releases.push(release);
+			const last = rows.at(-1);
+			rows.push(
+				makeRecord(
+					last ? headAfter(last) : state,
+					'repair_uncertainty_cleared',
+					{
+						phase: block.phase,
+						session_id: block.session_id,
+						task_id: block.task_id,
+						repair_id: block.repair_id,
+						cleared_by_event_id: release.release_id,
+						cleared_by_trace_id: release.release_id,
+						// Released versions accept only two kinds here and no other key. No
+						// retrieval was made: the release on the envelope says what was.
+						cleared_by_kind: 'empty_retrieval_committed',
+					},
+					release.release_id,
+					undefined,
+					[release],
+				),
+			);
+		}
+		await appendRecords(paths, state, rows);
+		return { releases };
+	});
 }
 
 interface OpenTrace {
@@ -5016,23 +5609,28 @@ export async function queryLiveMemberships(
 		 * an unanswered row when it was archived.
 		 */
 		archived?: { trace_ids?: readonly string[] };
+		/**
+		 * For a caller that needs only the rows that exist: return them, although
+		 * a repair block says that others can be missing. These are the reviewer
+		 * list, the check of the injector that its cached rows still exist, and
+		 * the recording of an answer to a named receipt. A gate must never set
+		 * this.
+		 */
+		ignore_repair_blocks?: boolean;
 	} = {},
 ): Promise<ReceiptLedgerResult<{ memberships: ReceiptMembership[] }>> {
 	return runLocked(
 		directory,
 		filters.grace_days,
 		async (paths, state) => {
-			const overlaps = overlappingRepairUncertainties(state, {
-				phase: filters.phase,
-				phase_id: filters.phase_id,
-				session_id: filters.session_id,
-			});
-			if (overlaps.length > 0) {
-				throw new ReceiptStoreError(
-					'receipt_policy_rejected',
-					repairUncertaintyUnavailable(overlaps).detail,
-				);
-			}
+			const overlaps = filters.ignore_repair_blocks
+				? []
+				: overlappingRepairUncertainties(state, {
+						phase: filters.phase,
+						phase_id: filters.phase_id,
+						session_id: filters.session_id,
+					});
+			if (overlaps.length > 0) throw repairBlockError(overlaps);
 			const archived = filters.archived
 				? await archivedMembershipsToAnswer(
 						paths,
@@ -5998,6 +6596,9 @@ export const _internals = {
 	pressureRerunBytes: PRESSURE_RERUN_BYTES,
 	maxLiveClosedLifecycles: MAX_LIVE_CLOSED_LIFECYCLES,
 	maxSessionParents: MAX_SESSION_PARENTS,
+	maxRepairBlocks: MAX_REPAIR_BLOCKS,
+	maxRepairReleases: MAX_REPAIR_RELEASES,
+	sessionEndedIdleMs: SESSION_ENDED_IDLE_MS,
 	buildParentIndex,
 	maxArchiveRecords: MAX_ARCHIVE_RECORDS,
 	maxArchiveBytes: MAX_ARCHIVE_BYTES,

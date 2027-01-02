@@ -42,7 +42,7 @@ const MIB = 1024 * 1024;
 const CAPTURE = /^knowledge-receipts-v2-quarantine\.[a-f0-9]{64}\.jsonl$/;
 
 const GATES_OPEN =
-	'Open critical directives of other sessions on or after that line no longer block their phase close';
+	'An open critical directive that was only there no longer blocks a phase close, of any session';
 
 const captures = (directory: string): string[] =>
 	Object.keys(receiptFiles(directory)).filter((name) => CAPTURE.test(name));

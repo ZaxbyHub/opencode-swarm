@@ -16,12 +16,13 @@ const context = (directory: string, sessionID = 'architect') =>
 export const recall = async (
 	directory: string,
 	repair_re_evaluation?: unknown,
+	session?: string,
 ): Promise<Record<string, unknown>> =>
 	JSON.parse(
 		String(
 			await knowledge_recall.execute(
 				{ query: 'receipt repair lesson', repair_re_evaluation },
-				context(directory),
+				context(directory, session),
 			),
 		),
 	);
@@ -43,11 +44,16 @@ export const fileAnswer = async (
 		),
 	);
 
-export const runRepair = (directory: string, task_id?: string, phase = PHASE) =>
+export const runRepair = (
+	directory: string,
+	task_id?: string,
+	phase = PHASE,
+	session_id = 'architect',
+) =>
 	executeRepairKnowledgeReceiptLedger(
 		{
 			phase,
-			session_id: 'architect',
+			session_id,
 			task_id,
 			reason: 'the receipt journal is corrupt',
 		},

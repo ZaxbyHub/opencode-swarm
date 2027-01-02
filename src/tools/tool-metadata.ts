@@ -563,7 +563,7 @@ export const TOOL_METADATA = {
 	},
 	repair_knowledge_receipt_ledger: {
 		description:
-			'validate or repair authoritative knowledge receipts, recover an oversized journal without losing receipts, preserve corrupt authority in bounded quarantine, name the next step when gate rows fill the journal or an archive file is damaged, require scoped re-evaluation, and backfill stable phase ids across the whole ledger (operation backfill_phase_id; phase/session_id do not scope the backfill)',
+			'validate or repair authoritative knowledge receipts, recover an oversized journal without losing receipts, preserve corrupt authority in bounded quarantine, name the next step when gate rows fill the journal or an archive file is damaged, require scoped re-evaluation, block other sessions whose open critical directives the repair dropped, release the block of an ended session with an audited reason (operation release_ended_session), and backfill stable phase ids across the whole ledger (operation backfill_phase_id; phase/session_id do not scope the backfill)',
 		agents: ['architect'],
 	},
 	record_directive_override: {

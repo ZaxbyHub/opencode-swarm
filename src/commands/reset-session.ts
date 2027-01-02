@@ -141,7 +141,7 @@ async function releaseKnowledgeGateObligations(
 	}
 	if (!live.ok) {
 		return [
-			`⚠️ Knowledge gate state not cleared: receipt authority unavailable (${live.code})`,
+			`⚠️ Knowledge gate state not cleared: receipt authority unavailable (${live.code})${live.code === 'receipt_policy_rejected' ? `. ${live.detail}` : ''}`,
 		];
 	}
 	// Deliberately broader than the gate's own predicate (which releases only

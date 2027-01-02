@@ -635,6 +635,9 @@ export async function collectLaneDelegateAcks(params: {
 			include_terminal: true,
 			// A long lane can settle after its rows were archived (#4328).
 			archived: {},
+			// The answer is for rows that exist, and it is read only once. A repair
+			// block must not drop it (#4386).
+			ignore_repair_blocks: true,
 		});
 		// Rows are filed under the session they are STAMPED with (the lane
 		// child, or the parent for subagent-tool dispatches) - the shared
@@ -656,6 +659,7 @@ export async function collectLaneDelegateAcks(params: {
 				exposure_kind: 'delegate_directive',
 				include_terminal: true,
 				archived: { trace_ids: [params.traceId] },
+				ignore_repair_blocks: true,
 			});
 			if (!parentRows.ok) return empty;
 			const ownTraceId = params.traceId;
@@ -708,8 +712,8 @@ export async function collectLaneDelegateAcks(params: {
 		}
 		return { ...combined, phases: [...phases] };
 	} catch {
-		// fail-open — store unavailable (e.g. repair uncertainty) or worse; the
-		// lane settle path must never break on reconciliation.
+		// fail-open — store unavailable or worse; the lane settle path must never
+		// break on reconciliation.
 		return empty;
 	}
 }

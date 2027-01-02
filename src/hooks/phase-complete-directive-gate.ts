@@ -116,6 +116,8 @@ export interface DirectiveGateResult {
 	overridden: string[];
 	/** True when the gate could not read its inputs (fail-closed → blocked). */
 	failedClosed: boolean;
+	/** #4386: the session and phase of a receipt repair block, and how to end it. */
+	repairBlockDetail?: string;
 	/**
 	 * #2947: present when a numeric phase id was supplied, the gate blocked,
 	 * and the blocking representative's identity disagrees with the query —
@@ -344,6 +346,7 @@ export async function evaluatePhaseCriticalDirectives(params: {
 				unresolved: [],
 				overridden: [],
 				failedClosed: true,
+				...(state.repair_block ? { repairBlockDetail: state.detail } : {}),
 				...classifyDirectiveGateFailure(state),
 			};
 		}

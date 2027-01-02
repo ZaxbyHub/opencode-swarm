@@ -1558,6 +1558,10 @@ export function createKnowledgeInjectorHook(
 					const live = await _internals.queryLiveMemberships(directory, {
 						session_id: sessionId,
 						include_terminal: false,
+						// This asks only if the shown rows still exist. With a repair
+						// block of any phase the cache would never count as valid, and
+						// each turn would commit the same directives again (#4386).
+						ignore_repair_blocks: true,
 					});
 					if (live.ok) {
 						const liveIds = new Set(
